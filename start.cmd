@@ -1,13 +1,26 @@
 @echo off
 setlocal
-cd /d "%~dp0"
-where uv >nul 2>nul
-if errorlevel 1 (
-  echo Install uv first: https://docs.astral.sh/uv/getting-started/installation/
-  pause
-  exit /b 1
+set "RELEASE=%~dp0artifacts\release\x86_64-pc-windows-msvc"
+set "APP_DIR=%RELEASE%\portable"
+if exist "%APP_DIR%\companion-lab.exe" if exist "%APP_DIR%\companion-service.exe" goto launch
+
+set "APP_DIR=%LOCALAPPDATA%\Companion Lab"
+for /f "tokens=2,*" %%A in ('reg.exe query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Companion Lab" /v InstallLocation 2^>nul') do (
+  if /i "%%A"=="REG_SZ" set "APP_DIR=%%~B"
 )
-echo After startup, open http://127.0.0.1:8765/ in your browser.
-echo Keep this window open. Press Ctrl+C to stop.
-uv run --locked --python 3.12 python app.py
-if errorlevel 1 pause
+if exist "%APP_DIR%\companion-lab.exe" if exist "%APP_DIR%\companion-service.exe" goto launch
+
+set "INSTALLER=%RELEASE%\Companion_Lab_0.3.0_windows-x64-setup.exe"
+if exist "%INSTALLER%" (
+  start "" "%INSTALLER%"
+  exit /b
+)
+
+echo Companion Lab desktop files were not found.
+echo Put the Windows release installer in "%RELEASE%" or install it first.
+pause
+exit /b 1
+
+:launch
+start "" /d "%APP_DIR%" "%APP_DIR%\companion-lab.exe"
+exit /b

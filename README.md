@@ -6,6 +6,10 @@
 
 ## Установка настольной версии
 
+Чтобы открыть готовый настольный клиент на Windows, дважды щёлкни [start.cmd](start.cmd). Он запускает приложение из `artifacts/release/x86_64-pc-windows-msvc/portable/` или из установленной копии. Если рядом есть только установщик, `start.cmd` откроет его. Для запуска готового клиента достаточно WebView2 Evergreen. LM Studio нужен для чата, профили и внешность доступны сразу.
+
+На Linux и macOS запусти `sh start.sh` из корня проекта. В Linux скрипт ищет готовый AppImage, затем установленное приложение. В macOS он открывает доступный `Companion Lab.app`. Текущий набор локальных артефактов содержит пакеты Windows и Linux.
+
 | Целевая система | Пакет и запуск | Системные зависимости |
 |---|---|---|
 | Windows 11 x64 | Запусти NSIS `Companion_Lab_0.3.0_windows-x64-setup.exe`, затем открой Companion Lab из меню «Пуск». | WebView2 Evergreen. Установщик может загрузить его через Microsoft. |
@@ -51,7 +55,7 @@ uv run --locked --python 3.12 --group bundle python scripts/build.py package --r
 
 1. Установи [uv](https://docs.astral.sh/uv/getting-started/installation/) и [LM Studio](https://lmstudio.ai/). Загрузи локальную модель. Для снимков выбери модель с поддержкой изображений. Проверь, что она принимает картинки в LM Studio.
 2. Запусти локальный сервер в разделе Developer LM Studio на том же компьютере. Ожидается адрес `http://127.0.0.1:1234/v1`. Для этого приложения не требуется включать CORS или доступ из домашней сети.
-3. Распакуй архив. В каталоге с файлом `app.py` запусти команду ниже. В Windows также можно открыть `start.cmd` двойным щелчком при доступном в PATH uv.
+3. Распакуй архив. В каталоге с файлом `app.py` запусти команду ниже. В Windows также можно открыть [start-browser.cmd](start-browser.cmd) двойным щелчком при доступном в PATH uv.
 
    ```sh
    uv run --locked --python 3.12 python app.py
