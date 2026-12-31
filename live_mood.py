@@ -64,6 +64,10 @@ class LiveMood:
                 await writer.drain()
                 impulses = json.loads(await reader.readline())
                 return impulses[:8] if isinstance(impulses, list) else []
+        except ConnectionRefusedError:
+            with suppress(OSError):
+                registration.unlink(missing_ok=True)
+            return []
         except (OSError, ValueError, TypeError, TimeoutError, KeyError):
             return []
         finally:
@@ -76,7 +80,7 @@ class LiveMood:
         if self.registration is None:
             return []
         registrations = sorted(self.registration.parent.glob("*.json"), key=self._modified, reverse=True)
-        peers = [peer for peer in registrations if peer != self.registration][:8]
+        peers = [peer for peer in registrations if peer != self.registration][:32]
         results = await asyncio.gather(*(self._poll(peer, profile, epoch, revision) for peer in peers))
         return [impulse for result in results for impulse in result]
 

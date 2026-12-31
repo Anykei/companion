@@ -316,11 +316,14 @@ class PersonaRuntime:
     async def _interrupt_analyses(self):
         for scene in tuple(self.scenes.values()):
             async with scene.lock:
-                if scene.job is not None:
-                    scene.job.cancel()
-                    scene.job = None
-                if scene.pending is not None:
-                    await self._settle(scene, None)
+                await self._drain(scene)
+
+    async def _drain(self, scene):
+        if scene.job is not None:
+            scene.job.cancel()
+            scene.job = None
+        if scene.pending is not None:
+            await self._settle(scene, None)
 
     async def prepare(self, person, request_id, body):
         await self._interrupt_analyses()
@@ -329,6 +332,8 @@ class PersonaRuntime:
         async with scene.lock:
             if scene.active is not None:
                 raise HTTPException(409, "Дождись завершения текущего диалога с героиней.")
+            # An answer can finish after the shared sweep and before this lock.
+            await self._drain(scene)
             profile, _, snapshot = await self._read(person, scene)
             thread = body.thread_id or scene.thread
             topic = body.scenario
@@ -438,6 +443,9 @@ class PersonaRuntime:
         turn = scene.pending
         scene.pending = None
         queued, scene.queued = scene.queued, []
+        answer = scene.answers.get(turn.id)
+        if answer is None:
+            return
         now = self.clock()
         event = scene.arc.event("done", turn.id, text=turn.text, day=now.date())
         memory = scene.arc.pending
@@ -461,7 +469,7 @@ class PersonaRuntime:
             self._clear(scene)
             return
         scene.snapshot = stored.snapshot
-        scene.arc.finish(event, thread=turn.theme, reply_focus=scene.answers[turn.id].focus,
+        scene.arc.finish(event, thread=turn.theme, reply_focus=answer.focus,
                          related_answer_id=turn.related, topic=turn.topic, mode=turn.mode, fictional=turn.fictional)
         if candidate is not None and qualified and candidate.tag == memory.focus:
             scene.arc.pending = None

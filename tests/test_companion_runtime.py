@@ -1,3 +1,4 @@
+import asyncio
 import json
 import tempfile
 import time
@@ -10,6 +11,8 @@ import httpx
 from fastapi.testclient import TestClient
 
 import app
+import profiles
+from persona_runtime import PersonaRuntime
 from tests.test_persona_runtime import Model
 
 
@@ -105,3 +108,37 @@ class CompanionRuntimeTests(unittest.TestCase):
             self.assertEqual([row["id"] for row in changed["episodes"]], [second])
             self.assertEqual(score(), 10)
             self.assertFalse(any("evidence" in row or "text" in row for row in changed["episodes"]))
+
+
+class CompanionConcurrencyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reply_finishing_during_another_scene_lock_is_drained_before_topic_switch(self):
+        data = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict("os.environ", {"COMPANION_DATA_DIR": data}))
+        runtime = PersonaRuntime()
+        person = app.character("nika")
+        previous = await runtime.prepare(person, uuid4(), app.Chat(
+            character="nika", model="demo", thread_id=uuid4(), mode="game", scenario="compare",
+            messages=[{"role": "user", "content": "Как проверить расчёт?"}]))
+        target, other = runtime.scene("nika"), runtime.scene("rin")
+        passed_target = asyncio.Event()
+        drain = runtime._drain
+
+        async def watch(scene):
+            await drain(scene)
+            if scene is target:
+                passed_target.set()
+
+        with patch.object(runtime, "_drain", watch):
+            async with other.lock:
+                switch = asyncio.create_task(runtime.prepare(person, uuid4(), app.Chat(
+                    character="nika", model="demo", thread_id=uuid4(), mode="game", scenario="try",
+                    messages=[{"role": "user", "content": "Как испытать сборку?"}])))
+                await asyncio.wait_for(passed_target.wait(), 2)
+                await runtime.release(previous, "done", "Сверь два показателя.")
+                self.assertIs(target.pending, previous)
+            current = await switch
+        await runtime.launch_analysis(previous)
+        self.assertIsNone(target.pending)
+        self.assertIs(target.active, current)
+        self.assertEqual(target.topic, "try")
+        self.assertTrue(profiles.relationship_seen(person, previous.snapshot, previous.id))
