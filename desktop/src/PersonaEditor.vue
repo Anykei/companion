@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import EmotionSettings from './EmotionSettings.vue';
 import { chatModes } from './domain';
 import { errorText, ipc } from './ipc';
 import type {
-  Character, CharacterId, ChatMode, Persona, PersonaPreview, PersonaRecord, PersonaValue, PositiveValue,
+  Character, CharacterId, CharacterLook, ChatMode, CompanionState, Persona, PersonaPreview, PersonaRecord, PersonaValue, PositiveValue,
 } from './types';
 
 const props = defineProps<{
@@ -11,20 +12,36 @@ const props = defineProps<{
   cast: Character[];
   initialMode: ChatMode;
   threadId: string;
+  emotion?: CompanionState;
+  looks?: CharacterLook[];
+  look?: string;
+  initialSection?: 'character' | 'memory';
   confirm: (title: string, text: string, accept: string) => Promise<boolean>;
 }>();
-const emit = defineEmits<{ close: []; updated: [] }>();
+const emit = defineEmits<{
+  close: [];
+  updated: [];
+  refreshCompanion: [];
+  updateCompanion: [state: CompanionState, preferencesChanged: boolean];
+}>();
 const draft = ref<Persona>();
 const revision = ref(0);
 const mode = ref(props.initialMode);
-const section = ref<'character' | 'situations' | 'values' | 'reactions'>('character');
+const sections = {
+  character: 'Характер', situations: 'Ситуации', values: 'Ценности', reactions: 'Реакции',
+  preferences: 'Предпочтения', memory: 'Память', simulation: 'Симулятор',
+} as const;
+const section = ref<keyof typeof sections>(props.initialSection ?? 'character');
+const emotionSection = computed(() => {
+  const selected = section.value;
+  return selected === 'preferences' || selected === 'memory' || selected === 'simulation' ? selected : undefined;
+});
 const preview = ref<PersonaPreview>();
 const error = ref('');
 const busy = ref(false);
 const importedFile = ref<HTMLInputElement>();
 let disposed = false;
 
-const sections = { character: 'Характер', situations: 'Ситуации', values: 'Ценности', reactions: 'Реакции' } as const;
 const valueLabels: Record<PersonaValue, string> = {
   precision: 'Тщательная проверка', courage: 'Смелость в деле', care: 'Забота о другом',
   independence: 'Самостоятельность', creativity: 'Изобретательность', banter: 'Добрая ирония',
@@ -154,7 +171,10 @@ onBeforeUnmount(() => { disposed = true; });
       <p v-if="error" class="notice" role="alert">{{ error }}</p>
       <p v-if="!draft && busy" role="status">Загружаю характер…</p>
       <button v-else-if="!draft" type="button" class="quiet" @click="load">Повторить загрузку</button>
-      <fieldset v-if="draft" class="persona-fields" :disabled="busy">
+      <EmotionSettings v-if="draft" :section="emotionSection" :character="character" :current="emotion"
+        :mode="initialMode" :persona="rawDraft()" :looks="looks" :current-look="look" :confirm="confirm"
+        @refresh="emit('refreshCompanion')" @updated="(state, changed) => emit('updateCompanion', state, changed)" />
+      <fieldset v-if="draft && !emotionSection" class="persona-fields" :disabled="busy">
         <template v-if="section === 'character'">
           <label class="field">Название характера<input v-model="draft.label" maxlength="48"></label>
           <label class="field">Манера речи<textarea v-model="draft.persona" rows="5" maxlength="800"></textarea></label>
@@ -226,9 +246,12 @@ onBeforeUnmount(() => { disposed = true; });
       </fieldset>
     </div>
     <footer class="workspace-footer">
-      <button class="quiet reset-button" type="button" :disabled="busy || !draft" @click="reset">Вернуть шаблон</button>
-      <button class="quiet" type="button" :disabled="busy" @click="emit('close')">Отмена</button>
-      <button class="primary" type="button" :disabled="busy || !draft" @click="save">Сохранить характер</button>
+      <template v-if="!emotionSection">
+        <button class="quiet reset-button" type="button" :disabled="busy || !draft" @click="reset">Вернуть шаблон</button>
+        <button class="quiet" type="button" :disabled="busy" @click="emit('close')">Отмена</button>
+        <button class="primary" type="button" :disabled="busy || !draft" @click="save">Сохранить характер</button>
+      </template>
+      <button v-else class="quiet" type="button" @click="emit('close')">К профилю</button>
     </footer>
   </section>
 </template>

@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 import struct
 import sys
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from typing import Literal
 from uuid import UUID, uuid4
@@ -36,6 +36,8 @@ MAX_IMAGE_PIXELS = 40_000_000
 MAX_REQUEST_BYTES = 20 * 1024**2
 IMAGE_FORMATS = {f"data:image/{name.lower()};base64": name for name in ("PNG", "JPEG", "WEBP")}
 Situation = Literal["chat", "work", "game", "rpg", "defeat"]
+Scenario = Literal["compare", "try", "rescue", "choose", "improvise", "joke"]
+Outcome = Literal["win", "loss"]
 common_routes = APIRouter()
 browser_routes = APIRouter()
 desktop_routes = APIRouter()
@@ -131,6 +133,7 @@ class Chat(BaseModel):
     request_id: UUID | None = None
     thread_id: UUID | None = None
     mode: Situation = "chat"
+    scenario: Scenario | None = None
     related_answer_id: UUID | None = None
     send_as_is: bool = False
     compare_shortcut: bool = False
@@ -170,6 +173,40 @@ class ClearConversation(BaseModel):
 class RevokeAppraisal(BaseModel):
     model_config = ConfigDict(extra="forbid")
     answer_id: UUID
+
+
+class CompanionPreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(strict=True, ge=0)
+    preferences: dict
+
+
+class CompanionMemory(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(strict=True, ge=0)
+    action: Literal["enable", "pause", "forget", "clear", "correct"]
+    episode_id: UUID | None = None
+
+
+class CompanionScene(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    thread_id: UUID
+    operation_id: UUID
+    outcome: Outcome
+
+
+class CompanionPreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Situation = "chat"
+    scenario: Scenario | None = None
+    score: int | None = Field(default=None, strict=True, ge=0, le=100)
+    outcome: Outcome | None = None
+    minutes: int = Field(default=0, strict=True, ge=0, le=120)
+    preferences: dict | None = None
+    persona: str | None = Field(default=None, max_length=16_384)
+    history: bool = False
+    action: bool = False
+    like: bool = False
 
 
 def characters():
@@ -242,6 +279,33 @@ async def _clear_persona_context(request, key, thread=None):
 @common_routes.get("/api/personas/{key}")
 async def get_persona(request: Request, key: str, mode: Situation = "chat", thread_id: UUID | None = None):
     return await request.app.state.personas.persona(character(key), mode=mode, thread=thread_id)
+
+
+@common_routes.get("/api/companions/{key}")
+async def companion_state(request: Request, key: str):
+    return await request.app.state.personas.companion_state(character(key))
+
+
+@common_routes.put("/api/companions/{key}/preferences")
+async def set_companion_preferences(request: Request, key: str, data: CompanionPreferences):
+    return await request.app.state.personas.companion_preferences(character(key), data.revision, data.preferences)
+
+
+@common_routes.post("/api/companions/{key}/memory")
+async def update_companion_memory(request: Request, key: str, data: CompanionMemory):
+    if (data.action in {"forget", "correct"}) != (data.episode_id is not None):
+        raise HTTPException(422, "Выбери эпизод для этого действия.")
+    return await request.app.state.personas.companion_memory(character(key), data.revision, data.action, data.episode_id)
+
+
+@common_routes.post("/api/companions/{key}/scene")
+async def report_companion_scene(request: Request, key: str, data: CompanionScene):
+    return await request.app.state.personas.report_scene(character(key), data.thread_id, data.operation_id, data.outcome)
+
+
+@common_routes.post("/api/companions/{key}/preview")
+async def preview_companion(request: Request, key: str, data: CompanionPreview):
+    return await request.app.state.personas.preview_companion(character(key), data)
 
 
 @common_routes.post("/api/personas/{key}/preview")
@@ -318,14 +382,14 @@ async def models(request: Request):
         raise HTTPException(502, str(error)) from None
 
 
-async def _local_response(decision, policy=None, cooler_left=None):
+async def _local_response(decision, presentation=None):
     if decision.kind == "local":
         yield {"delta": decision.text}
     terminal = {"done": True, "local": True}
     if decision.kind == "hint":
         terminal["notice"] = decision.text
-    if policy is not None:
-        terminal.update(policy=policy, cooler_left=cooler_left)
+    if presentation is not None:
+        terminal.update(presentation)
     yield terminal
 
 
@@ -349,8 +413,7 @@ async def _chat_response(request, body, *, desktop=False):
         messages = [{"role": "system", "content": turn.instruction}, *(m.model_dump() for m in body.messages)]
         source = model_provider.stream(model=body.model, messages=messages, images=body.images)
     else:
-        presentation = await state.personas.persona(person, mode=body.mode)
-        source = _local_response(turn.decision, presentation["policy"], presentation["cooler_left"])
+        source = _local_response(turn.decision, turn.presentation)
 
     async def stream():
         reply = ""
@@ -361,6 +424,8 @@ async def _chat_response(request, body, *, desktop=False):
                 else:
                     if await state.personas.release(turn, session.outcome, reply):
                         event["can_reply_to_advice"] = True
+                    if body.thread_id is not None and event.get("done") and turn.decision.kind == "model":
+                        event.update(turn.presentation)
                 yield provider.line(**meta, **event)
 
     async def close():
@@ -423,7 +488,17 @@ async def cancel_chat(request: Request, request_id: UUID):
 
 
 def create_app(*, port=8765, token=None, model_provider=None):
-    service = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    @asynccontextmanager
+    async def lifespan(service):
+        runtime = service.state.personas
+        await run_in_threadpool(profiles.prune_episodes)
+        await runtime.live.open()
+        try:
+            yield
+        finally:
+            await runtime.live.close()
+
+    service = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     service.add_middleware(LocalOnly, port=port, token=token)
     service.add_exception_handler(RequestValidationError, invalid_request)
     service.add_exception_handler(sqlite3.Error, storage_failure)

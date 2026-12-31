@@ -1,4 +1,6 @@
-import type { AvatarSettings, CharacterId, ChatMode, Message, Profile } from './types.ts';
+import type {
+  AvatarSettings, CharacterId, ChatMode, CompanionMoodName, EpisodeEmotion, MatchOutcome, Message, Profile, Scenario,
+} from './types.ts';
 
 export interface Attachment {
   url: string;
@@ -27,6 +29,8 @@ export interface Conversation {
   draft: string;
   attachments: Attachment[];
   notice: string;
+  scenario?: Scenario;
+  match?: { id: string; outcome: MatchOutcome; confirmed: boolean };
   relatedAnswerId?: string;
   compareDraft?: string;
   bypass?: boolean;
@@ -42,8 +46,10 @@ export function newId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-export function newConversation(mode: ChatMode = 'chat'): Conversation {
-  return { id: newId(), mode, exchanges: [], draft: '', attachments: [], notice: '' };
+export function newConversation(mode: ChatMode = 'chat', scenario?: Scenario): Conversation {
+  const conversation: Conversation = { id: newId(), mode, exchanges: [], draft: '', attachments: [], notice: '' };
+  if (scenario) conversation.scenario = scenario;
+  return conversation;
 }
 
 export function buildMessages(exchanges: Exchange[], question: string): Message[] {
@@ -58,6 +64,16 @@ export function buildMessages(exchanges: Exchange[], question: string): Message[
 
 export const chatModes: Record<ChatMode, string> = {
   chat: 'Разговор', work: 'Работа', game: 'Игра', rpg: 'Ролевая игра', defeat: 'После поражения',
+};
+export const scenarioLabels: Record<Scenario, string> = {
+  compare: 'Сравнение в равных условиях', try: 'Проба новой сборки', rescue: 'Помощь напарнику',
+  choose: 'Самостоятельный выбор', improvise: 'Необычное решение', joke: 'Добрая шутка',
+};
+export const moodLabels: Record<CompanionMoodName, string> = {
+  steady: 'Спокойствие', joy: 'Воодушевление', warm: 'Тепло', focus: 'Собранность', low: 'Огорчение',
+};
+export const emotionLabels: Record<EpisodeEmotion, string> = {
+  relief: 'Облегчение', joy: 'Радость', interest: 'Интерес', respect: 'Уважение',
 };
 export const compareExample = 'Сравни две карточки. Что изменилось в цифрах и насколько это важно?';
 

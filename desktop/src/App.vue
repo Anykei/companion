@@ -8,11 +8,11 @@ import CropDialog from './CropDialog.vue';
 import PersonaEditor from './PersonaEditor.vue';
 import ProfileEditor from './ProfileEditor.vue';
 import SystemSettings from './SystemSettings.vue';
-import { avatarSettings, chatModes } from './domain';
+import { avatarSettings, chatModes, moodLabels, scenarioLabels } from './domain';
 import type { Exchange } from './domain';
 import { hasGestureZones } from './gesture-zones';
 import { useDesktop } from './useDesktop';
-import type { CharacterId, ChatMode, Profile, ProfilePatch } from './types';
+import type { CharacterId, ChatMode, Profile, ProfilePatch, Scenario } from './types';
 
 const state = reactive(useDesktop());
 const page = ref<'chat' | 'profile' | 'persona' | 'system'>('chat');
@@ -36,7 +36,8 @@ const questionInput = ref<HTMLTextAreaElement>();
 const replacement = ref<number>();
 const busyHere = computed(() => state.active?.character === state.character?.id && state.active !== undefined);
 const attachmentBusy = computed(() => busyHere.value || state.captureBusy || state.inputBusy || state.preparing
-  || state.clearing || Boolean(state.pendingCrop));
+  || state.clearing || state.sceneBusy || Boolean(state.pendingCrop));
+const gameScene = computed(() => state.chat.mode === 'game' || state.chat.mode === 'defeat');
 const hasChatState = computed(() => Boolean(state.chat.exchanges.length || state.chat.draft || state.chat.attachments.length));
 const target = computed(() => state.chat.exchanges.at(-1));
 const feedbackItem = computed(() => {
@@ -70,7 +71,7 @@ async function persist() {
 async function resetRelationship() {
   const id = draft.value?.id;
   if (id && await state.ask({ title: 'Сбросить отношения?',
-    text: 'Симпатия и её журнал для этой героини вернутся к начальным значениям.', accept: 'Сбросить отношения' }) === 'accept' &&
+    text: 'Симпатия вернётся к начальному значению. Эпизоды и текущее настроение героини будут очищены.', accept: 'Сбросить отношения' }) === 'accept' &&
     await state.resetRelationship(id) && draft.value?.id === id && state.profile?.id === id) {
     const { score, stage, level } = state.profile;
     Object.assign(draft.value, { score, stage, level });
@@ -136,6 +137,12 @@ function reply(item: Exchange) {
   questionInput.value?.focus();
 }
 
+async function changeScenario(event: Event) {
+  const field = event.target as HTMLSelectElement;
+  await state.setScenario((field.value || undefined) as Scenario | undefined);
+  field.value = state.chat.scenario ?? '';
+}
+
 watch(() => [state.character?.id, target.value?.id, target.value?.answer, target.value?.state], (current, previous) => {
   const node = thread.value;
   if (!node) return;
@@ -190,6 +197,9 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
           <p class="character-role">{{ state.character.role }}</p>
           <h1>{{ visibleProfile.name || state.character.name }}</h1>
           <p class="tagline">{{ state.character.tagline }}</p>
+          <p v-if="state.companion" class="character-mood" role="status">
+            <span>Настроение</span> <strong>{{ moodLabels[state.companion.mood.state] }}</strong>
+          </p>
           <button type="button" class="bond" :disabled="busyHere || page === 'profile'" @click="edit">
             <span>{{ visibleProfile.stage }}</span>
             <template v-if="visibleProfile.show_score !== false">
@@ -208,7 +218,10 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
 
       <PersonaEditor v-if="page === 'persona' && draft" :key="draft.id" :character="draft.id" :cast="state.cast"
         :initial-mode="state.chat.mode" :thread-id="state.chat.id" :confirm="confirmPersona"
-        @updated="state.personaUpdated(draft.id)" @close="page = 'profile'" />
+        :emotion="state.companion" :looks="state.character?.looks" :look="draft.look"
+        @updated="state.personaUpdated(draft.id)" @refresh-companion="state.refreshCompanion(draft.id)"
+        @update-companion="(record, changed) => state.applyCompanion(draft!.id, record, changed)"
+        @close="page = 'profile'" />
       <ProfileEditor v-else-if="page === 'profile' && draft" v-model="draft" :busy="state.profileBusy" :looks="state.character?.looks"
         @save="persist" @reset-relationship="resetRelationship" @close="closePage" @persona="page = 'persona'" @greet="state.greet(draft)" />
       <SystemSettings v-else-if="page === 'system'" :settings="state.settings" :diagnostics="state.diagnostics" :has-model="Boolean(state.model)"
@@ -230,14 +243,33 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
         </header>
         <div class="chat-context">
           <label>Ситуация
-            <select aria-label="Ситуация" :value="state.chat.mode" :disabled="Boolean(state.active) || state.preparing || state.clearing"
+            <select aria-label="Ситуация" :value="state.chat.mode" :disabled="Boolean(state.active) || attachmentBusy"
               @change="state.setChatMode(($event.target as HTMLSelectElement).value as ChatMode)">
               <option v-for="(label, name) in chatModes" :key="name" :value="name">{{ label }}</option>
+            </select>
+          </label>
+          <label>Тема
+            <select aria-label="Тема" :value="state.chat.scenario ?? ''" :disabled="!state.profile || Boolean(state.active) || attachmentBusy" @change="changeScenario">
+              <option value="">Свободная</option>
+              <option v-for="(label, name) in scenarioLabels" :key="name" :value="name">{{ label }}</option>
             </select>
           </label>
           <button type="button" class="quiet" :disabled="attachmentBusy" @click="state.clearChat(true)">Новая тема</button>
           <button v-if="state.cooler && feedbackItem" type="button" class="quiet" :disabled="state.profileBusy || Boolean(state.active)"
             @click="state.giveFeedback(feedbackItem, 'resume_tone')">Вернуть обычный тон</button>
+        </div>
+        <div v-if="gameScene && state.companion" class="chat-context match-context" role="group" aria-label="Исход матча">
+          <template v-if="state.chat.match?.confirmed">
+            <p role="status">{{ state.chat.match.outcome === 'win' ? 'Победа отмечена' : 'Поражение отмечено' }}</p>
+            <button type="button" class="quiet" :disabled="attachmentBusy || Boolean(state.active)" @click="state.chat.match = undefined">Следующий матч</button>
+          </template>
+          <template v-else>
+            <span>Исход матча</span>
+            <button v-if="!state.chat.match || state.chat.match.outcome === 'win'" type="button" class="quiet"
+              :disabled="attachmentBusy || Boolean(state.active)" @click="state.reportOutcome('win')">Победа</button>
+            <button v-if="!state.chat.match || state.chat.match.outcome === 'loss'" type="button" class="quiet"
+              :disabled="attachmentBusy || Boolean(state.active)" @click="state.reportOutcome('loss')">Поражение</button>
+          </template>
         </div>
 
         <div ref="thread" class="workspace-body thread" role="log" aria-label="Диалог с героиней">

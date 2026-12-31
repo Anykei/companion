@@ -65,16 +65,18 @@ _OWNER = re.compile(
 )
 
 
-def _potential_behavior(text):
+def potential_behavior(text):
     if not isinstance(text, str) or not is_candidate(text):
         return False
     clean = " ".join(text.casefold().split())
+    if re.search(r"\b(он|она|они|he|she|they)\b|\b(видел[аи]?|наблюдал[аи]?|слышал[аи]?) *,? +(как|что)\b", clean):
+        return False
     return not _SKIP.search(clean) and bool(_OWNER.search(clean))
 
 
 def assessment_request(persona: dict, text: str, model: str, *, score=10) -> dict | None:
     """Чистая подготовка отдельного запроса. Для отсеянной реплики сети не нужно."""
-    if not _potential_behavior(text):
+    if not potential_behavior(text):
         return None
     if not isinstance(model, str) or not model.strip():
         raise ValueError("Укажите модель для локальной оценки.")
@@ -111,7 +113,7 @@ def _unique(items):
 
 def parse_assessment(raw: str, text: str) -> Appraisal | None:
     """Любое отклонение от контракта даёт ноль. Содержание ответа не журналируется."""
-    if not isinstance(raw, str) or len(raw) > 4096 or not _potential_behavior(text):
+    if not isinstance(raw, str) or len(raw) > 4096 or not potential_behavior(text):
         return None
     try:
         data = json.loads(raw, object_pairs_hook=_unique)

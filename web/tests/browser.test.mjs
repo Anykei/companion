@@ -11,13 +11,16 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from '../../desktop/node_modules/playwright/index.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const picture = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAKCAIAAAAy3EnLAAAAGklEQVR4nGM8sW8BAymAiSTVDKMaiAO0D1YALeICOpK3kFAAAAAASUVORK5CYII=';
 const fixture = String.raw`
+import json
 import os
 import socket
 import sys
 import threading
 
 import app
+import httpx
 import uvicorn
 
 class FixtureModel:
@@ -30,6 +33,15 @@ class FixtureModel:
         else:
             yield {"delta": "Ответ тестовой модели."}
         yield {"done": True}
+
+def appraisal(request):
+    text = json.loads(request.content)["messages"][-1]["content"]
+    quote = "перепроверил исходные цифры"
+    result = {"tag": "precision", "confidence": 0.96, "evidence": quote} if quote in text else {"tag": "neutral"}
+    return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(result, ensure_ascii=False)}}]})
+
+app.provider.llm = lambda timeout: httpx.AsyncClient(
+    base_url="http://127.0.0.1:1234/v1/", transport=httpx.MockTransport(appraisal))
 
 with socket.socket() as listener:
     listener.bind(("127.0.0.1", 0))
@@ -76,6 +88,7 @@ async function browserFixture(t) {
   t.after(() => browser.close());
   const base = `http://127.0.0.1:${port}`;
   const page = await browser.newPage({viewport: {width: 1152, height: 900}, acceptDownloads: true});
+  page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const posts = [];
@@ -209,5 +222,93 @@ test('browser character editor previews, imports, exports and resets with server
   await page.getByRole('dialog').getByRole('button', {name: 'Сбросить', exact: true}).click();
   await page.getByText('Отношения сброшены.', {exact: true}).waitFor();
   assert.deepEqual(posts.at(-1), {path: '/api/profiles/nika/relationship/reset', body: {}});
+  assert.deepEqual(errors, []);
+});
+
+test('browser preferences, mood, memory and the simulator use isolated scenarios and server revisions', {timeout: 30_000}, async t => {
+  const {page, base, errors, posts, open} = await browserFixture(t);
+  const endpoint = base + '/api/companions/nika';
+  const state = () => page.request.get(endpoint).then(response => response.json());
+  const score = () => page.request.get(base + '/api/profiles').then(response => response.json())
+    .then(profiles => profiles.find(profile => profile.id === 'nika').score);
+  const confirm = () => page.getByRole('dialog').getByRole('button', {name: 'Подтвердить'}).click();
+  const start = await state();
+  const startingScore = await score();
+  assert.equal(start.memory_enabled, false);
+  await open();
+  await page.getByLabel('Ситуация диалога').selectOption('game');
+  await page.getByLabel('Тема задачи').selectOption('compare');
+  await page.getByLabel('Исход матча').selectOption('loss');
+  await confirm();
+  await page.getByText('Настроение · Собранность', {exact: true}).waitFor();
+  assert.equal(await score(), startingScore);
+  assert.equal(posts.filter(item => item.path.endsWith('/scene')).length, 1);
+
+  await page.getByRole('button', {name: 'Настроить', exact: true}).click();
+  await page.getByRole('button', {name: 'Предпочтения', exact: true}).click();
+  const taste = page.getByLabel('Личный вкус');
+  await taste.fill('Черновик этого окна.');
+  const remote = await page.request.put(endpoint + '/preferences', {data: {
+    revision: start.revision, preferences: {...start.preferences, taste: 'Сохранено в другом окне.'},
+  }});
+  assert.equal(remote.status(), 200);
+  await page.getByText('Другое окно сохранило предпочтения.', {exact: false}).waitFor();
+  assert.equal(await taste.inputValue(), 'Черновик этого окна.');
+  await page.getByRole('button', {name: 'Сохранить предпочтения'}).click();
+  await page.getByText('Настройки памяти уже изменились.', {exact: false}).waitFor();
+  assert.equal(await taste.inputValue(), 'Черновик этого окна.');
+  await page.getByRole('button', {name: 'Отменить правки'}).click();
+  assert.equal(await taste.inputValue(), 'Сохранено в другом окне.');
+  await taste.fill('Люблю независимые решения.');
+  await page.getByRole('button', {name: 'Сохранить предпочтения'}).click();
+  await page.getByText('Предпочтения сохранены.', {exact: true}).waitFor();
+  assert.equal((await state()).preferences.taste, 'Люблю независимые решения.');
+
+  await page.getByRole('button', {name: 'Память', exact: true}).click();
+  await page.getByRole('button', {name: 'Включить память'}).click();
+  await confirm();
+  await page.getByText('Память включена.', {exact: true}).waitFor();
+  const before = await state();
+  await page.getByRole('button', {name: 'Симулятор', exact: true}).click();
+  const simulator = page.locator('#simulationPage');
+  await simulator.getByLabel('Тема симулятора', {exact: true}).selectOption('improvise');
+  await simulator.getByLabel('Был похожий эпизод').check();
+  await simulator.getByLabel('Поступок подтверждён').check();
+  await simulator.getByRole('button', {name: 'Рассчитать'}).click();
+  await simulator.getByRole('heading', {name: /Симпатия 20 → 21/}).waitFor();
+  assert.equal((await state()).revision, before.revision);
+  assert.equal((await state()).episodes.length, 0);
+  assert.equal(await score(), startingScore);
+  await page.locator('#cancelProfile').click();
+
+  const file = {name: 'synthetic.png', mimeType: 'image/png', buffer: Buffer.from(picture, 'base64')};
+  await page.locator('#files').setInputFiles(file);
+  await page.getByText('Снимки · 1/2', {exact: true}).waitFor();
+  await send(page, 'Я перепроверил исходные цифры и нашёл ошибку в таблице.');
+  await page.getByRole('button', {name: 'Мне приятно'}).waitFor();
+  const first = posts.filter(item => item.path === '/api/chat').at(-1).body;
+  assert.equal(first.scenario, 'compare');
+  assert.equal(first.images.length, 1);
+  await page.locator('#files').setInputFiles(file);
+  await page.getByText('Снимки · 1/2', {exact: true}).waitFor();
+  await page.getByLabel('Тема задачи').selectOption('improvise');
+  await confirm();
+  await page.getByRole('heading', {name: 'Что сравним?'}).waitFor();
+  await send(page, 'Какой вариант выбрать?');
+  await page.getByRole('button', {name: 'Мне приятно'}).waitFor();
+  const second = posts.filter(item => item.path === '/api/chat').at(-1).body;
+  assert.equal(second.scenario, 'improvise');
+  assert.notEqual(second.thread_id, first.thread_id);
+  assert.deepEqual(second.images, []);
+  assert.deepEqual(second.messages, [{role: 'user', content: 'Какой вариант выбрать?'}]);
+
+  await page.getByRole('button', {name: 'Настроить', exact: true}).click();
+  await page.getByRole('button', {name: 'Память', exact: true}).click();
+  await page.getByRole('list', {name: 'Сохранённые эпизоды'}).getByText('Сравнение в равных условиях').waitFor();
+  await page.getByRole('button', {name: 'Забыть', exact: true}).click();
+  await confirm();
+  await page.getByText('Эпизод удалён.', {exact: true}).waitFor();
+  assert.equal((await state()).episodes.length, 0);
+  assert.equal(await score(), startingScore);
   assert.deepEqual(errors, []);
 });

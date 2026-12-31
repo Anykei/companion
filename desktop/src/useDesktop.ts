@@ -8,8 +8,8 @@ import { checkImageFile, fromCapturePreview } from './image';
 import { errorText, ipc } from './ipc';
 import type { CaptureKind, CaptureSourceChoice, NativeCapture } from './ipc';
 import type {
-  Character, CharacterId, ChatMode, Diagnostics, Feedback, Mode, ModeEvent,
-  Mood, OverlayState, PersonaPolicy, Profile, ProfilePatch, Settings, Vision,
+  Character, CharacterId, ChatMode, CompanionState, Diagnostics, Feedback, MatchOutcome, Mode, ModeEvent,
+  Mood, OverlayState, PersonaPolicy, Profile, ProfilePatch, Scenario, Settings, Vision,
 } from './types';
 
 type Choice = 'accept' | 'cancel' | 'alternative';
@@ -38,6 +38,8 @@ export function useDesktop() {
   const profiles = reactive<Partial<Record<CharacterId, Profile>>>({});
   const personaPolicies = reactive<Partial<Record<CharacterId, PersonaPolicy>>>({});
   const policyRuns = new Map<CharacterId, number>();
+  const companionStates = reactive<Partial<Record<CharacterId, CompanionState>>>({});
+  const companionRuns = new Map<CharacterId, number>();
   const conversations = reactive<Record<CharacterId, Conversation>>({
     nika: newConversation(),
     rin: newConversation(),
@@ -49,6 +51,7 @@ export function useDesktop() {
   const mode = ref<Mode>('panel');
   const character = computed(() => cast.value.find((candidate) => candidate.id === settings.value.character));
   const profile = computed(() => profiles[settings.value.character]);
+  const companion = computed(() => companionStates[settings.value.character]);
   const chat = computed(() => conversations[settings.value.character]);
   const diagnostics = ref<Diagnostics>();
   const models = ref<string[]>([]);
@@ -62,6 +65,7 @@ export function useDesktop() {
   const captureBusy = ref(false);
   const captureSources = shallowRef<{ kind: CaptureKind; items: CaptureSourceChoice[] }>();
   const profileBusy = ref(false);
+  const sceneBusy = ref(false);
   const clearing = ref(false);
   const preparing = ref(false);
   const inputBusy = ref(false);
@@ -100,11 +104,12 @@ export function useDesktop() {
     ?? profile.value?.look ?? settings.value.character);
   const sceneMotion = computed(() => (mode.value === 'panel' ? previewMotion.value : undefined) ?? profile.value?.motion ?? false);
   const cooler = computed(() => (profile.value?.cooler_left ?? Number(Boolean(chat.value.coolerSource))) > 0);
+  const restrainedMood = computed(() => companion.value?.mood.state === 'focus' || companion.value?.mood.state === 'low');
   const policy = computed(() => personaPolicies[settings.value.character] ?? profile.value?.policy ?? strictPolicy);
   const waiting = computed<PersonaPolicy['waiting']>(() => {
     if (chat.value.mode === 'defeat') return 'still';
     const preference = policy.value.waiting;
-    return cooler.value && preference !== 'still' ? 'calm' : preference;
+    return (cooler.value || restrainedMood.value) && preference !== 'still' ? 'calm' : preference;
   });
   const gesturesAvailable = computed(() => mode.value === 'panel' && panelVisible.value && !reducedMotion.value
     && sceneMotion.value && isAnimatedLook(sceneLook.value) && policy.value.touch !== 'off'
@@ -150,7 +155,7 @@ export function useDesktop() {
 
   function gesture(action: Gesture) {
     if (!gesturesEnabled.value || !gesturesAvailable.value) return;
-    if (policy.value.touch === 'reserved' && (action === 'joy' || action === 'shy')) animate('think');
+    if (restrainedMood.value || (policy.value.touch === 'reserved' && (action === 'joy' || action === 'shy'))) animate('think');
     else if (policy.value.touch === 'friendly' && action === 'joy') animate('wave');
     else animate(action);
   }
@@ -225,6 +230,25 @@ export function useDesktop() {
     } catch { /* Missing policy keeps gestures off. */ }
   }
 
+  async function refreshCompanion(characterId = settings.value.character) {
+    const token = (companionRuns.get(characterId) ?? 0) + 1;
+    companionRuns.set(characterId, token);
+    try {
+      const current = await ipc.companionState(characterId);
+      if (!disposed && companionRuns.get(characterId) === token) companionStates[characterId] = current;
+    } catch { /* The last available snapshot remains visible while the service reconnects. */ }
+  }
+
+  function applyCompanion(characterId: CharacterId, current: CompanionState, preferencesChanged = false) {
+    companionRuns.set(characterId, (companionRuns.get(characterId) ?? 0) + 1);
+    companionStates[characterId] = current;
+    if (preferencesChanged) {
+      invalidateFeedback(characterId);
+      void refreshPolicy(characterId);
+    }
+    void refreshProfile(characterId);
+  }
+
   function applyProfile(item: Profile) {
     if (item.policy) {
       policyRuns.set(item.id, (policyRuns.get(item.id) ?? 0) + 1);
@@ -247,6 +271,7 @@ export function useDesktop() {
   function personaUpdated(characterId: CharacterId) {
     invalidateFeedback(characterId);
     void refreshPolicy(characterId);
+    void refreshCompanion(characterId);
   }
 
   async function refreshProfile(characterId: CharacterId) {
@@ -269,6 +294,7 @@ export function useDesktop() {
       settings.value = prefs;
       ready = true;
       void refreshPolicy(prefs.character);
+      void refreshCompanion(prefs.character);
     } catch (error) { serviceError.value = errorText(error); }
     finally { loading.value = false; }
     await getDiagnostics();
@@ -302,7 +328,7 @@ export function useDesktop() {
   function greet(item = profile.value) {
     if (!item || active.value?.character === item.id) return;
     clearGreeting();
-    greetingText.value = greeting(item, chat.value.mode, cooler.value);
+    greetingText.value = greeting(item, chat.value.mode, cooler.value || restrainedMood.value);
     greetingTimer = setTimeout(clearGreeting, 3300);
     animate('wave');
   }
@@ -312,7 +338,9 @@ export function useDesktop() {
   }
 
   function choose(characterId: CharacterId) {
+    if (characterId === settings.value.character) return;
     clearGreeting();
+    if (active.value) void stop();
     void updateSettings({ character: characterId });
   }
 
@@ -334,6 +362,7 @@ export function useDesktop() {
       applyProfile(await ipc.resetRelationship(characterId));
       invalidateFeedback(characterId);
       void refreshPolicy(characterId);
+      void refreshCompanion(characterId);
       return true;
     } catch (error) { announce(errorText(error)); return false; }
     finally { profileBusy.value = false; }
@@ -406,7 +435,27 @@ export function useDesktop() {
   }
 
   function setChatMode(next: ChatMode) {
-    if (!active.value && !preparing.value && !clearing.value) chat.value.mode = next;
+    if (!active.value && !preparing.value && !clearing.value && !sceneBusy.value) chat.value.mode = next;
+  }
+
+  async function setScenario(scenario?: Scenario) {
+    if (chat.value.scenario !== scenario) await clearChat(true, scenario);
+  }
+
+  async function reportOutcome(outcome: MatchOutcome) {
+    const conversation = chat.value;
+    const characterId = settings.value.character;
+    if (sceneBusy.value || active.value || clearing.value || preparing.value || conversation.match?.confirmed ||
+        (conversation.match && conversation.match.outcome !== outcome)) return;
+    const match = conversation.match ?? { id: newId(), outcome, confirmed: false };
+    conversation.match = match;
+    sceneBusy.value = true;
+    try {
+      applyCompanion(characterId, await ipc.reportScene(characterId, conversation.id, match.id, outcome));
+      conversation.match = { ...match, confirmed: true };
+    } catch (error) {
+      announce(errorText(error));
+    } finally { sceneBusy.value = false; }
   }
 
   function startCompare() {
@@ -428,7 +477,7 @@ export function useDesktop() {
     const question = conversation.draft.trim();
     const modelId = model.value;
     if (!question || !profiles[characterId] || serviceError.value || active.value || clearing.value || preparing.value || pendingCrop.value
-        || inputBusy.value || profileBusy.value || captureBusy.value) return;
+        || inputBusy.value || profileBusy.value || sceneBusy.value || captureBusy.value) return;
     preparing.value = true;
     try {
       let choice: 'images' | 'text' | 'cancel' = 'text';
@@ -472,6 +521,7 @@ export function useDesktop() {
       await ipc.startChat({
         request_id: id, character: characterId, model: modelId, messages,
         images: attachments.map(({ url }) => url), thread_id: conversation.id, mode: conversation.mode,
+        scenario: conversation.scenario,
         related_answer_id: conversation.relatedAnswerId,
         send_as_is: sendAsIs,
         compare_shortcut: !sendAsIs && conversation.compareDraft === question,
@@ -488,6 +538,8 @@ export function useDesktop() {
           applyProfile({ ...current, policy: conversation.mode === 'chat' ? event.policy : undefined,
             cooler_left: event.cooler_left ?? current.cooler_left });
         }
+        const emotion = companionStates[characterId];
+        if (emotion && event.mood) companionStates[characterId] = { ...emotion, mood: event.mood };
         if (typeof event.delta === 'string' && !task.stopping) {
           item.answer += event.delta;
           if (!local && event.delta.trim()) {
@@ -544,6 +596,7 @@ export function useDesktop() {
       if (withImages) conversation.attachments = attachments;
     }
     if (active.value?.id === id) active.value = undefined;
+    void refreshCompanion(characterId);
     if (failure) void healthCheck();
   }
 
@@ -561,20 +614,24 @@ export function useDesktop() {
     }
   }
 
-  async function clearChat(newTopic = false) {
+  async function clearChat(newTopic = false, scenario?: Scenario) {
     const id = settings.value.character;
     const conversation = conversations[id];
-    if (active.value?.character === id || pendingCrop.value || profileBusy.value || clearing.value || preparing.value) return;
+    if (active.value?.character === id || pendingCrop.value || profileBusy.value || sceneBusy.value || clearing.value || preparing.value) return false;
     const accept = newTopic ? 'Начать новую тему' : 'Очистить';
     const hasContent = Boolean(conversation.exchanges.length || conversation.draft || conversation.attachments.length);
     if (hasContent && await ask({ title: newTopic ? 'Начать новую тему?' : 'Очистить этот диалог?',
-      text: 'Текущие сообщения, черновик и фрагменты этой героини будут удалены.', accept }) !== 'accept') return;
-    if (conversation !== chat.value) return;
+      text: newTopic ? 'Текущие сообщения, черновик и фрагменты этой героини будут удалены.'
+        : 'Сообщения, черновик и фрагменты будут удалены. Эпизоды можно удалить отдельно во вкладке «Память».',
+      accept }) !== 'accept') return false;
+    if (conversation !== chat.value) return false;
     clearing.value = true;
     try {
       await ipc.clearConversation(id, conversation.id);
-      if (conversations[id] === conversation) conversations[id] = newConversation(conversation.mode);
-    } catch (error) { announce(errorText(error)); }
+      if (conversations[id] === conversation) conversations[id] = newConversation(conversation.mode, scenario);
+      void refreshCompanion(id);
+      return true;
+    } catch (error) { announce(errorText(error)); return false; }
     finally { clearing.value = false; }
   }
 
@@ -760,7 +817,12 @@ export function useDesktop() {
   }
 
   watch(model, (id) => void refreshCapability(id));
-  watch(() => settings.value.character, (id) => { if (ready) void refreshPolicy(id); });
+  watch(() => settings.value.character, (id) => {
+    if (ready) {
+      void refreshPolicy(id);
+      void refreshCompanion(id);
+    }
+  });
   watch([() => chat.value.id, mode], invalidateImages, { flush: 'sync' });
   watch([() => chat.value.id, sceneLook], resetAnimationScene, { flush: 'sync' });
   watch([mode, sceneMotion, reducedMotion, panelVisible, waiting, gesturesAvailable],
@@ -786,7 +848,10 @@ export function useDesktop() {
     }).catch(() => undefined);
     heartbeat = setInterval(() => {
       void healthCheck();
-      if (ready && !active.value && !profileBusy.value && !serviceError.value) void refreshProfile(settings.value.character);
+      if (ready && !active.value && !profileBusy.value && !serviceError.value) {
+        void refreshProfile(settings.value.character);
+        if (!sceneBusy.value) void refreshCompanion(settings.value.character);
+      }
     }, 3500);
   });
 
@@ -804,11 +869,12 @@ export function useDesktop() {
   });
 
   return {
-    cast, profiles, profile, character, chat, settings, diagnostics, mode, models, model, modelError, serviceError, actionError, vision,
-    active, loading, modelBusy, captureBusy, profileBusy, preparing, inputBusy, clearing, greetingText, mood, animation, pendingCrop, prompt,
+    cast, profiles, profile, companion, character, chat, settings, diagnostics, mode, models, model, modelError, serviceError, actionError, vision,
+    active, loading, modelBusy, captureBusy, profileBusy, sceneBusy, preparing, inputBusy, clearing, greetingText, mood, animation, pendingCrop, prompt,
     cooler, gesturesAvailable, gesturesEnabled, setGesturesEnabled, gesture, setPreviewLook,
     answerPrompt, ask, announce, initialize, getDiagnostics, loadModels, choose, greet, point, submit, stop, clearChat, saveProfile,
-    setChatMode, startCompare, replyTo, giveFeedback, resetRelationship, personaUpdated,
+    setChatMode, setScenario, reportOutcome, startCompare, replyTo, giveFeedback, resetRelationship, personaUpdated,
+    applyCompanion, refreshCompanion,
     addFiles, capture, captureSources, selectCaptureSource, cancelCapture, acceptCrop, cancelCrop, reorder, setMode,
     updateSettings, markCapability, verifyVision, configureShortcut, position, quit,
   };

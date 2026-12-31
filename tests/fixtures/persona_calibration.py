@@ -10,7 +10,7 @@ import httpx
 
 from local_chat import _sse_data, llm
 from persona.appraisal import assessment_request, parse_assessment
-from persona.arc import CharacterArc
+from persona.emotions import Companion
 from persona.persona_core import defaults
 
 
@@ -27,28 +27,32 @@ CASES = (
 
 
 async def chat(client, model, key, persona):
-    prompt = CharacterArc(persona, 20).next_prompt(uuid4())
+    prompt = Companion(persona, 20).view(uuid4(), topic="compare", mode="work")["system"]
     body = {"model": model, "messages": [{"role": "system", "content": prompt},
            {"role": "user", "content": "Я нашёл ошибку в замерах и перепроверил все три серии. Что дальше?"}],
            "stream": True, "temperature": 0.2, "max_tokens": 160}
     start = perf_counter()
     first = None
     output = []
-    async with client.stream("POST", "chat/completions", json=body) as response:
-        response.raise_for_status()
-        async for item in _sse_data(response):
-            if item.strip() == "[DONE]":
-                break
-            data = json.loads(item)
-            if not data.get("choices"):
-                continue
-            text = data["choices"][0].get("delta", {}).get("content")
-            if isinstance(text, str) and text:
-                if first is None and text.strip():
-                    first = round((perf_counter() - start) * 1000)
-                output.append(text)
+    status = {}
+    try:
+        async with client.stream("POST", "chat/completions", json=body) as response:
+            response.raise_for_status()
+            async for item in _sse_data(response):
+                if item.strip() == "[DONE]":
+                    break
+                data = json.loads(item)
+                if not data.get("choices"):
+                    continue
+                text = data["choices"][0].get("delta", {}).get("content")
+                if isinstance(text, str) and text:
+                    if first is None and text.strip():
+                        first = round((perf_counter() - start) * 1000)
+                    output.append(text)
+    except asyncio.CancelledError:
+        status["error"] = "TimeoutError"
     return {"character": key, "first_public_ms": first, "total_ms": round((perf_counter() - start) * 1000),
-            "synthetic_reply": "".join(output)}
+            "synthetic_reply": "".join(output), **status}
 
 
 async def assess(client, model, key, persona, case):

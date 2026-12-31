@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/studio.css">
   <script defer src="/client.js"></script>
   <script defer src="/persona.js"></script>
+  <script defer src="/emotions.js"></script>
   <script defer src="/studio.js"></script>
 </head>
 <body>
@@ -51,6 +52,7 @@
    <div class="bio">
      <div class="idline"><h1 id="name">…</h1><span id="role"></span></div>
      <p id="tagline"></p>
+     <p id="companionMood" role="status" hidden></p>
      <button id="bondButton" aria-label="Настроить уровень взаимности">
         <span class="meterTitle"><svg><use href="#heart"/></svg><b id="stageName">Знакомство</b><span id="scoreText" hidden></span><svg><use href="#chevron"/></svg></span>
         <span class="bar" id="bar"></span>
@@ -59,7 +61,12 @@
    </div>
  </aside>
  <section class="card chat" id="chatPane">
-  <div class="chat-head"><h2>Диалог</h2><div class="chat-tools"><label class="sr" for="chatMode">Ситуация диалога</label><select id="chatMode" disabled></select><button class="clear" id="clear" disabled><svg><use href="#delete"/></svg>Очистить</button></div></div>
+  <div class="chat-head"><h2>Диалог</h2><div class="chat-tools">
+    <label class="sr" for="chatMode">Ситуация диалога</label><select id="chatMode" disabled></select>
+    <label class="sr" for="chatScenario">Тема задачи</label><select id="chatScenario" disabled></select>
+    <label class="sr" for="matchOutcome">Исход матча</label><select id="matchOutcome" disabled><option value="">Исход матча</option><option value="win">Победа</option><option value="loss">Поражение</option></select>
+    <button class="clear" id="clear" disabled><svg><use href="#delete"/></svg>Очистить</button>
+  </div></div>
   <div id="thread" role="log" aria-live="polite"></div>
   <div id="notice" role="alert" hidden></div>
   <form id="form">
@@ -81,7 +88,7 @@
  <section class="card" id="editor" hidden aria-label="Настройки героини">
    <div class="editorTop"><h2>Настройки героини</h2><button id="exitEdit" class="icon" aria-label="Отменить изменения"><svg><use href="#close"/></svg></button></div>
    <div class="tabs" role="group" aria-label="Разделы настроек">
-    <button data-tab="look" aria-pressed="true">Внешность</button><button data-tab="voice" aria-pressed="false">Общение</button><button data-tab="persona" aria-pressed="false">Характер</button><button data-tab="bond" aria-pressed="false">Взаимность</button>
+    <button data-tab="look" aria-pressed="true">Внешность</button><button data-tab="voice" aria-pressed="false">Общение</button><button data-tab="persona" aria-pressed="false">Характер</button><button data-tab="preferences" aria-pressed="false">Предпочтения</button><button data-tab="memory" aria-pressed="false">Память</button><button data-tab="simulation" aria-pressed="false">Симулятор</button><button data-tab="bond" aria-pressed="false">Взаимность</button>
    </div>
    <div id="fields">
     <section id="lookPage" class="page">
@@ -146,6 +153,51 @@
         <div class="persona-tools"><button type="button" id="personaReset">Вернуть шаблон</button><button type="button" id="personaDiscard">Отменить правки</button><button class="primary" type="button" id="personaSave">Сохранить характер</button></div>
       </div>
     </section>
+    <section id="preferencesPage" class="page" hidden>
+      <p class="helper emotion-status" role="status" id="preferencesStatus"></p>
+      <form class="persona-section" id="preferencesForm" hidden>
+        <label>Личный вкус<textarea id="preferenceTaste" rows="3" maxlength="240" required></textarea></label>
+        <fieldset id="favoriteTopics" class="emotion-options"><legend>Любимые темы · до двух</legend></fieldset>
+        <div class="duo">
+          <label>Не предлагать первой<select id="avoidTopic"></select></label>
+          <label>Полупериод настроения, мин<input id="moodHalfLife" type="number" min="10" max="45" required></label>
+        </div>
+        <div class="persona-tools"><button type="button" id="discardPreferences">Отменить правки</button><button type="submit" class="primary" id="savePreferences">Сохранить предпочтения</button></div>
+      </form>
+    </section>
+    <section id="memoryPage" class="page" hidden>
+      <p class="helper emotion-status" role="status" id="memoryStatus"></p>
+      <div id="memorySettings" hidden>
+        <p id="memorySummary"></p>
+        <div class="persona-tools"><button type="button" id="memoryToggle"></button><button type="button" id="memoryClear">Очистить память</button></div>
+        <ul id="memoryEpisodes" aria-label="Сохранённые эпизоды"></ul>
+      </div>
+    </section>
+    <section id="simulationPage" class="page" hidden>
+      <p class="helper">Изменения здесь относятся к пробному сценарию.</p>
+      <form id="simulationForm" class="persona-section">
+        <div class="duo">
+          <label>Ситуация<select id="simulationMode"></select></label>
+          <label>Тема<select id="simulationScenario" aria-label="Тема симулятора"></select></label>
+          <label>Исход<select id="simulationOutcome"><option value="">Без исхода</option><option value="win">Победа</option><option value="loss">Поражение</option></select></label>
+          <label>Облик<select id="simulationLook"></select></label>
+          <label>Начальный балл<input id="simulationScore" type="number" min="0" max="100" step="1" value="20" required></label>
+          <label>Прошло минут<input id="simulationMinutes" type="number" min="0" max="120" step="1" value="0" required></label>
+        </div>
+        <fieldset class="emotion-options"><legend>Пробный эпизод</legend>
+          <label><input id="simulationHistory" type="checkbox">Был похожий эпизод</label>
+          <label><input id="simulationAction" type="checkbox">Поступок подтверждён</label>
+          <label><input id="simulationLike" type="checkbox">Совет понравился</label>
+        </fieldset>
+        <div class="persona-tools"><button type="submit" class="primary" id="runSimulation">Рассчитать</button></div>
+      </form>
+      <p class="helper emotion-status" role="status" id="simulationStatus"></p>
+      <div class="sample persona-preview" id="simulationResult" hidden>
+        <h3 id="simulationSummary"></h3>
+        <p id="simulationPolicy" class="helper"></p>
+        <details><summary>Системная инструкция</summary><pre id="simulationSystem" tabindex="0"></pre></details>
+      </div>
+    </section>
     <section id="bondPage" class="page" hidden>
      <div id="levelHead"><span><svg><use href="#heart"/></svg> <strong id="levelTitle"></strong></span><b id="levelNumber"></b></div>
      <label class="toggleRow"><span><strong>Развивать симпатию по диалогу</strong><small>Учитываются подтверждённые поступки из разговора.</small></span><input id="auto" type="checkbox" role="switch"></label>
@@ -162,9 +214,10 @@
 <dialog id="dialog">
  <h2>Очистить этот диалог?</h2>
  <p>Сообщения и снимки в этом диалоге исчезнут. У остальных героинь всё останется как было.</p>
+ <label id="clearMemoryChoice"><input id="clearChatMemory" type="checkbox"> Также очистить память этой героини</label>
  <form method="dialog"><button value="cancel">Отмена</button><button class="primary" value="clear">Очистить</button></form>
 </dialog>
-<dialog id="resetDialog"><h2>Сбросить отношения?</h2><p>Героиня вернётся к начальному этапу отношений. Сообщения останутся в диалоге.</p><form method="dialog"><button value="cancel">Отмена</button><button value="reset" class="primary">Сбросить</button></form></dialog>
+<dialog id="resetDialog"><h2>Сбросить отношения?</h2><p>Симпатия вернётся к начальной. Эпизоды в памяти героини будут удалены.</p><form method="dialog"><button value="cancel">Отмена</button><button value="reset" class="primary">Сбросить</button></form></dialog>
 <dialog id="personaConfirm"><h2 id="personaConfirmTitle"></h2><p id="personaConfirmText"></p><form method="dialog"><button value="cancel">Отмена</button><button value="accept" class="primary">Подтвердить</button></form></dialog>
 <div id="toast" hidden role="status"></div>
 </body></html>

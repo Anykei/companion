@@ -58,8 +58,8 @@ main{grid-template-columns:37% minmax(0,1fr);height:clamp(657px,calc(100dvh - cl
 .editorTop,#actions,.toggleRow,#levelHead,#levelHead span{display:flex;align-items:center;justify-content:space-between}
 .editorTop{padding:19px 25px 12px}
 .editorTop h2{font-size:20px}
-.tabs{display:flex;margin:0 25px 4px;gap:3px;background:#f4f2f2;padding:4px;border-radius:15px}
-.tabs button{flex:1;padding:9px 6px;font-size:14px;font-weight:550;color:#655e68}
+.tabs{display:flex;flex-wrap:wrap;margin:0 25px 4px;gap:3px;background:#f4f2f2;padding:4px;border-radius:15px}
+.tabs button{flex:1 1 max-content;padding:9px 6px;font-size:14px;font-weight:550;color:#655e68}
 .tabs button[aria-pressed=true]{color:var(--ink);background:white;box-shadow:0 1px 5px #28203210}
 #fields{min-height:0;overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain;flex:1;padding:22px 27px 14px}
 #editor select,#editor input:not([type]),#editor input[type=text],#notes{width:100%;min-width:0;max-width:none;padding:11px 13px;display:block;margin:7px 0 0;font-weight:400;border:1px solid #dfdbdf;border-radius:12px;font-size:14px;background:white}
@@ -126,6 +126,16 @@ summary{cursor:pointer;color:var(--accent)}
 #editor .persona-tools select{width:auto;margin:0}
 #personaStatus:empty{display:none}
 .persona-error{color:#953d29}
-#personaPrompt{max-height:14rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+#personaPrompt,#simulationSystem{max-height:14rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+#companionMood{width:fit-content;margin:6px 0;color:var(--accent);background:var(--mist);border-radius:8px;padding:3px 7px;font-size:12px}
+.emotion-status:empty{display:none}
+.emotion-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:7px;border:1px solid var(--line);border-radius:10px}
+.emotion-options label{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:400}
+#editor input[type=number]{display:block;width:100%;margin-top:7px;border:1px solid var(--line);border-radius:12px;padding:10px;background:white}
+#memoryEpisodes{display:grid;gap:8px;list-style:none;padding:0}
+.memory-episode{display:grid;gap:4px;border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.memory-episode time,.memory-episode span{font-size:13px;color:var(--quiet)}
+.memory-episode .persona-tools{margin:4px 0 0}
+#clearMemoryChoice{display:flex;align-items:center;gap:7px;margin:0 0 20px;font-size:14px}
 @media(max-width:400px){.sample{padding:12px}#greeting{font-size:13px}.persona-values,#personaKeys{grid-template-columns:1fr}}
 @media(max-width:760px){#toast{bottom:76px;width:max-content;max-width:90vw}}

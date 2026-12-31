@@ -3,8 +3,9 @@ import { listen } from '@tauri-apps/api/event';
 import type { Attachment } from './domain';
 import type { Rectangle } from './image';
 import type {
-  Character, CharacterId, ChatEvent, ChatMode, ChatRequest, Diagnostics, Feedback, Mode, ModeEvent, OverlayState,
-  PersonaPreview, PersonaRecord, Profile, ProfilePatch, Settings, Vision,
+  Character, CharacterId, ChatEvent, ChatMode, ChatRequest, CompanionPreferences, CompanionPreview,
+  CompanionPreviewOptions, CompanionState, Diagnostics, Feedback, MatchOutcome, MemoryAction, Mode,
+  ModeEvent, OverlayState, PersonaPreview, PersonaRecord, Profile, ProfilePatch, Settings, Vision,
 } from './types';
 
 export type CaptureKind = 'window' | 'display';
@@ -30,6 +31,15 @@ export const ipc = {
     invoke<PersonaRecord>('reset_persona', { character, revision }),
   previewPersona: (character: CharacterId, mode: ChatMode, raw: string, threadId?: string) =>
     invoke<PersonaPreview>('preview_persona', { character, mode, raw, threadId }),
+  companionState: (character: CharacterId) => invoke<CompanionState>('get_companion_state', { character }),
+  savePreferences: (character: CharacterId, revision: number, preferences: CompanionPreferences) =>
+    invoke<CompanionState>('set_companion_preferences', { character, revision, preferences }),
+  changeMemory: (character: CharacterId, revision: number, action: MemoryAction, episodeId?: string) =>
+    invoke<CompanionState>('update_companion_memory', { character, revision, action, episodeId }),
+  reportScene: (character: CharacterId, threadId: string, operationId: string, outcome: MatchOutcome) =>
+    invoke<CompanionState>('report_companion_scene', { character, threadId, operationId, outcome }),
+  previewCompanion: (character: CharacterId, options: CompanionPreviewOptions) =>
+    invoke<CompanionPreview>('preview_companion', { character, options }),
   resetRelationship: (character: CharacterId) => invoke<Profile>('reset_relationship', { character }),
   clearConversation: (character: CharacterId, threadId: string) =>
     invoke<void>('clear_conversation', { character, threadId }),

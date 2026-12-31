@@ -4,8 +4,9 @@ import json
 import re
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime
 from functools import lru_cache
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints
@@ -13,6 +14,9 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, String
 import profile_storage
 from persona import persona_core
 from persona.affinity import STAGES, TAGS, Entry
+
+if TYPE_CHECKING:
+    from persona.emotions import Episode
 
 PALETTES = {
     "nika": ("#372f40", "#aa6129", "#ded9cf", "classic"),
@@ -95,6 +99,14 @@ class RelationshipSnapshot:
     persona_revision: int
     auto: bool
     show_score: bool
+    memory_revision: int = 0
+
+
+@dataclass(frozen=True)
+class CompanionSettlement:
+    snapshot: RelationshipSnapshot
+    episode: "Episode | None"
+    pulse: tuple[float, float] | None
 
 
 def _look_ids(person):
@@ -238,7 +250,9 @@ def _relationship_snapshot(db, person, *, data=None, persona_revision=None):
         persona_revision, _ = _persona_row(db, key)
     if data is None:
         data = _settings(db, person)
-    return RelationshipSnapshot(score, base_score, epoch, revision, persona_revision, data["auto"], data["show_score"])
+    memory_revision, _, _, _ = profile_storage.companion_row(db, key)
+    return RelationshipSnapshot(score, base_score, epoch, revision, persona_revision,
+                                data["auto"], data["show_score"], memory_revision)
 
 
 def relationship_snapshot(person):
@@ -253,6 +267,118 @@ def conversation_snapshot(person):
         persona = _persona_get(db, key)
         relationship = _relationship_snapshot(db, person, data=data, persona_revision=persona["revision"])
         return _public(db, key, data, score=relationship.score), persona, relationship
+
+
+def _time(now):
+    if now is None:
+        return datetime.now().astimezone()
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("Нужно местное время с часовым поясом.")
+    return now
+
+
+def _episode(row):
+    from persona.emotions import Episode
+
+    answer, task, at, topic, tag, feeling, favorite = row
+    return Episode(UUID(answer), UUID(task), datetime.fromisoformat(at), topic, tag, feeling, bool(favorite))
+
+
+def _disposition(key, content):
+    from persona.emotions import PREFS, validated
+
+    return validated(json.loads(content) if content is not None else PREFS[key])
+
+
+def _companion_state(db, key, epoch):
+    revision, preferences, enabled, _ = profile_storage.companion_row(db, key)
+    episodes = tuple(map(_episode, profile_storage.episodes(db, key, epoch))) if enabled else ()
+    return {"preferences": _disposition(key, preferences), "memory_enabled": bool(enabled),
+            "revision": revision, "episodes": episodes,
+            "revoked": profile_storage.revoked_pulses(db, key, epoch)}
+
+
+def prune_episodes(now=None):
+    with _connection(write=True) as db:
+        profile_storage.prune_episodes(db, _time(now))
+
+
+def companion_snapshot(person, *, now=None):
+    key = person["id"]
+    with _connection(write=True) as db:
+        profile_storage.prune_episodes(db, _time(now))
+        data = _settings(db, person)
+        persona = _persona_get(db, key)
+        relationship = _relationship_snapshot(db, person, data=data, persona_revision=persona["revision"])
+        return (_public(db, key, data, score=relationship.score), persona, relationship,
+                _companion_state(db, key, relationship.epoch))
+
+
+def companion_settings(person, *, now=None):
+    key = person["id"]
+    with _connection(write=True) as db:
+        profile_storage.prune_episodes(db, _time(now))
+        epoch, _, _, _ = profile_storage.relationship(db, key)
+        return _companion_state(db, key, epoch)
+
+
+def _require_memory_revision(db, key, expected_revision):
+    current = profile_storage.companion_row(db, key)
+    if type(expected_revision) is not int or expected_revision != current[0]:
+        raise RevisionConflict("Настройки памяти уже изменились. Открой новую версию.")
+    return current
+
+
+def companion_update(person, expected_revision, *, preferences=None, memory_enabled=None, now=None):
+    from persona.emotions import validated
+
+    if memory_enabled is not None and type(memory_enabled) is not bool:
+        raise ValueError("Нужно указать состояние памяти.")
+    key = person["id"]
+    with _connection(write=True) as db:
+        profile_storage.prune_episodes(db, _time(now))
+        _, content, enabled, _ = _require_memory_revision(db, key, expected_revision)
+        next_content = content
+        if preferences is not None:
+            data = validated(preferences)
+            if data != _disposition(key, content):
+                next_content = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        next_enabled = bool(enabled) if memory_enabled is None else memory_enabled
+        if next_content != content or next_enabled != bool(enabled):
+            profile_storage.save_companion(db, key, next_content, next_enabled)
+        epoch, _, _, _ = profile_storage.relationship(db, key)
+        return _companion_state(db, key, epoch)
+
+
+def companion_forget(person, expected_revision, *, answer_id=None, now=None):
+    if answer_id is not None and not isinstance(answer_id, UUID):
+        raise ValueError("Неверный идентификатор эпизода.")
+    key = person["id"]
+    now = _time(now)
+    with _connection(write=True) as db:
+        _require_memory_revision(db, key, expected_revision)
+        epoch, _, _, _ = profile_storage.relationship(db, key)
+        profile_storage.prune_episodes(db, now)
+        if answer_id is not None and not profile_storage.episode_exists(db, key, epoch, answer_id):
+            raise RevisionConflict("Эпизод уже недоступен.")
+        profile_storage.forget(db, key, epoch, answer_id, now)
+        return _companion_state(db, key, epoch)
+
+
+def companion_correct(person, expected_revision, answer_id, *, now=None):
+    if not isinstance(answer_id, UUID):
+        raise ValueError("Неверный идентификатор эпизода.")
+    key = person["id"]
+    now = _time(now)
+    with _connection(write=True) as db:
+        _require_memory_revision(db, key, expected_revision)
+        epoch, _, base_score, _ = profile_storage.relationship(db, key)
+        profile_storage.prune_episodes(db, now)
+        if not profile_storage.episode_exists(db, key, epoch, answer_id):
+            raise RevisionConflict("Эпизод уже недоступен.")
+        if not profile_storage.invalidate(db, key, epoch, base_score, answer_id, now):
+            raise RevisionConflict("Классификация эпизода уже изменилась.")
+        return _companion_state(db, key, epoch)
 
 
 def relationship_seen(person, snapshot, answer_id):
@@ -270,12 +396,12 @@ def relationship_reset(person, expected_epoch, expected_revision):
 
 
 def _current_version(current, expected):
-    return (current.epoch, current.revision, current.persona_revision) == (
-        expected.epoch, expected.revision, expected.persona_revision
+    return (current.epoch, current.revision, current.persona_revision, current.memory_revision) == (
+        expected.epoch, expected.revision, expected.persona_revision, expected.memory_revision
     )
 
 
-def record_relationship(person, expected, *, event_id, answer_id, day, entry, apply=False):
+def _check_entry(entry, answer_id, day):
     if entry is not None and (
         not isinstance(entry, Entry) or entry.answer_id != answer_id or entry.day != day
         or not isinstance(entry.tag, str) or entry.tag not in TAGS
@@ -283,6 +409,10 @@ def record_relationship(person, expected, *, event_id, answer_id, day, entry, ap
         or not isinstance(entry.digest, str) or not re.fullmatch(r"[a-f0-9]{64}", entry.digest)
     ):
         raise ValueError("Недопустимые метаданные оценки.")
+
+
+def record_relationship(person, expected, *, event_id, answer_id, day, entry, apply=False):
+    _check_entry(entry, answer_id, day)
     with _connection(write=True) as db:
         current = _relationship_snapshot(db, person)
         if not _current_version(current, expected):
@@ -294,10 +424,54 @@ def record_relationship(person, expected, *, event_id, answer_id, day, entry, ap
         return _relationship_snapshot(db, person) if recorded else None
 
 
-def relationship_invalidate(person, expected, answer_id):
+def record_companion(person, expected, *, event_id, answer_id, entry, task, topic, mood, now=None, apply=False):
+    from persona.emotions import STYLES, TOPICS
+
+    if not isinstance(task, UUID) or mood not in STYLES or (topic is not None and topic not in TOPICS):
+        raise ValueError("Недопустимая тема, задача или настроение.")
+    now = _time(now)
+    day, key = now.date(), person["id"]
+    _check_entry(entry, answer_id, day)
     with _connection(write=True) as db:
         current = _relationship_snapshot(db, person)
         if not _current_version(current, expected):
             return None
-        changed = profile_storage.invalidate(db, person["id"], current.epoch, current.base_score, answer_id)
+        persona = _persona_get(db, key)["persona"]
+        _, content, _, _ = profile_storage.companion_row(db, key)
+        preferences = _disposition(key, content)
+        favorite = topic in preferences["likes"]
+        preferred_tag = TOPICS[topic][0] if topic else None
+        eligible = (entry is not None and preferred_tag == entry.tag and persona["values"][preferred_tag] > 0)
+        keys = persona["arc"][persona_core.phase_index(current.score)]["keys"]
+        weak = eligible and persona["values"][preferred_tag] == 1 and preferred_tag not in keys
+        feeling = ("relief" if mood in {"focus", "low"} else "joy" if mood == "joy"
+                   else "interest" if favorite else "respect")
+        interaction = {"now": now, "task": task, "topic": topic, "eligible": eligible,
+                       "weak": weak, "favorite": favorite, "feeling": feeling}
+        recorded = profile_storage.record(
+            db, key, current.epoch, current.score, event_id=event_id, answer_id=answer_id,
+            day=day, entry=entry if current.auto else None, apply=apply is True and current.auto,
+            interaction=interaction,
+        )
+        if recorded is None:
+            return None
+        episode, pulse = recorded
+        return CompanionSettlement(_relationship_snapshot(db, person), _episode(episode) if episode else None, pulse)
+
+
+def companion_scene(person, expected, source):
+    if not isinstance(source, UUID):
+        raise ValueError("Неверный идентификатор исхода матча.")
+    key = person["id"]
+    with _connection(write=True) as db:
+        current = _relationship_snapshot(db, person)
+        return _current_version(current, expected) and profile_storage.remember_scene(db, key, current.epoch, source)
+
+
+def relationship_invalidate(person, expected, answer_id, *, now=None):
+    with _connection(write=True) as db:
+        current = _relationship_snapshot(db, person)
+        if not _current_version(current, expected):
+            return None
+        changed = profile_storage.invalidate(db, person["id"], current.epoch, current.base_score, answer_id, _time(now))
         return _relationship_snapshot(db, person) if changed else None

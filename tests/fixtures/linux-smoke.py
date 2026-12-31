@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from uuid import uuid4
 
 
 def wait_for(check, description):
@@ -67,7 +68,25 @@ def check_persona_ipc(ipc, people):
     assert invoke("get_persona", character)["revision"] == saved["revision"]
     reset = invoke("reset_persona", character | {"revision": saved["revision"]})
     assert reset["persona"] == original["persona"] and reset["revision"] == saved["revision"] + 1
+    before = invoke("get_companion_state", character)
+    assert before["preferences"]["half_life"] == 20
+    assert before["mood"]["state"] == "steady" and not before["memory_enabled"]
+    options = {"score": 20, "mode": "game", "scenario": "improvise", "history": True, "action": True, "outcome": "loss"}
+    preview = invoke("preview_companion", character | {"options": options})
+    assert preview["score"] == 21 and preview["mood"]["state"] == "focus"
+    assert invoke("get_companion_state", character) == before
+    args = character | {"threadId": str(uuid4()), "operationId": str(uuid4()), "outcome": "loss"}
+    mood = invoke("report_companion_scene", args)
+    duplicate = invoke("report_companion_scene", args)
+    assert mood["mood"]["state"] == "focus" and duplicate["mood"]["state"] == "focus"
+    assert abs(mood["mood"]["v"] - duplicate["mood"]["v"]) < 0.01
+    assert not duplicate["episodes"]
+    enabled = invoke("update_companion_memory", character | {"revision": before["revision"], "action": "enable"})
+    assert enabled["memory_enabled"]
+    paused = invoke("update_companion_memory", character | {"revision": enabled["revision"], "action": "pause"})
+    assert not paused["memory_enabled"]
     return {
+        "companion": "preferences, mood, episode consent, isolation, duplicate outcome",
         "packaged_presets": sorted(originals),
         "preview_count": len(originals) * len(modes),
         "draft_preview": "read-only",

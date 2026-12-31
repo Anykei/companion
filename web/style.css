@@ -42,9 +42,11 @@ nav{gap:6px;border-radius:19px;background:#fff;padding:6px;border:1px solid var(
 nav button{flex:1;padding:8px 2px;font-weight:600;font-size:14px;gap:5px}
 nav button[aria-pressed=true]{color:var(--accent);background:var(--mist)}
 .avatar{width:30px;height:30px;object-fit:cover;object-position:center top;border-radius:50%;background:var(--mist);flex:none}
-.chat-head{padding:19px 25px;border-bottom:1px solid #eeecec}
+.chat-head{padding:19px 25px;border-bottom:1px solid #eeecec;gap:10px;justify-content:space-between}
 .chat-tools,.composer-option{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .chat-tools select{font-size:13px;min-width:0}
+#chatScenario{max-width:min(29vw,190px)}
+#matchOutcome{max-width:126px}
 .composer-option{justify-content:space-between;margin-bottom:6px;padding:4px 8px;border-radius:10px;background:var(--mist);font-size:13px}
 .composer-option button{padding:5px 8px;color:var(--accent)}
 .controls{flex-wrap:wrap;justify-content:flex-start;gap:4px}
@@ -102,6 +104,8 @@ dialog::backdrop{background:#19102066}
  h1{font-size:25px}nav button{padding:5px 2px;font-size:13px;flex-direction:column}
  .avatar{width:42px;height:42px}
  .chat{height:max(560px,73dvh)}.chat-head{padding:9px 16px}
+ .chat-head{flex-wrap:wrap}
+ #chatScenario{max-width:min(53vw,210px)}
  #thread{padding:14px}.intro{padding:0}.intro>svg{display:none}.intro p{font-size:14px}
  .suggestions{margin-top:15px}.suggestions button{font-size:13px;padding:9px}
  #form{margin:0 10px;padding:10px}.attach{font-size:13px}

@@ -88,6 +88,7 @@ class Entry:
     digest: str
     weight: int
     applied: int = 0
+    support: UUID | None = None
 
 
 def _entry(e: Event, a: Appraisal | None, values: dict | None) -> Entry | None:
@@ -187,11 +188,14 @@ class Affinity:
         """Подтверждённая ошибка. Хеш и UUID блокируют повтор до конца эпохи."""
         self.last_pair = self.accepted = None
         if self._entries.pop(answer_id, None) is not None:
+            for key, entry in self._entries.items():
+                if entry.support == answer_id:
+                    self._entries[key] = replace(entry, weight=0, support=None)
             self._replay()
         return self.score
 
     def apply(self, event: Event, appraisal: Appraisal | None = None,
-              values: dict | None = None) -> int:
+              values: dict | None = None, *, support: UUID | None = None) -> int:
         """Возвращает итоговый балл. Последние last_pair и accepted относятся к этому вызову."""
         self.last_pair = self.accepted = None
         if not self._fresh(event):
@@ -211,7 +215,7 @@ class Affinity:
         entry = _entry(event, appraisal, values)
         if entry is not None and entry.digest not in self._digests:
             self._digests.add(entry.digest)
-            self._entries[entry.answer_id] = entry
+            self._entries[entry.answer_id] = replace(entry, support=support)
             self._replay()
             self.accepted = self._entries[entry.answer_id]
         return self.score

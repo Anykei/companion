@@ -28,6 +28,64 @@ export interface Persona extends PersonaPolicy {
 export interface PersonaRecord { persona: Persona; revision: number; policy?: PersonaPolicy; cooler_left?: number }
 export interface PersonaPreview { system: string; policy: PersonaPolicy }
 
+export type Scenario = 'compare' | 'try' | 'rescue' | 'choose' | 'improvise' | 'joke';
+export type MatchOutcome = 'win' | 'loss';
+export type CompanionMoodName = 'steady' | 'joy' | 'warm' | 'focus' | 'low';
+export type EpisodeEmotion = 'relief' | 'joy' | 'interest' | 'respect';
+export type MemoryAction = 'enable' | 'pause' | 'forget' | 'clear' | 'correct';
+
+export interface CompanionPreferences {
+  taste: string;
+  likes: Scenario[];
+  avoid: Scenario | '';
+  half_life: number;
+  win: [number, number];
+  loss: [number, number];
+}
+
+export interface CompanionMood {
+  state: CompanionMoodName;
+  v: number;
+  e: number;
+  intensity: number;
+}
+
+export interface Episode {
+  id: string;
+  occurred_at: string;
+  topic: Scenario;
+  tag: PositiveValue;
+  emotion: EpisodeEmotion;
+  favorite: boolean;
+}
+
+export interface CompanionState {
+  preferences: CompanionPreferences;
+  revision: number;
+  memory_enabled: boolean;
+  episodes: Episode[];
+  mood: CompanionMood;
+  policy: PersonaPolicy;
+}
+
+export interface CompanionPreviewOptions {
+  mode: ChatMode;
+  scenario?: Scenario;
+  score: number;
+  outcome?: MatchOutcome;
+  minutes: number;
+  preferences?: CompanionPreferences;
+  persona?: string;
+  history: boolean;
+  action: boolean;
+  like: boolean;
+}
+
+export interface CompanionPreview extends PersonaPreview {
+  mood: CompanionMood;
+  score: number;
+}
+
 export interface CharacterLook {
   id: string;
   label: string;
@@ -135,6 +193,7 @@ export interface ChatRequest {
   images: string[];
   thread_id: string;
   mode: ChatMode;
+  scenario?: Scenario;
   related_answer_id?: string;
   send_as_is?: boolean;
   compare_shortcut?: boolean;
@@ -149,6 +208,7 @@ export interface ChatEvent {
   local?: boolean;
   notice?: string;
   policy?: PersonaPolicy;
+  mood?: CompanionMood;
   cooler_left?: number;
   can_reply_to_advice?: boolean;
 }

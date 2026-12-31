@@ -61,6 +61,8 @@ pub struct ChatRequest {
     related_answer_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scenario: Option<String>,
     #[serde(default)]
     send_as_is: bool,
     #[serde(default)]
@@ -107,6 +109,8 @@ pub struct ChatEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     policy: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    mood: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     can_reply_to_advice: Option<bool>,
 }
 
@@ -122,6 +126,7 @@ impl ChatEvent {
             notice: None,
             cooler_left: None,
             policy: None,
+            mood: None,
             can_reply_to_advice: None,
         }
     }
@@ -332,6 +337,48 @@ pub async fn clear_conversation(service: State<'_, Service>, character: Characte
 pub async fn reset_relationship(service: State<'_, Service>, character: Character) -> Result<Value, String> {
     service.connection().await?.json(Method::POST, &format!("/api/profiles/{}/relationship/reset", character.id()),
         &[], Some(&json!({}))).await
+}
+
+#[tauri::command]
+pub async fn get_companion_state(service: State<'_, Service>, character: Character) -> Result<Value, String> {
+    get(&service, &format!("/api/companions/{}", character.id())).await
+}
+
+#[tauri::command]
+pub async fn set_companion_preferences(
+    service: State<'_, Service>, character: Character, revision: u64, preferences: Value,
+) -> Result<Value, String> {
+    service.connection().await?.json(Method::PUT, &format!("/api/companions/{}/preferences", character.id()),
+        &[], Some(&json!({"revision": revision, "preferences": preferences}))).await
+}
+
+#[tauri::command]
+pub async fn update_companion_memory(
+    service: State<'_, Service>, character: Character, revision: u64, action: String, episode_id: Option<String>,
+) -> Result<Value, String> {
+    if let Some(id) = &episode_id {
+        uuid(id)?;
+    }
+    service.connection().await?.json(Method::POST, &format!("/api/companions/{}/memory", character.id()),
+        &[], Some(&json!({"revision": revision, "action": action, "episode_id": episode_id}))).await
+}
+
+#[tauri::command]
+pub async fn report_companion_scene(
+    service: State<'_, Service>, character: Character, thread_id: String, operation_id: String, outcome: String,
+) -> Result<Value, String> {
+    uuid(&thread_id)?;
+    uuid(&operation_id)?;
+    service.connection().await?.json(Method::POST, &format!("/api/companions/{}/scene", character.id()),
+        &[], Some(&json!({"thread_id": thread_id, "operation_id": operation_id, "outcome": outcome}))).await
+}
+
+#[tauri::command]
+pub async fn preview_companion(
+    service: State<'_, Service>, character: Character, options: Value,
+) -> Result<Value, String> {
+    service.connection().await?.json(Method::POST, &format!("/api/companions/{}/preview", character.id()),
+        &[], Some(&options)).await
 }
 
 #[tauri::command]

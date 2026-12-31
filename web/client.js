@@ -21,8 +21,9 @@ const state = () => chats.get(person.id);
 let person, cast, busy = false, reading = false, running = null;
 const thread = $("thread"), question = $("question"), model = $("models");
 const newThread = () => ({
-  log: [], draft: "", files: [], threadId: crypto.randomUUID(), mode: "chat",
-  relatedAnswerId: null, coolerAnswerId: null, coolerLeft: 0, sendAsIs: false, compare: false, policy: null, policyRequest: 0
+  log: [], draft: "", files: [], threadId: crypto.randomUUID(), mode: "chat", scenario: "",
+  relatedAnswerId: null, coolerAnswerId: null, coolerLeft: 0, sendAsIs: false, compare: false,
+  policy: null, policyRequest: 0, companionRequest: 0
 });
 
 async function jsonRequest(path, method = "GET", data, raw = false) {
@@ -53,6 +54,7 @@ function applyChatPresentation(id, presentation) {
   const chat = stateOf(id);
   if (!chat) return;
   applyChatPolicy(id, presentation.policy);
+  applyCompanionMood(id, presentation.mood);
   if (Number.isInteger(presentation.cooler_left)) {
     chat.coolerLeft = presentation.cooler_left;
     if (!chat.coolerLeft && chat.coolerAnswerId) {
@@ -93,7 +95,8 @@ function avatar(item) {
   return a;
 }
 function toggle() {
-  const locked = Boolean(running) || reading || saving || !!personaEditor?.working;
+  const editorBusy = Boolean(personaEditor?.working || emotionEditor?.working);
+  const locked = Boolean(running) || reading || saving || editorBusy;
   $("attach").disabled = locked || state().files.length >= 2;
   $("clear").disabled = locked || !(state().log.length || state().files.length || question.value);
   $("reload").disabled = busy || locked;
@@ -103,7 +106,7 @@ function toggle() {
   $("send").replaceChildren(icon(running ? "stop" : "arrow-up"));
   $("send").title = running ? "Остановить" : "Отправить";
   $("send").setAttribute("aria-label", $("send").title);
-  $("chatMode").disabled = locked || !!draft;
+  for (const id of ["chatMode", "chatScenario", "matchOutcome"]) $(id).disabled = locked || !!draft;
   $("sendAsIs").hidden = !state().sendAsIs;
   $("sendAsIs").disabled = locked || !question.value.trim();
   $("compareCards").disabled = locked;
@@ -114,7 +117,7 @@ function toggle() {
   $("resumeTone").disabled = locked;
   document.querySelectorAll("nav button,.suggestions button,.reactions button").forEach(el => el.disabled = locked || !!draft);
   for (const id of ["customize","bondButton"]) $(id).disabled = locked;
-  $("editor").inert = saving || !!personaEditor?.working;
+  $("editor").inert = saving || editorBusy;
 }
 function displayMessage(m) {
   const row = make("div", "entry " + m.role + (m.local ? " local-entry" : ""));
@@ -178,9 +181,13 @@ function choose(next) {
   paintProfile(profile());
   question.value = state().draft;
   $("chatMode").value = state().mode;
+  $("chatScenario").value = state().scenario;
+  $("matchOutcome").value = "";
+  showCompanionMood();
   if (model.value) notice();
   render();
   void refreshPolicy(next);
+  void refreshCompanion(next);
 }
 async function loadModels() {
   busy = true;
@@ -246,9 +253,15 @@ $("files").onchange = e => {add(Array.from(e.target.files));e.target.value="";};
 document.addEventListener("paste", e => {
   if (!draft && e.clipboardData.files.length) {e.preventDefault(); add(Array.from(e.clipboardData.files));}
 });
-$("clear").onclick = () => {$("dialog").returnValue = ""; $("dialog").showModal();};
-$("dialog").onclose = async () => {
-  if ($("dialog").returnValue !== "clear") return;
+$("clear").onclick = () => {
+  $("clearChatMemory").checked = false;
+  $("dialog").returnValue = "";
+  $("dialog").showModal();
+};
+$("dialog").onclose = () => {
+  if ($("dialog").returnValue === "clear") void clearConversation("", $("clearChatMemory").checked);
+};
+async function clearConversation(scenario, forgetMemory = false) {
   const who = person;
   const previous = state();
   saving = true;
@@ -256,19 +269,64 @@ $("dialog").onclose = async () => {
   try {
     await profileRequest("/" + who.id + "/conversation/clear", "POST", {thread_id: previous.threadId});
     clearTimeout(previous.profileTimer);
-    chats.set(who.id, {...newThread(), mode: previous.mode, policy: previous.policy});
+    chats.set(who.id, {
+      ...newThread(), mode: previous.mode, scenario, companion: previous.companion, semanticMood: previous.semanticMood
+    });
     question.value = "";
+    $("chatScenario").value = scenario;
     if (model.value) notice();
     render();
     void refreshPolicy(who);
+    if (forgetMemory) {
+      const current = await companionRequest(who.id);
+      receiveCompanionState(who.id, await companionRequest(who.id, "/memory", "POST",
+        {action: "clear", revision: current.revision}));
+      toast("Диалог и память очищены.");
+    }
   } catch (error) { notice(error.message); }
   finally { saving = false; toggle(); }
-};
+}
 $("chatMode").onchange = () => {
   state().mode = $("chatMode").value;
   clearAnswerLinks();
   void refreshPolicy(person);
   render();
+};
+$("chatScenario").onchange = async event => {
+  const chat = state();
+  const scenario = event.target.value;
+  event.target.value = chat.scenario;
+  if (scenario === chat.scenario) return;
+  if ((chat.log.length || chat.files.length || question.value) &&
+      !await confirmPersona("Начать другую задачу?", "Для новой темы откроется чистый диалог. Прикреплённые снимки и черновик не перенесутся.")) return;
+  if (state() === chat) await clearConversation(scenario);
+};
+$("matchOutcome").onchange = async event => {
+  const outcome = event.target.value;
+  event.target.value = "";
+  if (!outcome || saving || running) return;
+  if (!await confirmPersona(outcome === "win" ? "Отметить победу?" : "Отметить поражение?",
+    "Исход твоего матча на время изменит настроение героини.")) return;
+  const chat = state();
+  const who = person;
+  if (chat.sceneAttempt?.outcome !== outcome) chat.sceneAttempt = {outcome, id: crypto.randomUUID()};
+  saving = true;
+  chat.companionRequest++;
+  toggle();
+  try {
+    const next = await companionRequest(who.id, "/scene", "POST", {
+      thread_id: chat.threadId, operation_id: chat.sceneAttempt.id, outcome,
+    });
+    chat.sceneAttempt = undefined;
+    receiveCompanionState(who.id, next);
+    void refreshPolicy(who);
+    toast("Исход матча отмечен.");
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    saving = false;
+    toggle();
+  }
 };
 $("unlinkAnswer").onclick = () => { state().relatedAnswerId = null; toggle(); };
 $("resumeTone").onclick = () => {
@@ -323,7 +381,7 @@ async function submitMessage(sendAsIs = false) {
       method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({
         character: who.id, model: model.value, messages, images, request_id: requestId,
-        thread_id: chat.threadId, mode: chat.mode, related_answer_id: chat.relatedAnswerId,
+        thread_id: chat.threadId, mode: chat.mode, scenario: chat.scenario || undefined, related_answer_id: chat.relatedAnswerId,
         send_as_is: sendAsIs, compare_shortcut: !sendAsIs && chat.compare && user.content === comparePrompt
       }),
       signal:controller.signal
@@ -336,7 +394,7 @@ async function submitMessage(sendAsIs = false) {
       const event = JSON.parse(line);
       if (event.request_id && event.request_id !== requestId) return;
       if (event.error) throw new Error(event.error);
-      if (event.policy || Number.isInteger(event.cooler_left)) {
+      if (event.policy || event.mood || Number.isInteger(event.cooler_left)) {
         chat.policyRequest++;
         applyChatPresentation(who.id, event);
       }
@@ -394,6 +452,7 @@ async function submitMessage(sendAsIs = false) {
     chat.sendAsIs = chat.compare = false;
     mood("idle");
     void refreshProfile(who.id);
+    void refreshCompanion(who);
     if (profile(who).auto) {
       clearTimeout(chat.profileTimer);
       chat.profileTimer = setTimeout(() => {

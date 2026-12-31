@@ -5,13 +5,15 @@ import os
 import sqlite3
 import tempfile
 from contextlib import closing, contextmanager
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 INITIAL_SCORE = 10
-RULES_VERSION = 1
+RULES_VERSION = 2
+EPISODE_TTL = timedelta(days=30).total_seconds()
+PULSE_TTL = timedelta(hours=2).total_seconds()
 
 
 def _backup(path, version):
@@ -41,30 +43,61 @@ def _ensure_schema(db, path, characters):
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == SCHEMA_VERSION:
             return
-        if version not in (0, 1):
+        if version not in (0, 1, 2):
             raise sqlite3.DatabaseError("Unsupported Companion Lab schema version")
         existing = db.execute(
             "SELECT 1 FROM sqlite_schema WHERE name IN ('profiles', 'ratings', 'app_settings')"
         ).fetchone()
-        if version == 1 or existing:
+        if version or existing:
             _backup(path, version)
-        db.execute("""CREATE TABLE IF NOT EXISTS profiles (
+        if version < 2:
+            _migrate_legacy(db, characters)
+        db.execute("ALTER TABLE relationship_journal ADD COLUMN basis_answer_id TEXT")
+        db.execute("ALTER TABLE relationship_journal ADD COLUMN reaction INTEGER NOT NULL DEFAULT 0")
+        db.execute("""CREATE INDEX relationship_basis ON relationship_journal
+            (character, epoch, basis_answer_id) WHERE basis_answer_id IS NOT NULL""")
+        db.execute("""CREATE TABLE companion_settings (
+            character TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0,
+            preferences TEXT, memory_enabled INTEGER NOT NULL DEFAULT 0 CHECK (memory_enabled IN (0, 1)),
+            last_day TEXT)""")
+        db.execute("""INSERT INTO companion_settings (character, last_day)
+            SELECT j.character, MAX(j.day) FROM relationship_journal AS j
+            JOIN relationships AS r ON r.character=j.character AND r.epoch=j.epoch
+            GROUP BY j.character""")
+        db.execute("""CREATE TABLE memory_episodes (
+            character TEXT NOT NULL, epoch TEXT NOT NULL, answer_id TEXT NOT NULL, task TEXT NOT NULL,
+            at TEXT NOT NULL, stamp REAL NOT NULL, day TEXT NOT NULL, topic TEXT NOT NULL,
+            tag TEXT NOT NULL, feeling TEXT NOT NULL, favorite INTEGER NOT NULL CHECK (favorite IN (0, 1)),
+            PRIMARY KEY (character, epoch, answer_id))""")
+        db.execute("""CREATE INDEX memory_scope
+            ON memory_episodes (character, epoch, topic, stamp DESC)""")
+        db.execute("""CREATE TABLE companion_scenes (
+            character TEXT NOT NULL, epoch TEXT NOT NULL, source TEXT NOT NULL,
+            PRIMARY KEY (character, epoch, source))""")
+        db.execute("""CREATE TABLE memory_revocations (
+            character TEXT NOT NULL, epoch TEXT NOT NULL, answer_id TEXT NOT NULL, stamp REAL NOT NULL,
+            PRIMARY KEY (character, epoch, answer_id))""")
+        db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+def _migrate_legacy(db, characters):
+    db.execute("""CREATE TABLE IF NOT EXISTS profiles (
             character TEXT PRIMARY KEY, settings TEXT NOT NULL)""")
-        db.execute("""CREATE TABLE IF NOT EXISTS app_settings (
+    db.execute("""CREATE TABLE IF NOT EXISTS app_settings (
             singleton INTEGER PRIMARY KEY CHECK (singleton = 1), settings TEXT NOT NULL)""")
-        db.execute("""CREATE TABLE personas (
+    db.execute("""CREATE TABLE personas (
             character TEXT PRIMARY KEY, revision INTEGER NOT NULL, content TEXT)""")
-        db.execute("""CREATE TABLE relationships (
+    db.execute("""CREATE TABLE relationships (
             character TEXT PRIMARY KEY, epoch TEXT NOT NULL, revision INTEGER NOT NULL,
             base_score INTEGER NOT NULL CHECK (base_score BETWEEN 0 AND 100),
             score INTEGER NOT NULL CHECK (score BETWEEN 0 AND 100))""")
-        db.execute("""CREATE TABLE relationship_seen (
+    db.execute("""CREATE TABLE relationship_seen (
             character TEXT NOT NULL, epoch TEXT NOT NULL, event_id TEXT NOT NULL,
             answer_id TEXT NOT NULL, digest TEXT,
             PRIMARY KEY (character, epoch, event_id),
             UNIQUE (character, epoch, answer_id),
             UNIQUE (character, epoch, digest))""")
-        db.execute("""CREATE TABLE relationship_journal (
+    db.execute("""CREATE TABLE relationship_journal (
             character TEXT NOT NULL, epoch TEXT NOT NULL, position INTEGER NOT NULL,
             day TEXT NOT NULL, event_id TEXT NOT NULL, answer_id TEXT NOT NULL,
             rules_version INTEGER NOT NULL, tag TEXT, weight INTEGER NOT NULL,
@@ -72,26 +105,25 @@ def _ensure_schema(db, path, characters):
             shadow INTEGER NOT NULL CHECK (shadow IN (0, 1)),
             invalidated INTEGER NOT NULL DEFAULT 0 CHECK (invalidated IN (0, 1)),
             PRIMARY KEY (character, epoch, position))""")
-        db.execute("""CREATE INDEX relationship_day
+    db.execute("""CREATE INDEX relationship_day
             ON relationship_journal (character, epoch, day)""")
 
-        scores = dict.fromkeys(characters, INITIAL_SCORE)
-        for character, blob in db.execute("SELECT character, settings FROM profiles").fetchall():
-            try:
-                data = json.loads(blob)
-                score = data.pop("score", INITIAL_SCORE)
-                if type(score) is not int or not 0 <= score <= 100:
-                    raise ValueError
-            except (TypeError, ValueError, AttributeError) as error:
-                raise sqlite3.DatabaseError("Invalid legacy profile") from error
-            db.execute("UPDATE profiles SET settings=? WHERE character=?",
-                       (json.dumps(data, ensure_ascii=False), character))
-            scores[character] = score
-        db.executemany("INSERT INTO relationships VALUES (?, ?, 0, ?, ?)",
-                       ((key, str(uuid4()), score, score) for key, score in scores.items()))
-        # Earlier ratings are already reflected in the starting balance.
-        db.execute("DROP TABLE IF EXISTS ratings")
-        db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    scores = dict.fromkeys(characters, INITIAL_SCORE)
+    for character, blob in db.execute("SELECT character, settings FROM profiles").fetchall():
+        try:
+            data = json.loads(blob)
+            score = data.pop("score", INITIAL_SCORE)
+            if type(score) is not int or not 0 <= score <= 100:
+                raise ValueError
+        except (TypeError, ValueError, AttributeError) as error:
+            raise sqlite3.DatabaseError("Invalid legacy profile") from error
+        db.execute("UPDATE profiles SET settings=? WHERE character=?",
+                   (json.dumps(data, ensure_ascii=False), character))
+        scores[character] = score
+    db.executemany("INSERT INTO relationships VALUES (?, ?, 0, ?, ?)",
+                   ((key, str(uuid4()), score, score) for key, score in scores.items()))
+    # Earlier ratings are already reflected in the starting balance.
+    db.execute("DROP TABLE IF EXISTS ratings")
 
 
 @contextmanager
@@ -116,6 +148,11 @@ def relationship(db, key):
 def reset_relationship(db, key):
     db.execute("""UPDATE relationships SET epoch=?, revision=revision+1, base_score=?, score=?
         WHERE character=?""", (str(uuid4()), INITIAL_SCORE, INITIAL_SCORE, key))
+    db.execute("DELETE FROM memory_episodes WHERE character=?", (key,))
+    db.execute("DELETE FROM companion_scenes WHERE character=?", (key,))
+    db.execute("DELETE FROM memory_revocations WHERE character=?", (key,))
+    db.execute("UPDATE relationship_journal SET basis_answer_id=NULL WHERE character=?", (key,))
+    bump_companion_revision(db, key)
 
 
 def seen_answer(db, key, epoch, answer_id):
@@ -123,6 +160,87 @@ def seen_answer(db, key, epoch, answer_id):
         raise ValueError("Неверный идентификатор ответа.")
     return db.execute("""SELECT 1 FROM relationship_seen WHERE character=? AND epoch=? AND answer_id=?""",
                       (key, str(epoch), str(answer_id))).fetchone() is not None
+
+
+def companion_row(db, key):
+    row = db.execute("""SELECT revision, preferences, memory_enabled, last_day
+        FROM companion_settings WHERE character=?""", (key,)).fetchone()
+    return row or (0, None, 0, None)
+
+
+def save_companion(db, key, preferences, memory_enabled):
+    db.execute("""INSERT INTO companion_settings (character, revision, preferences, memory_enabled)
+        VALUES (?, 1, ?, ?) ON CONFLICT (character) DO UPDATE SET revision=revision+1,
+        preferences=excluded.preferences, memory_enabled=excluded.memory_enabled""",
+        (key, preferences, memory_enabled))
+
+
+def bump_companion_revision(db, key):
+    db.execute("""INSERT INTO companion_settings (character, revision) VALUES (?, 1)
+        ON CONFLICT (character) DO UPDATE SET revision=revision+1""", (key,))
+
+
+def forget(db, key, epoch, answer_id, now):
+    scope = (key, str(epoch))
+    if answer_id is None:
+        db.execute("""INSERT OR REPLACE INTO memory_revocations
+            SELECT character, epoch, answer_id, ? FROM memory_episodes WHERE character=? AND epoch=?""",
+            (now.timestamp(), *scope))
+        db.execute("DELETE FROM memory_episodes WHERE character=? AND epoch=?", scope)
+    else:
+        db.execute("INSERT OR REPLACE INTO memory_revocations VALUES (?, ?, ?, ?)",
+                   (*scope, str(answer_id), now.timestamp()))
+        db.execute("DELETE FROM memory_episodes WHERE character=? AND epoch=? AND answer_id=?",
+                   (*scope, str(answer_id)))
+    bump_companion_revision(db, key)
+
+
+def prune_episodes(db, now):
+    db.execute("DELETE FROM memory_episodes WHERE stamp<=?", (now.timestamp() - EPISODE_TTL,))
+    db.execute("DELETE FROM memory_revocations WHERE stamp<=?", (now.timestamp() - PULSE_TTL,))
+
+
+def episodes(db, key, epoch):
+    return db.execute("""SELECT answer_id, task, at, topic, tag, feeling, favorite
+        FROM memory_episodes WHERE character=? AND epoch=? ORDER BY stamp, rowid""",
+        (key, str(epoch))).fetchall()
+
+
+def episode_exists(db, key, epoch, answer_id):
+    return db.execute("""SELECT 1 FROM memory_episodes WHERE character=? AND epoch=? AND answer_id=?""",
+                      (key, str(epoch), str(answer_id))).fetchone() is not None
+
+
+def revoked_pulses(db, key, epoch):
+    return tuple(UUID(answer) for answer, in db.execute("""SELECT answer_id FROM memory_revocations
+        WHERE character=? AND epoch=? ORDER BY stamp""", (key, str(epoch))))
+
+
+def remember_scene(db, key, epoch, source):
+    return db.execute("""INSERT OR IGNORE INTO companion_scenes (character, epoch, source)
+        VALUES (?, ?, ?)""", (key, str(epoch), str(source))).rowcount == 1
+
+
+def _last_day(db, key, day):
+    db.execute("""INSERT INTO companion_settings (character, last_day) VALUES (?, ?)
+        ON CONFLICT (character) DO UPDATE SET last_day=excluded.last_day""", (key, day))
+
+
+def _memory_basis(db, scope, task, day, topic, tag, stamp):
+    basis = db.execute("""SELECT answer_id, tag, favorite FROM memory_episodes
+        WHERE character=? AND epoch=? AND topic=? AND task<>? AND day<? AND stamp<?
+        ORDER BY stamp DESC, rowid DESC LIMIT 1""", (*scope, topic, task, day, stamp)).fetchone()
+    return basis[0] if basis and basis[1] == tag and basis[2] else None
+
+
+def _insert_episode(db, scope, answer, task, now, day, topic, tag, feeling, favorite):
+    db.execute("""INSERT INTO memory_episodes
+        (character, epoch, answer_id, task, at, stamp, day, topic, tag, feeling, favorite)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (*scope, answer, task, now.isoformat(), now.timestamp(), day, topic, tag, feeling, favorite))
+    db.execute("""DELETE FROM memory_episodes WHERE rowid IN (
+        SELECT rowid FROM memory_episodes WHERE character=? AND epoch=?
+        ORDER BY stamp DESC, rowid DESC LIMIT -1 OFFSET 24)""", scope)
 
 
 def _limited_delta(score, weight, used, touched):
@@ -133,20 +251,42 @@ def _limited_delta(score, weight, used, touched):
     return -min(-weight, max(0, 2 - used), score)
 
 
-def record(db, key, epoch, score, *, event_id, answer_id, day, entry, apply):
+def record(db, key, epoch, score, *, event_id, answer_id, day, entry, apply, interaction=None):
     if not isinstance(event_id, UUID) or not isinstance(answer_id, UUID) or type(day) is not date:
         raise ValueError("Неверные идентификаторы или дата события.")
     epoch, event_id, answer_id, day = str(epoch), str(event_id), str(answer_id), day.isoformat()
     scope = (key, epoch)
     if db.execute("""SELECT 1 FROM relationship_seen WHERE character=? AND epoch=?
         AND (event_id=? OR answer_id=?)""", (*scope, event_id, answer_id)).fetchone():
-        return False
+        return None
+    if interaction is not None:
+        _, _, memory_enabled, last_day = companion_row(db, key)
+        if last_day is not None and day < last_day:
+            return None
+        _last_day(db, key, day)
+        prune_episodes(db, interaction["now"])
     digest = entry.digest if entry else None
     if digest and db.execute("""SELECT 1 FROM relationship_seen
         WHERE character=? AND epoch=? AND digest=?""", (*scope, digest)).fetchone():
         entry = digest = None
 
     tag, weight = (entry.tag, entry.weight) if entry else (None, 0)
+    basis = None
+    react = False
+    episode = None
+    if entry and interaction is not None and interaction["eligible"]:
+        now, topic, task = (interaction["now"], interaction["topic"], str(interaction["task"]))
+        if memory_enabled and interaction["favorite"] and interaction["weak"] and weight == 0:
+            basis = _memory_basis(db, scope, task, day, topic, tag, now.timestamp())
+            if basis:
+                weight = 1
+        react = not db.execute("""SELECT 1 FROM relationship_journal
+            WHERE character=? AND epoch=? AND day=? AND tag=? AND reaction=1 LIMIT 1""",
+            (*scope, day, tag)).fetchone()
+        if react and memory_enabled:
+            feeling, favorite = interaction["feeling"], interaction["favorite"]
+            _insert_episode(db, scope, answer_id, task, now, day, topic, tag, feeling, favorite)
+            episode = answer_id, task, now.isoformat(), topic, tag, feeling, favorite
     delta = 0
     if apply and weight:
         used, touched = db.execute("""SELECT
@@ -161,14 +301,21 @@ def record(db, key, epoch, score, *, event_id, answer_id, day, entry, apply):
                (*scope, event_id, answer_id, digest))
     db.execute("""INSERT INTO relationship_journal
         (character, epoch, position, day, event_id, answer_id, rules_version,
-         tag, weight, applied, digest, shadow) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (*scope, position, day, event_id, answer_id, RULES_VERSION, tag, weight, delta, digest, not apply))
+         tag, weight, applied, digest, shadow, basis_answer_id, reaction)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (*scope, position, day, event_id, answer_id, RULES_VERSION,
+         tag, weight, delta, digest, not apply, basis, react))
     if delta:
         db.execute("UPDATE relationships SET score=score+?, revision=revision+1 WHERE character=?", (delta, key))
-    return True
+    pulse = None
+    if react:
+        pulse = (0.45, 0.24) if interaction["favorite"] else (0.24, 0.07)
+    elif delta < 0 and interaction is not None:
+        pulse = (-0.35, -0.28)
+    return episode, pulse
 
 
-def invalidate(db, key, epoch, base_score, answer_id):
+def invalidate(db, key, epoch, base_score, answer_id, now):
     if not isinstance(answer_id, UUID):
         raise ValueError("Неверный идентификатор ответа.")
     scope = (key, str(epoch))
@@ -177,9 +324,13 @@ def invalidate(db, key, epoch, base_score, answer_id):
         (*scope, str(answer_id)))
     if not entry.rowcount:
         return False
+    forget(db, key, epoch, answer_id, now)
     shadow, = db.execute("""SELECT shadow FROM relationship_journal
         WHERE character=? AND epoch=? AND answer_id=?""", (*scope, str(answer_id))).fetchone()
-    if shadow:
+    dependents = db.execute("""UPDATE relationship_journal SET weight=0
+        WHERE character=? AND epoch=? AND basis_answer_id=? AND weight<>0""",
+        (*scope, str(answer_id))).rowcount
+    if shadow and not dependents:
         return True
     score = base_score
     limits, touched = {}, set()

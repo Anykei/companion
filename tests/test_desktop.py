@@ -324,7 +324,7 @@ class DesktopServiceTests(unittest.TestCase):
         self.assertEqual(profiles[2]["look"], "mira")
         self.assertEqual(backup.read_bytes(), snapshot)
         with sqlite3.connect(database) as upgraded:
-            self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertEqual(upgraded.execute(
                 "SELECT score, base_score FROM relationships WHERE character='mira'"
             ).fetchone(), (65, 65))

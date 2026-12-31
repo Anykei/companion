@@ -25,6 +25,11 @@ function tauriMock({ people, motion, capture, modelAvailable }) {
   const previews = [];
   const cleared = [];
   const relationshipResets = [];
+  const companionWrites = [];
+  const companionPreviews = [];
+  const sceneReports = [];
+  const acceptedScenes = new Set();
+  let sceneResponseLost = false;
   const captures = { sources: [], started: [], delivered: [], crops: [], cancelled: [] };
   let releaseCapture;
   const sampleImage = (width, height, type) => {
@@ -53,6 +58,17 @@ function tauriMock({ people, motion, capture, modelAvailable }) {
     initiative: 'off', touch: 'reserved', waiting: 'expressive',
   });
   const personaRecords = new Map(people.map(({ id }) => [id, { persona: preset(id), revision: 1 }]));
+  const companionRecords = new Map(people.map(({ id }) => [id, {
+    revision: 1, memory_enabled: false, episodes: [],
+    preferences: { taste: 'Сравниваем в равных условиях.', likes: ['compare', 'improvise'], avoid: 'joke',
+      half_life: 20, win: [0.52, 0.34], loss: [-0.38, 0.42] },
+    mood: { state: 'steady', v: 0, e: 0, intensity: 0 },
+    policy: { initiative: 'off', touch: 'reserved', waiting: 'expressive' },
+  }]));
+  function companionRecord(character) {
+    const record = companionRecords.get(character);
+    return structuredClone({ ...record, episodes: record.memory_enabled ? record.episodes : [] });
+  }
   const policyFor = (persona, character, mode = 'chat') => {
     const cooled = profiles.find(({ id }) => id === character).cooler_left > 0;
     return { initiative: 'off', touch: cooled || mode === 'defeat' ? 'off' : persona.touch,
@@ -62,7 +78,10 @@ function tauriMock({ people, motion, capture, modelAvailable }) {
     for (const id of subscriptions.get(event) || []) callbacks.get(id)?.({ event, payload });
   };
   window.__companionTest = { profiles, requests, reactions, emit, overlayReady: false, overlay, captures,
-    personaWrites, previews, cleared, relationshipResets, enableModel: () => { modelAvailable = true; },
+    personaWrites, previews, cleared, relationshipResets, companionWrites, companionPreviews, sceneReports, acceptedScenes,
+    enableModel: () => { modelAvailable = true; },
+    loseSceneResponse: () => { sceneResponseLost = true; },
+    addFixtureEpisode: (character, episode) => companionRecords.get(character).episodes.push(episode),
     finishCapture: () => releaseCapture?.() };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_, id) => callbacks.delete(id) };
   window.__TAURI_INTERNALS__ = {
@@ -78,6 +97,46 @@ function tauriMock({ people, motion, capture, modelAvailable }) {
         case 'plugin:event|unlisten': return;
         case 'get_characters': return people;
         case 'get_profiles': return profiles;
+        case 'get_companion_state': return companionRecord(args.character);
+        case 'set_companion_preferences': {
+          const record = companionRecords.get(args.character);
+          if (record.revision !== args.revision) throw new Error('Ревизия изменилась');
+          companionWrites.push({ command, ...JSON.parse(JSON.stringify(args)) });
+          record.revision += 1;
+          record.preferences = JSON.parse(JSON.stringify(args.preferences));
+          return companionRecord(args.character);
+        }
+        case 'update_companion_memory': {
+          const record = companionRecords.get(args.character);
+          if (record.revision !== args.revision) throw new Error('Ревизия изменилась');
+          companionWrites.push({ command, ...args });
+          record.revision += 1;
+          if (args.action === 'enable' || args.action === 'pause') record.memory_enabled = args.action === 'enable';
+          else if (args.action === 'clear') record.episodes = [];
+          else record.episodes = record.episodes.filter(({ id }) => id !== args.episodeId);
+          return companionRecord(args.character);
+        }
+        case 'report_companion_scene': {
+          const record = companionRecords.get(args.character);
+          sceneReports.push(args);
+          if (!acceptedScenes.has(args.operationId)) {
+            acceptedScenes.add(args.operationId);
+            record.mood = args.outcome === 'loss'
+              ? { state: 'focus', v: -0.38, e: 0.42, intensity: 0.42 }
+              : { state: 'joy', v: 0.52, e: 0.34, intensity: 0.52 };
+          }
+          if (sceneResponseLost) {
+            sceneResponseLost = false;
+            throw new Error('Нет подтверждения операции');
+          }
+          return companionRecord(args.character);
+        }
+        case 'preview_companion': {
+          companionPreviews.push(JSON.parse(JSON.stringify(args)));
+          const state = args.options.minutes === 120 ? 'steady' : 'focus';
+          return { system: 'Инструкция из изолированной симуляции.', score: args.options.score + 1,
+            mood: { state, v: 0, e: 0, intensity: 0 }, policy: companionRecords.get(args.character).policy };
+        }
         case 'get_persona': {
           const record = personaRecords.get(args.character);
           const profile = profiles.find(({ id }) => id === args.character);
@@ -377,6 +436,102 @@ test('relationship settings hide the number and require confirmation to reset', 
   await page.getByRole('dialog').getByRole('button', { name: 'Сбросить отношения', exact: true }).click();
   assert.deepEqual(await page.evaluate(() => window.__companionTest.relationshipResets), ['nika']);
   assert.equal(await page.getByText('10 / 100', { exact: true }).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('preferences and simulation send separate snapshots and leave the live score unchanged', { timeout: 20_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t);
+  await page.getByRole('button', { name: 'Настроить', exact: true }).click();
+  await page.getByRole('button', { name: 'Общение', exact: true }).click();
+  await page.getByRole('button', { name: 'Редактор характера', exact: true }).click();
+  await page.getByLabel('Манера речи').fill('Сначала спроси о цели.');
+  await page.getByRole('button', { name: 'Предпочтения', exact: true }).click();
+  const taste = page.getByLabel('Личный вкус');
+  await taste.fill('Интересуют простые способы проверки.');
+  await page.getByRole('checkbox', { name: 'Сравнение в равных условиях' }).uncheck();
+  await page.getByRole('checkbox', { name: 'Самостоятельный выбор' }).check();
+  await page.getByLabel('Полупериод настроения, мин').fill('31');
+  await page.getByRole('button', { name: 'Симулятор', exact: true }).click();
+  await page.getByLabel('Исход матча').selectOption('loss');
+  await page.getByLabel('Прошло минут').fill('120');
+  await page.getByRole('button', { name: 'Запустить симуляцию' }).click();
+  await page.getByText('Спокойствие · Симпатия 21 / 100').waitFor();
+  assert.equal(await page.getByRole('progressbar', { name: 'Уровень взаимности' }).getAttribute('value'), '10');
+  assert.equal(await page.evaluate(() => window.__companionTest.companionWrites.length), 0);
+  const [{ options }] = await page.evaluate(() => window.__companionTest.companionPreviews);
+  assert.equal(JSON.parse(options.persona).persona, 'Сначала спроси о цели.');
+  assert.equal(options.preferences.half_life, 31);
+  assert.deepEqual(options.preferences.likes, ['improvise', 'choose']);
+  await page.getByRole('button', { name: 'Предпочтения', exact: true }).click();
+  await page.getByRole('button', { name: 'Сохранить предпочтения', exact: true }).click();
+  await page.getByText('Предпочтения сохранены.', { exact: true }).waitFor();
+  const [write] = await page.evaluate(() => window.__companionTest.companionWrites);
+  assert.equal(write.revision, 1);
+  assert.deepEqual(write.preferences, options.preferences);
+  assert.deepEqual(errors, []);
+});
+
+test('memory consent is per heroine and forgetting uses a distinct command from correction', { timeout: 20_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t);
+  const episode = { id: '508a0f4e-f4b4-4dca-af88-5a403209257e', occurred_at: '2026-12-30T12:30:00+03:00',
+    topic: 'improvise', emotion: 'interest', tag: 'creativity', favorite: true };
+  await page.evaluate((item) => window.__companionTest.addFixtureEpisode('nika', item), episode);
+  const openMemory = async () => {
+    await page.getByRole('button', { name: 'Настроить', exact: true }).click();
+    await page.getByRole('button', { name: 'Общение', exact: true }).click();
+    await page.getByRole('button', { name: 'Редактор характера', exact: true }).click();
+    await page.getByRole('button', { name: 'Память', exact: true }).click();
+  };
+  await openMemory();
+  await page.getByText('Память выключена.', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('list', { name: 'Сохранённые эпизоды' }).count(), 0);
+  await page.getByRole('button', { name: 'Включить память' }).click();
+  await page.getByText('Интерес', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Исправить · Необычное решение' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Отмена' }).click();
+  await page.getByRole('button', { name: 'Забыть · Необычное решение' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Забыть' }).click();
+  await page.getByText('Сохранённых эпизодов пока нет.').waitFor();
+  const writes = await page.evaluate(() => window.__companionTest.companionWrites);
+  assert.deepEqual(writes.map(({ action, episodeId }) => [action, episodeId]), [['enable', undefined], ['forget', episode.id]]);
+  await page.getByRole('button', { name: 'Рин', exact: true }).click();
+  await page.getByRole('heading', { name: 'Рин', exact: true }).waitFor();
+  await openMemory();
+  await page.getByText('Память выключена.', { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('reported match outcome retries the same operation and the next scenario opens a fresh thread', { timeout: 20_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t);
+  await page.getByLabel('Ситуация', { exact: true }).selectOption('game');
+  await page.getByLabel('Тема', { exact: true }).selectOption('compare');
+  await page.evaluate(() => window.__companionTest.loseSceneResponse());
+  const loss = page.getByRole('button', { name: 'Поражение', exact: true });
+  await loss.click();
+  await page.getByText('Нет подтверждения операции', { exact: true }).waitFor();
+  await loss.click();
+  await page.getByText('Поражение отмечено', { exact: true }).waitFor();
+  await page.getByText('Собранность', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('progressbar', { name: 'Уровень взаимности' }).getAttribute('value'), '10');
+  const { reports, accepted } = await page.evaluate(() => ({
+    reports: window.__companionTest.sceneReports, accepted: window.__companionTest.acceptedScenes.size,
+  }));
+  assert.equal(accepted, 1);
+  assert.equal(reports[0].operationId, reports[1].operationId);
+  await page.getByRole('textbox', { name: 'Сообщение' }).fill('Сравниваем в равных условиях.');
+  await page.getByRole('button', { name: 'Отправить', exact: false }).click();
+  await page.getByText('Защита +3, вес +2.').waitFor();
+  await page.getByLabel('Тема', { exact: true }).selectOption('improvise');
+  await page.getByRole('dialog').getByRole('button', { name: 'Начать новую тему' }).click();
+  await page.getByRole('textbox', { name: 'Сообщение' }).fill('Другая задача.');
+  await page.getByRole('button', { name: 'Отправить', exact: false }).click();
+  await page.getByText('Защита +3, вес +2.').waitFor();
+  const [first, second] = await page.evaluate(() => window.__companionTest.requests);
+  assert.equal(first.scenario, 'compare');
+  assert.equal(first.thread_id, reports[0].threadId);
+  assert.equal(second.scenario, 'improvise');
+  assert.notEqual(first.thread_id, second.thread_id);
+  assert.equal(second.messages.length, 1);
   assert.deepEqual(errors, []);
 });
 

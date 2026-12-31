@@ -121,6 +121,47 @@ async function invoke(page, command, argument, timeout) {
   return page.js(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(argument ?? {})})`, timeout);
 }
 
+async function verifyEmotions(page) {
+  const character = 'nika';
+  const profileScore = async () => (await invoke(page, 'get_profiles')).find(({ id }) => id === character).score;
+  const originalScore = await profileScore();
+  const initial = await invoke(page, 'get_companion_state', { character });
+  assert.deepEqual(initial.preferences.likes, ['compare', 'improvise']);
+  assert.equal(initial.preferences.half_life, 20);
+  assert.equal(initial.memory_enabled, false);
+  assert.deepEqual(initial.episodes, []);
+  assert.equal(initial.mood.state, 'steady');
+
+  const options = { mode: 'game', scenario: 'compare', score: 20, outcome: 'loss', minutes: 0 };
+  const portrayal = await invoke(page, 'preview_companion', { character, options });
+  const expired = await invoke(page, 'preview_companion', { character, options: { ...options, minutes: 120 } });
+  assert.equal(portrayal.mood.state, 'focus');
+  assert.equal(expired.mood.state, 'steady');
+  assert.equal(portrayal.score, 20);
+  assert.equal(expired.score, 20);
+  const afterPreview = await invoke(page, 'get_companion_state', { character });
+  assert.equal(afterPreview.mood.state, 'steady');
+  assert.equal(afterPreview.revision, initial.revision);
+
+  const enabled = await invoke(page, 'update_companion_memory', { character, revision: initial.revision, action: 'enable' });
+  assert.equal(enabled.memory_enabled, true);
+  assert.ok(enabled.revision > initial.revision);
+  const paused = await invoke(page, 'update_companion_memory', { character, revision: enabled.revision, action: 'pause' });
+  assert.equal(paused.memory_enabled, false);
+  assert.deepEqual(paused.episodes, []);
+
+  const report = { character, threadId: randomUUID(), operationId: randomUUID(), outcome: 'loss' };
+  const applied = await invoke(page, 'report_companion_scene', report);
+  const duplicate = await invoke(page, 'report_companion_scene', report);
+  assert.equal(applied.mood.state, 'focus');
+  assert.equal(duplicate.mood.state, 'focus');
+  assert.ok(Math.abs(duplicate.mood.v) <= Math.abs(applied.mood.v) + 0.002, 'Replay increased the valence impulse');
+  assert.ok(Math.abs(duplicate.mood.e) <= Math.abs(applied.mood.e) + 0.002, 'Replay increased the energy impulse');
+  assert.deepEqual(duplicate.episodes, []);
+  assert.equal(await profileScore(), originalScore);
+  console.log('PASS Companion preferences, memory pause, isolated simulation, mood expiry, deduplicated outcome with unchanged score');
+}
+
 async function attachCard(page, file, count) {
   const { root: { nodeId: rootId } } = await page.send('DOM.getDocument');
   const { nodeId } = await page.send('DOM.querySelector', { nodeId: rootId, selector: 'input[type=file]' });
@@ -491,6 +532,7 @@ try {
     const reset = await invoke(panel, 'reset_persona', { character: 'mira', revision: saved.revision });
     assert.equal(reset.persona.persona, snapshot.persona.persona);
     console.log('PASS Persona Studio IPC, preview without writes, revision conflict and reset');
+    await verifyEmotions(panel);
     await waitFor(panel, 'fixture model', "document.querySelector('.model-controls select')?.value === 'fixture-vision'");
     await attachCard(panel, 'card-a.png', 1);
     await attachCard(panel, 'card-b.png', 2);

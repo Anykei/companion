@@ -5,7 +5,7 @@ import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 import tempfile
@@ -17,6 +17,7 @@ import httpx
 from fastapi.testclient import TestClient
 
 import app
+import profile_storage
 import profiles
 from persona.affinity import Entry
 from test_app import IMAGE
@@ -213,7 +214,7 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(old.execute("PRAGMA user_version").fetchone()[0], 1)
             self.assertEqual(old.execute("SELECT applied FROM ratings").fetchone()[0], 5)
         with closing(sqlite3.connect(self.database)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertNotIn("score", json.loads(db.execute("SELECT settings FROM profiles").fetchone()[0]))
             self.assertEqual(db.execute("SELECT COUNT(*) FROM relationship_journal").fetchone()[0], 0)
 
@@ -336,6 +337,158 @@ class StorageTests(unittest.TestCase):
                 snapshot, tag=tag, evidence=tag, apply=True), ["precision", "courage"]))
         self.assertEqual(sum(result is None for result in results), 1)
         self.assertEqual(profiles.relationship_snapshot(self.nika).score, 100)
+
+    def test_v2_upgrade_retains_relationship_epoch_revisions_and_deduplication(self):
+        prior = uuid4()
+        with closing(sqlite3.connect(self.database)) as db, db:
+            profile_storage._migrate_legacy(db, profiles.PALETTES)
+            epoch, _, _, _ = profile_storage.relationship(db, "nika")
+            db.execute("UPDATE relationships SET score=22, base_score=20, revision=7 WHERE character='nika'")
+            db.execute("INSERT INTO personas VALUES ('nika', 5, NULL)")
+            event = str(uuid4())
+            db.execute("INSERT INTO relationship_seen VALUES ('nika', ?, ?, ?, NULL)",
+                       (str(epoch), event, str(prior)))
+            db.execute("""INSERT INTO relationship_journal
+                (character, epoch, position, day, event_id, answer_id, rules_version,
+                 tag, weight, applied, shadow) VALUES ('nika', ?, 1, '2027-01-03', ?, ?, 1, 'precision', 2, 2, 0)""",
+                (str(epoch), event, str(prior)))
+            db.execute("PRAGMA user_version=2")
+
+        with ThreadPoolExecutor(max_workers=4) as threads:
+            states = list(threads.map(profiles.relationship_snapshot, [self.nika] * 4))
+        existing = states[0]
+        self.assertEqual(states, [existing] * 4)
+        self.assertEqual((existing.epoch, existing.base_score, existing.score,
+                          existing.revision, existing.persona_revision), (epoch, 20, 22, 7, 5))
+        self.assertTrue(profiles.relationship_seen(self.nika, existing, prior))
+        memory = profiles.companion_settings(self.nika)
+        self.assertEqual((memory["memory_enabled"], memory["revision"], memory["episodes"]), (False, 0, ()))
+        backup, = self.home.glob("*.bak")
+        self.assertEqual(backup.name, "profiles.sqlite3.v2.bak")
+        with closing(sqlite3.connect(backup)) as old:
+            self.assertEqual(old.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(profile_storage.relationship(old, "nika"), (epoch, 7, 20, 22))
+        with closing(sqlite3.connect(self.database)) as current:
+            journal = current.execute("SELECT rules_version, weight, applied FROM relationship_journal").fetchone()
+            self.assertEqual(journal, (1, 2, 2))
+        self.assertIsNone(self.complete(datetime(2027, 1, 2, 13, tzinfo=timezone.utc)))
+
+    def complete(self, now, task=None, *, snapshot=None, evidence=None, apply=False, person=None,
+                 mood="steady", tag="creativity", topic="improvise", weight=0):
+        person = person or self.nika
+        snapshot = snapshot or profiles.relationship_snapshot(person)
+        answer = uuid4()
+        entry = Entry(answer, now.date(), tag, sha256((evidence or str(answer)).encode()).hexdigest(), weight)
+        return profiles.record_companion(person, snapshot, event_id=uuid4(), answer_id=answer, entry=entry,
+                                         task=task or uuid4(), topic=topic, mood=mood, now=now, apply=apply)
+
+    def test_memory_bonus_has_a_basis_and_correcting_it_keeps_the_later_episode(self):
+        self.seed_v1(20)
+        now = datetime(2027, 1, 1, 13, tzinfo=timezone.utc)
+        profiles.companion_update(self.nika, 0, memory_enabled=True, now=now)
+        first = self.complete(now, mood="focus", apply=True)
+        self.assertEqual((first.snapshot.score, first.episode.feeling, first.pulse), (20, "relief", (0.45, 0.24)))
+        repeat = self.complete(now + timedelta(minutes=5), apply=True)
+        self.assertEqual((repeat.snapshot.score, repeat.episode, repeat.pulse), (20, None, None))
+        tomorrow = now + timedelta(days=1)
+        second = self.complete(tomorrow, apply=True)
+        self.assertEqual(second.snapshot.score, 21)
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("""SELECT basis_answer_id, weight, applied FROM relationship_journal
+                WHERE answer_id=?""", (str(second.episode.answer),)).fetchone(), (str(first.episode.answer), 1, 1))
+        correct = profiles.companion_correct(self.nika, 1, first.episode.answer, now=tomorrow)
+        self.assertEqual(profiles.relationship_snapshot(self.nika).score, 20)
+        self.assertEqual(correct["episodes"], (second.episode,))
+        self.assertEqual(correct["revoked"], (first.episode.answer,))
+        self.assertIsNone(self.complete(tomorrow, snapshot=second.snapshot, apply=True))
+        with self.assertRaises(profiles.RevisionConflict):
+            profiles.companion_correct(self.nika, 1, first.episode.answer, now=tomorrow)
+
+    def test_forget_preserves_score_and_daily_guard_after_restart(self):
+        now = datetime(2027, 1, 1, 13, tzinfo=timezone.utc)
+        profiles.companion_update(self.nika, 0, memory_enabled=True, now=now)
+        first = self.complete(now, apply=True)
+        tomorrow = now + timedelta(days=1)
+        second = self.complete(tomorrow, apply=True)
+        forgotten = profiles.companion_forget(self.nika, 1, answer_id=first.episode.answer, now=tomorrow)
+        self.assertEqual(profiles.relationship_snapshot(self.nika).score, 11)
+        self.assertEqual(forgotten["episodes"], (second.episode,))
+        cleared = profiles.companion_forget(self.nika, 2, now=tomorrow)
+        self.assertCountEqual(cleared["revoked"], [first.episode.answer, second.episode.answer])
+        next_answer = self.complete(tomorrow, apply=True)
+        self.assertEqual((next_answer.snapshot.score, next_answer.episode, next_answer.pulse), (11, None, None))
+        self.assertEqual(profiles.companion_settings(self.nika, now=tomorrow)["episodes"], ())
+
+    def test_paused_memory_invalidates_runs_but_match_outcome_only_counts_once_per_epoch(self):
+        now = datetime(2027, 1, 1, 13, tzinfo=timezone.utc)
+        enabled = profiles.companion_update(self.nika, 0, memory_enabled=True, now=now)
+        original = profiles.relationship_snapshot(self.nika)
+        paused = profiles.companion_update(self.nika, enabled["revision"], memory_enabled=False, now=now)
+        self.assertIsNone(self.complete(now, snapshot=original))
+        self.assertIsNone(self.complete(now).episode)
+        unseen = uuid4()
+        closed = profiles.relationship_snapshot(self.nika)
+        with ThreadPoolExecutor(max_workers=3) as threads:
+            results = list(threads.map(lambda _: profiles.companion_scene(self.nika, closed, unseen), range(3)))
+        self.assertCountEqual(results, [True, False, False])
+        other = profiles.relationship_snapshot(self.mira)
+        self.assertTrue(profiles.companion_scene(self.mira, other, unseen))
+        self.assertEqual(profiles.companion_settings(self.mira, now=now)["revision"], 0)
+        reset = profiles.relationship_reset(self.nika, closed.epoch, closed.revision)
+        self.assertGreater(reset.memory_revision, paused["revision"])
+        self.assertFalse(profiles.companion_scene(self.nika, closed, unseen))
+        self.assertTrue(profiles.companion_scene(self.nika, reset, unseen))
+
+    def test_episode_retention_has_absolute_boundary_and_keeps_most_recent_24(self):
+        start = datetime(2027, 1, 1, 13, tzinfo=timezone(timedelta(hours=3)))
+        profiles.companion_update(self.nika, 0, memory_enabled=True, now=start)
+        for day in range(25):
+            self.complete(start + timedelta(days=day))
+        last = start + timedelta(days=24)
+        state = profiles.companion_settings(self.nika, now=last)
+        self.assertEqual(len(state["episodes"]), 24)
+        self.assertEqual(state["episodes"][0].at, start + timedelta(days=1))
+        expired = profiles.companion_settings(self.nika, now=last + timedelta(days=30))
+        self.assertEqual(expired["episodes"], ())
+        self.assertEqual(profiles.relationship_snapshot(self.nika).score, 10)
+
+    def test_same_task_and_newest_unfavored_episode_do_not_supply_a_bonus(self):
+        now = datetime(2027, 1, 1, 13, tzinfo=timezone.utc)
+        task = uuid4()
+        state = profiles.companion_update(self.nika, 0, memory_enabled=True, now=now)
+        first = self.complete(now, task, apply=True)
+        self.assertTrue(first.episode.favorite)
+        same = self.complete(now + timedelta(days=1), task, apply=True)
+        self.assertEqual(same.snapshot.score, 10)
+        later = now + timedelta(days=2)
+        edited = dict(state["preferences"], likes=["compare"])
+        saved = profiles.companion_update(self.nika, 1, preferences=edited, now=later)
+        unfavored = self.complete(later, apply=True)
+        self.assertFalse(unfavored.episode.favorite)
+        later += timedelta(days=1)
+        profiles.companion_update(self.nika, saved["revision"], preferences=state["preferences"], now=later)
+        next_answer = self.complete(later, apply=True)
+        self.assertEqual(next_answer.snapshot.score, 10)
+
+    def test_shadow_creates_only_opted_in_confirmed_positive_episodes_and_preserves_score(self):
+        now = datetime(2027, 1, 1, 13, tzinfo=timezone.utc)
+        profiles.companion_update(self.nika, 0, memory_enabled=True, now=now)
+        mismatched = self.complete(now, topic="choose")
+        self.assertEqual((mismatched.episode, mismatched.pulse), (None, None))
+        penalty = self.complete(now, tag="contempt", topic=None, weight=-2)
+        self.assertEqual((penalty.episode, penalty.pulse, penalty.snapshot.score), (None, None, 10))
+        first = self.complete(now, evidence="unique example")
+        self.assertNotIn(b"unique example", self.database.read_bytes())
+        tomorrow = now + timedelta(days=1)
+        replay = self.complete(tomorrow, evidence="unique example")
+        self.assertEqual((replay.episode, replay.pulse), (None, None))
+        second = self.complete(tomorrow)
+        self.assertEqual(second.snapshot.score, 10)
+        with closing(sqlite3.connect(self.database)) as db:
+            saved = db.execute("""SELECT weight, applied, shadow, basis_answer_id
+                FROM relationship_journal WHERE answer_id=?""", (str(second.episode.answer),)).fetchone()
+            self.assertEqual(saved, (1, 0, 1, str(first.episode.answer)))
+        self.assertEqual(profiles.companion_settings(self.mira, now=tomorrow)["episodes"], ())
 
 
 if __name__ == "__main__":

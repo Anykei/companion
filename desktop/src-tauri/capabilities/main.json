@@ -8,6 +8,8 @@
     "allow-reset-profile", "allow-react-profile", "allow-get-models",
     "allow-get-persona", "allow-save-persona", "allow-reset-persona",
     "allow-preview-persona", "allow-clear-conversation", "allow-reset-relationship",
+    "allow-get-companion-state", "allow-set-companion-preferences", "allow-update-companion-memory",
+    "allow-report-companion-scene", "allow-preview-companion",
     "allow-get-model-capability", "allow-verify-model-capability", "allow-get-settings",
     "allow-update-settings", "allow-chat-start", "allow-chat-cancel",
     "allow-service-restart", "allow-desktop-diagnostics", "allow-set-window-mode",

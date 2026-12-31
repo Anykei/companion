@@ -94,7 +94,8 @@ $("stageBox").addEventListener("keydown", e => {
 function drawPortrait() {
   if (!person || document.hidden) return;
   const p = draft || profile();
-  const look = lookOf(p);
+  const previewLook = simulatorLook();
+  const look = lookOf(previewLook ? {...p, look: previewLook} : p);
   const still = atelierAssets.stillUrl(look.id);
   const full = atelierAssets.portraitUrl(look.id);
   const resting = waitingSince !== undefined && state().policy?.waiting === "still";
@@ -237,8 +238,12 @@ function setTab(tab) {
     $(b.dataset.tab+"Page").hidden = !active;
   });
   $("fields").scrollTop = 0;
-  $("saveProfile").hidden = tab === "persona";
+  const emotionTab = ["preferences", "memory", "simulation"].includes(tab);
+  $("saveProfile").hidden = tab === "persona" || emotionTab;
   if (tab === "persona") showPersonaEditor();
+  if (emotionTab) openEmotionEditor();
+  if (tab === "simulation") invalidateSimulation();
+  drawPortrait();
 }
 function edit(tab) {
   if (running || saving || reading || !person) return;
@@ -283,9 +288,10 @@ function preview() {
   toggle();
 }
 function exitEditor() {
-  if (saving || personaEditor?.working) return;
+  if (saving || personaEditor?.working || emotionEditor?.working) return;
   draft = null;
   closePersonaEditor();
+  closeEmotionEditor();
   $("editor").hidden = $("previewBadge").hidden = true;
   $("chatPane").hidden = $("customize").hidden = false;
   mood("idle");
@@ -294,6 +300,7 @@ function exitEditor() {
   button.lastChild.textContent = button.title = profile().name;
   button.querySelector(".avatar").src = atelierAssets.portraitUrl(lookOf(profile()).id);
   render();
+  void refreshProfile(person.id);
   if (matchMedia("(max-width:760px)").matches) $("companion").scrollIntoView({block:"start"});
 }
 async function persist() {
@@ -336,6 +343,7 @@ async function resetRelationship() {
     clearAnswerLinks();
     state().coolerLeft = 0;
     void refreshPolicy(person);
+    void refreshCompanion(person);
     toast("Отношения сброшены.");
   } catch (error) {
     $("formError").textContent = error.message;

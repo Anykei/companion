@@ -96,6 +96,7 @@ def build_sidecars(target):
         "--name", path.stem, "--distpath", build, "--workpath", build / "work", "--specpath", build,
         "--add-data", f"{ROOT / 'characters.json'}:.",
         "--add-data", f"{ROOT / 'persona' / 'rules.json'}:persona",
+        "--add-data", f"{ROOT / 'persona' / 'dispositions.json'}:persona",
         "--add-data", f"{ROOT / 'persona' / 'presets'}:persona/presets",
         "--collect-submodules", "uvicorn", ROOT / "app.py", env=env)
     built = build / path.name

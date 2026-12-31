@@ -105,6 +105,9 @@ class CharacterArc:
         self.tone_hint = "noticed"
         return "noticed"
 
+    def _weights(self, event, appraisal, confirmed):
+        return action_weights(self.p, self.state.score, confirmed), None
+
     def finish(self, event: Event, *, thread: UUID,
                appraisal: Appraisal | None = None, reply_focus: str = "",
                related_answer_id: UUID | None = None) -> int:
@@ -127,7 +130,8 @@ class CharacterArc:
         if m and (m.thread != thread or self.turn > m.expires or m.phase != phase or a.cooler_left):
             self.pending = m = None
         confirmed = m.focus if m and related_answer_id == m.answer and m.answer != event.answer_id else None
-        a.apply(event, appraisal, action_weights(self.p, a.score, confirmed))
+        weights, support = self._weights(event, appraisal, confirmed)
+        a.apply(event, appraisal, weights, support=support)
         if a.accepted and (a.accepted.tag == confirmed or a.accepted.weight < 0):
             self.pending = None
         self.previous = Moment(event.answer_id, thread, reply_focus, phase, self.turn + 3)
