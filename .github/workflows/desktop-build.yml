@@ -1,0 +1,77 @@
+name: Desktop packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            npm: npm.cmd
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            npm: npm
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            npm: npm
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            npm: npm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.2
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.11.26
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev librsvg2-dev patchelf libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+      - name: Install Rust
+        run: rustup toolchain install 1.94.1-${{ matrix.target }} --profile minimal
+      - name: Install Python dependencies
+        run: uv sync --locked --python 3.12.12 --group bundle
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: ${{ matrix.npm }} ci
+      - name: Build native sidecars
+        run: uv run --locked --python 3.12.12 --group bundle python scripts/build.py sidecars --target ${{ matrix.target }}
+      - name: Run source tests
+        run: uv run --locked --python 3.12.12 --group bundle python scripts/build.py test --target ${{ matrix.target }}
+      - name: Test the packaged frontend in Chromium with the IPC fixture
+        if: runner.os == 'Linux'
+        working-directory: desktop
+        run: |
+          npm exec -- playwright install --with-deps chromium
+          npm run test:ui
+      - name: Run frontend workflow tests in Chromium
+        if: runner.os == 'Linux'
+        working-directory: desktop
+        run: |
+          npm exec -- playwright install --with-deps chromium
+          npm run test:ui
+      - name: Build installer and test its packaged local service
+        run: uv run --locked --python 3.12.12 --group bundle python scripts/build.py package --target ${{ matrix.target }} --reuse-sidecars
+      - name: Retain packages, hashes and build results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Companion-Lab-${{ matrix.target }}
+          path: artifacts/release/${{ matrix.target }}/
+          if-no-files-found: error

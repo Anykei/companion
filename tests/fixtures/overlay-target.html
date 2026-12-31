@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Companion Lab · проверка оверлея</title>
+<style>
+  :root { color-scheme: dark; font: 1.15rem system-ui; }
+  body { margin: 0; min-height: 200vh; background: repeating-linear-gradient(#182239 0 80px, #20314b 80px 160px); }
+  main { max-width: 46rem; margin: auto; padding: 2rem; }
+  .status { position: sticky; top: 0; padding: 1rem; background: #111827; }
+  #target { width: 100%; min-height: 45vh; font: inherit; color: #141c25; background: #f3cb73; border: 0; }
+</style>
+<main>
+  <h1>Проверка оверлея</h1>
+  <p>Поместите героиню поверх кнопки. Нажмите и прокрутите прямо через героиню. Проверьте счётчики и фокус.</p>
+  <div class="status" aria-live="polite">
+    <p>Фокус окна <strong id="focus"></strong></p>
+    <p>Нажатия <strong id="clicks">0</strong> · прокрутки <strong id="wheels">0</strong></p>
+  </div>
+  <button id="target" type="button">Целевая область</button>
+</main>
+<script>
+  let clicks = 0;
+  let wheels = 0;
+  const focusStatus = document.querySelector('#focus');
+  const updateFocus = () => { focusStatus.textContent = document.hasFocus() ? 'сохранён' : 'потерян'; };
+  window.addEventListener('focus', updateFocus);
+  window.addEventListener('blur', updateFocus);
+  document.querySelector('#target').addEventListener('click', () => {
+    document.querySelector('#clicks').textContent = String(++clicks);
+  });
+  window.addEventListener('wheel', () => {
+    document.querySelector('#wheels').textContent = String(++wheels);
+  }, { passive: true });
+  updateFocus();
+</script>
+</html>

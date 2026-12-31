@@ -1,0 +1,463 @@
+use crate::service::{Connection, Service};
+use reqwest::Method;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::HashMap, sync::Mutex, time::Duration};
+use tauri::{State, ipc::Channel};
+use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+const BROKEN_STREAM: &str = "Связь с локальной службой прервалась.";
+const INVALID_STREAM: &str = "Локальная служба вернула некорректный поток.";
+const MAX_LINE: usize = 1024 * 1024;
+const MAX_IMAGE_URL: usize = 8 * 1024 * 1024 + 24;
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Character {
+    Nika,
+    Rin,
+    Mira,
+    Yoruichi,
+    Blair,
+}
+
+impl Character {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Nika => "nika",
+            Self::Rin => "rin",
+            Self::Mira => "mira",
+            Self::Yoruichi => "yoruichi",
+            Self::Blair => "blair",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Role {
+    User,
+    Assistant,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Message {
+    role: Role,
+    content: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatRequest {
+    request_id: String,
+    character: Character,
+    model: String,
+    messages: Vec<Message>,
+    images: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Feedback {
+    Warm,
+    Less,
+    None,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reaction {
+    message_id: String,
+    feedback: Feedback,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct ChatEvent {
+    request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delta: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    done: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cancelled: Option<bool>,
+}
+
+impl ChatEvent {
+    fn empty(request_id: &str) -> Self {
+        Self {
+            request_id: request_id.into(),
+            delta: None,
+            done: None,
+            error: None,
+            cancelled: None,
+        }
+    }
+
+    fn error(request_id: &str, message: impl Into<String>) -> Self {
+        Self {
+            error: Some(message.into()),
+            ..Self::empty(request_id)
+        }
+    }
+
+    fn terminal(&self) -> bool {
+        self.done == Some(true) || self.cancelled == Some(true) || self.error.is_some()
+    }
+
+    fn valid(&self, request_id: &str) -> bool {
+        self.request_id == request_id
+            && [
+                self.delta.is_some(),
+                self.done == Some(true),
+                self.cancelled == Some(true),
+                self.error.is_some(),
+            ]
+            .into_iter()
+            .filter(|part| *part)
+            .count()
+                == 1
+            && self.done != Some(false)
+            && self.cancelled != Some(false)
+    }
+}
+
+#[derive(Default)]
+pub struct Streams(Mutex<HashMap<Uuid, CancellationToken>>);
+
+impl Streams {
+    pub fn cancel_all(&self) {
+        for token in self.0.lock().unwrap().values() {
+            token.cancel();
+        }
+    }
+
+    fn register(&self, id: Uuid) -> Result<ActiveStream<'_>, String> {
+        let mut streams = self.0.lock().unwrap();
+        if streams.contains_key(&id) || streams.len() >= 8 {
+            return Err("Слишком много активных ответов или этот запрос уже выполняется.".into());
+        }
+        let token = CancellationToken::new();
+        streams.insert(id, token.clone());
+        Ok(ActiveStream {
+            streams: self,
+            id,
+            token,
+        })
+    }
+
+    fn cancel(&self, id: Uuid) {
+        if let Some(token) = self.0.lock().unwrap().get(&id) {
+            token.cancel();
+        }
+    }
+}
+
+struct ActiveStream<'a> {
+    streams: &'a Streams,
+    id: Uuid,
+    token: CancellationToken,
+}
+
+impl Drop for ActiveStream<'_> {
+    fn drop(&mut self) {
+        self.streams.0.lock().unwrap().remove(&self.id);
+    }
+}
+
+fn uuid(id: &str) -> Result<Uuid, String> {
+    let parsed = Uuid::parse_str(id).map_err(|_| "Некорректный идентификатор запроса.")?;
+    if parsed.hyphenated().to_string() != id {
+        return Err("Некорректный идентификатор запроса.".into());
+    }
+    Ok(parsed)
+}
+
+async fn get(service: &Service, path: &str) -> Result<Value, String> {
+    service
+        .connection()
+        .await?
+        .json(Method::GET, path, &[], None)
+        .await
+}
+
+#[tauri::command]
+pub async fn get_characters(service: State<'_, Service>) -> Result<Value, String> {
+    get(&service, "/api/characters").await
+}
+
+#[tauri::command]
+pub async fn get_profiles(service: State<'_, Service>) -> Result<Value, String> {
+    get(&service, "/api/profiles").await
+}
+
+#[tauri::command]
+pub async fn update_profile(
+    service: State<'_, Service>,
+    character: Character,
+    changes: Value,
+) -> Result<Value, String> {
+    service
+        .connection()
+        .await?
+        .json(
+            Method::PUT,
+            &format!("/api/profiles/{}", character.id()),
+            &[],
+            Some(&changes),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn reset_profile(
+    service: State<'_, Service>,
+    character: Character,
+) -> Result<Value, String> {
+    service
+        .connection()
+        .await?
+        .json(
+            Method::DELETE,
+            &format!("/api/profiles/{}", character.id()),
+            &[],
+            None,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn react_profile(
+    service: State<'_, Service>,
+    character: Character,
+    reaction: Reaction,
+) -> Result<Value, String> {
+    uuid(&reaction.message_id)?;
+    service
+        .connection()
+        .await?
+        .json(
+            Method::POST,
+            &format!("/api/profiles/{}/feedback", character.id()),
+            &[],
+            Some(&json!(reaction)),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn get_models(service: State<'_, Service>) -> Result<Value, String> {
+    get(&service, "/api/models").await
+}
+
+#[tauri::command]
+pub async fn get_model_capability(
+    service: State<'_, Service>,
+    model: String,
+) -> Result<Value, String> {
+    service
+        .connection()
+        .await?
+        .json(
+            Method::GET,
+            "/api/model-capabilities",
+            &[("model", &model)],
+            None,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn verify_model_capability(
+    service: State<'_, Service>,
+    model: String,
+) -> Result<Value, String> {
+    service
+        .connection()
+        .await?
+        .json(
+            Method::POST,
+            "/api/model-capabilities/verify",
+            &[],
+            Some(&json!({"model": model})),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn get_settings(service: State<'_, Service>) -> Result<Value, String> {
+    get(&service, "/api/settings").await
+}
+
+#[tauri::command]
+pub async fn update_settings(service: State<'_, Service>, changes: Value) -> Result<Value, String> {
+    service
+        .connection()
+        .await?
+        .json(Method::PUT, "/api/settings", &[], Some(&changes))
+        .await
+}
+
+#[tauri::command]
+pub async fn chat_start(
+    service: State<'_, Service>,
+    streams: State<'_, Streams>,
+    request: ChatRequest,
+    on_event: Channel<ChatEvent>,
+) -> Result<(), String> {
+    let id = uuid(&request.request_id)?;
+    let active = streams.register(id)?;
+    let event = tokio::select! {
+        biased;
+        _ = active.token.cancelled() => ChatEvent { cancelled: Some(true), ..ChatEvent::empty(&request.request_id) },
+        result = forward_chat(&service, &request, &on_event) =>
+            result.unwrap_or_else(|error| ChatEvent::error(&request.request_id, error)),
+    };
+    let _ = on_event.send(event);
+    Ok(())
+}
+
+async fn forward_chat(
+    service: &Service,
+    request: &ChatRequest,
+    on_event: &Channel<ChatEvent>,
+) -> Result<ChatEvent, String> {
+    if request.messages.len() > 13
+        || request.images.len() > 2
+        || request.images.iter().any(|url| url.len() > MAX_IMAGE_URL)
+    {
+        return Err("Уменьши историю или размер вложений.".into());
+    }
+    let connection = service.connection().await?;
+    let body = serde_json::to_value(request).map_err(|_| "Некорректный запрос.")?;
+    let mut response = connection
+        .request(Method::POST, "/api/chat", &[], Some(&body))
+        .await?;
+    let mut decoder = Lines::default();
+    while let Some(chunk) = response.chunk().await.map_err(|_| BROKEN_STREAM)? {
+        let terminal = decoder.push(&chunk, |line| {
+            let event: ChatEvent = serde_json::from_slice(line).map_err(|_| INVALID_STREAM)?;
+            if !event.valid(&request.request_id) {
+                return Err(INVALID_STREAM);
+            }
+            if event.terminal() {
+                return Ok(Some(event));
+            }
+            on_event.send(event).map_err(|_| BROKEN_STREAM)?;
+            Ok(None)
+        })?;
+        if let Some(event) = terminal {
+            return Ok(event);
+        }
+    }
+    Err(BROKEN_STREAM.into())
+}
+
+#[derive(Default)]
+struct Lines(Vec<u8>);
+
+impl Lines {
+    fn push<T>(
+        &mut self,
+        data: &[u8],
+        mut consume: impl FnMut(&[u8]) -> Result<Option<T>, &'static str>,
+    ) -> Result<Option<T>, &'static str> {
+        for part in data.split_inclusive(|byte| *byte == b'\n') {
+            if self.0.len() + part.len() > MAX_LINE {
+                return Err(INVALID_STREAM);
+            }
+            self.0.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                let result = consume(&self.0)?;
+                self.0.clear();
+                if result.is_some() {
+                    return Ok(result);
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub async fn chat_cancel(
+    service: State<'_, Service>,
+    streams: State<'_, Streams>,
+    request_id: String,
+) -> Result<(), String> {
+    let id = uuid(&request_id)?;
+    let connection = service.connection().await.ok();
+    streams.cancel(id);
+    if let Some(connection) = connection {
+        cancel_remote(connection, id).await;
+    }
+    Ok(())
+}
+
+async fn cancel_remote(connection: Connection, id: Uuid) {
+    let path = format!("/api/chat/{id}");
+    let _ = timeout(
+        Duration::from_secs(3),
+        connection.request(Method::DELETE, &path, &[], None),
+    )
+    .await;
+}
+
+#[tauri::command]
+pub async fn service_restart(
+    service: State<'_, Service>,
+    streams: State<'_, Streams>,
+) -> Result<(), String> {
+    streams.cancel_all();
+    service.restart().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decoder_waits_for_the_rest_of_a_multibyte_character_and_line() {
+        let line = "{\"request_id\":\"abc\",\"delta\":\"Мира\"}\n".as_bytes();
+        let split = line.iter().position(|byte| !byte.is_ascii()).unwrap() + 1;
+        let mut decoder = Lines::default();
+        assert!(
+            decoder
+                .push::<ChatEvent>(&line[..split], |_| panic!("incomplete line"))
+                .unwrap()
+                .is_none()
+        );
+        let event = decoder
+            .push(&line[split..], |line| {
+                Ok(Some(serde_json::from_slice::<ChatEvent>(line).unwrap()))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.delta.as_deref(), Some("Мира"));
+        assert!(event.valid("abc"));
+        assert!(!event.valid("old-request"));
+    }
+
+    #[test]
+    fn decoder_stops_after_first_terminal_and_rejects_an_oversized_line() {
+        let mut decoder = Lines::default();
+        assert_eq!(
+            decoder
+                .push(b"done\nlate\n", |line| {
+                    assert_eq!(line, b"done\n");
+                    Ok(Some(1))
+                })
+                .unwrap(),
+            Some(1)
+        );
+        assert!(
+            decoder
+                .push::<()>(&vec![b'x'; MAX_LINE + 1], |_| panic!("oversized line"))
+                .is_err()
+        );
+    }
+}

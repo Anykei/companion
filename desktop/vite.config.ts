@@ -1,0 +1,37 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { defineConfig } from 'vite';
+import vue from '@vitejs/plugin-vue';
+
+const fromHere = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+
+const licenses = {
+  'three.txt': '../web/vendor/THREE-LICENSE.txt',
+  'vue.txt': './node_modules/vue/LICENSE',
+  'tauri-apache.txt': './node_modules/@tauri-apps/api/LICENSE-APACHE-2.0',
+  'tauri-mit.txt': './node_modules/@tauri-apps/api/LICENSE-MIT',
+};
+
+export default defineConfig({
+  plugins: [vue(), {
+    name: 'bundle-licenses',
+    apply: 'build',
+    generateBundle() {
+      for (const [fileName, source] of Object.entries(licenses)) {
+        this.emitFile({ type: 'asset', fileName: `licenses/${fileName}`, source: readFileSync(fromHere(source)) });
+      }
+    },
+  }],
+  clearScreen: false,
+  optimizeDeps: { noDiscovery: true },
+  server: {
+    host: '127.0.0.1',
+    port: 1420,
+    strictPort: true,
+    fs: { allow: [fromHere('.'), fromHere('../web')] },
+  },
+  build: {
+    target: 'safari15',
+    rollupOptions: { input: { main: fromHere('index.html'), overlay: fromHere('overlay.html') } },
+  },
+});

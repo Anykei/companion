@@ -1,0 +1,6 @@
+{
+  "bundle": {
+    "externalBin": ["binaries/companion-service", "binaries/companion-capture"],
+    "macOS": { "infoPlist": "Info.plist" }
+  }
+}
