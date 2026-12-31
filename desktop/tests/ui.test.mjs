@@ -14,25 +14,38 @@ const types = {
   '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webp': 'image/webp', '.html': 'text/html',
 };
 
-function tauriMock({ people, motion }) {
+function tauriMock({ people, motion, capture }) {
   let serial = 0;
   let current;
   const callbacks = new Map();
   const subscriptions = new Map();
   const requests = [];
   const reactions = [];
+  const captures = { sources: [], started: [], delivered: [], crops: [], cancelled: [] };
+  let releaseCapture;
+  const sampleImage = (width, height, type) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const paint = canvas.getContext('2d');
+    paint.fillStyle = '#146aaf';
+    paint.fillRect(0, 0, width, height);
+    return canvas.toDataURL(type);
+  };
   const settings = { character: 'nika', model: 'fixture-vision', overlay_scale: 1, shortcut: '' };
-  const overlay = { name: 'Мира', view: '2d', mood: 'idle', text: '', scale: 1.25, interactive: true,
+  const overlay = { name: 'Мира', view: '2d', mood: 'idle', text: 'Текст только для панели', scale: 1.25, interactive: true,
     mode: 'observe', avatar: { id: 'mira', hair: '#ebcca7', eyes: '#488273', outfit: '#287465', style: 'fantasy',
       accessory: true, motion, level: 1 } };
-  const profiles = people.map((person) => ({ id: person.id, look: person.id, name: person.name, view: '2d', score: 10, level: 1,
+  const profiles = people.map((person) => ({ id: person.id, look: person.id, name: person.name,
+    view: person.id === 'yoruichi' ? '3d' : '2d', score: 10, level: 1,
     stage: 'Знакомство', auto: true, romance: false, accessory: true, motion,
     tone: 'balanced', detail: 'balanced', address: '', notes: '',
     hair: '#372f40', eyes: '#aa6129', style: 'classic', outfit: '#ded9cf' }));
   const emit = (event, payload) => {
     for (const id of subscriptions.get(event) || []) callbacks.get(id)?.({ event, payload });
   };
-  window.__companionTest = { profiles, requests, reactions, emit, reopened: 0, overlay };
+  window.__companionTest = { profiles, requests, reactions, emit, overlayReady: false, overlay, captures,
+    finishCapture: () => releaseCapture?.() };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_, id) => callbacks.delete(id) };
   window.__TAURI_INTERNALS__ = {
     transformCallback(callback) { callbacks.set(++serial, callback); return serial; },
@@ -57,11 +70,32 @@ function tauriMock({ people, motion }) {
         case 'get_models': return { models: ['fixture-vision'] };
         case 'get_model_capability': return { vision: 'supported' };
         case 'desktop_diagnostics': return { os: 'test', session: 'browser', mode: 'panel', click_through: true,
-          capture_available: false, capture_may_save_file: false, shortcut: null, capture_detail: '', shortcut_detail: '',
+          capture_available: Boolean(capture), capture_window: Boolean(capture), capture_display: Boolean(capture),
+          capture_requires_source: capture === 'chooser', capture_may_save_file: false, shortcut: null, capture_detail: '', shortcut_detail: '',
           service_ready: true, service_error: null };
+        case 'capture_sources': {
+          captures.sources.push(args);
+          return [{ id: 'fixture-source', label: 'Синтетический источник' }];
+        }
+        case 'capture_once': {
+          captures.started.push(args);
+          if (capture === 'chooser' && captures.started.length === 1) {
+            await new Promise((resolve) => { releaseCapture = resolve; });
+          }
+          captures.delivered.push(args.captureId);
+          return { capture_id: args.captureId, source: args.source, width: 600, height: 300, adapter: 'Имитация захвата',
+            source_scale: 1.5, preview_data_url: sampleImage(150, 75, 'image/jpeg') };
+        }
+        case 'capture_crop': {
+          captures.crops.push(args);
+          const { width, height } = args.rect;
+          const url = sampleImage(width, height, 'image/png');
+          return { width, height, url, bytes: atob(url.split(',')[1]).length };
+        }
+        case 'capture_cancel': captures.cancelled.push(args.captureId); return;
         case 'publish_overlay': window.__companionTest.overlay = args.state; return;
         case 'overlay_snapshot': return overlay;
-        case 'overlay_open_panel': window.__companionTest.reopened++; return;
+        case 'overlay_ready': window.__companionTest.overlayReady = true; return;
         case 'react_profile': {
           reactions.push(args.reaction);
           const profile = profiles.find(({ id }) => id === args.character);
@@ -96,7 +130,7 @@ function tauriMock({ people, motion }) {
   };
 }
 
-async function browserFixture(t, path = '/', { motion = false, reducedMotion = 'no-preference' } = {}) {
+async function browserFixture(t, path = '/', { motion = false, reducedMotion = 'no-preference', capture } = {}) {
   const server = createServer(async (req, res) => {
     const path = resolve(dist, `.${req.url === '/' ? '/index.html' : req.url}`);
     if (!path.startsWith(dist + sep)) { res.writeHead(404).end(); return; }
@@ -111,10 +145,10 @@ async function browserFixture(t, path = '/', { motion = false, reducedMotion = '
   const channel = process.env.COMPANION_TEST_BROWSER;
   const browser = await chromium.launch(channel ? { channel } : {});
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1120, height: 780 }, reducedMotion });
+  const page = await browser.newPage({ viewport: { width: 1120, height: 780 }, reducedMotion, deviceScaleFactor: capture ? 1.5 : 1 });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error));
-  await page.addInitScript(tauriMock, { people: characters, motion });
+  await page.addInitScript(tauriMock, { people: characters, motion, capture });
   await page.goto(`http://127.0.0.1:${server.address().port}${path}`);
   if (path === '/') await page.getByRole('heading', { name: 'Ника', exact: true }).waitFor();
   return { page, errors };
@@ -123,7 +157,7 @@ async function browserFixture(t, path = '/', { motion = false, reducedMotion = '
 async function checkBundledPortrait(page, name, filename, contentType, dimensions = { width: 576, height: 512 }) {
   const asset = await page.waitForFunction(({ name, filename }) => {
     const portrait = [...document.querySelectorAll('img.avatar__portrait')]
-      .find((element) => element.getAttribute('aria-label') === name);
+      .find((element) => element.alt === name);
     if (!portrait?.complete || !portrait.naturalWidth || !portrait.currentSrc) return null;
     const { pathname, origin } = new URL(portrait.currentSrc);
     if (origin !== location.origin || !new RegExp(filename).test(pathname)) return null;
@@ -218,16 +252,20 @@ test('client stops before the first fragment and excludes the stopped pair on re
   assert.deepEqual(errors, []);
 });
 
-test('compact view can reopen the panel and unmounts the avatar when hidden', { timeout: 30_000 }, async (t) => {
+test('observation shows only the transparent avatar and unmounts it when hidden', { timeout: 30_000 }, async (t) => {
   const { page, errors } = await browserFixture(t, '/overlay.html');
-  const avatar = page.getByRole('img', { name: 'Мира', exact: true });
-  const open = page.getByRole('button', { name: 'Открыть диалог' });
+  const avatar = page.locator('.avatar__portrait[alt="Мира"]');
   await avatar.waitFor();
   await checkBundledPortrait(page, 'Мира', /\/mira(?:-[^/]+)?\.png$/, 'image/png');
-  assert.equal(await page.locator('.compact-stage').evaluate((node) => getComputedStyle(node).transform),
+  await page.waitForFunction(() => window.__companionTest.overlayReady);
+  assert.equal(await page.locator('.overlay-stage').evaluate((node) => getComputedStyle(node).transform),
     'matrix(1.25, 0, 0, 1.25, 0, 0)');
-  await open.click();
-  assert.equal(await page.evaluate(() => window.__companionTest.reopened), 1);
+  assert.equal(await page.locator('header, button, [role=status], canvas').count(), 0);
+  assert.equal(await page.getByText('Текст только для панели').count(), 0);
+  assert.deepEqual(await page.locator('html, body, #app, .overlay, .overlay-stage').evaluateAll(
+    (elements) => elements.map((element) => getComputedStyle(element).backgroundColor)),
+  Array(5).fill('rgba(0, 0, 0, 0)'));
+  assert.equal(await page.locator('.overlay').evaluate((element) => element.inert), true);
   await page.evaluate(() => window.__companionTest.emit('companion://mode', { mode: 'hidden', interactive: false }));
   await avatar.waitFor({ state: 'detached' });
   await page.evaluate(() => window.__companionTest.emit('companion://mode', { mode: 'observe', interactive: true }));
@@ -237,10 +275,9 @@ test('compact view can reopen the panel and unmounts the avatar when hidden', { 
 
 test('2D Atelier avatar loads real animated assets for greetings and chat', { timeout: 30_000 }, async (t) => {
   const { page, errors } = await browserFixture(t, '/', { motion: true });
-  const avatar = page.locator('.avatar__portrait[aria-label="Ника"]');
   const idle = /\/idle(?:-[^/]+)?\.webp$/;
   await checkBundledPortrait(page, 'Ника', idle, 'image/webp');
-  await avatar.press('Enter');
+  await page.getByRole('button', { name: 'Поздороваться', exact: true }).click();
   await checkBundledPortrait(page, 'Ника', /\/wave(?:-[^/]+)?\.webp$/, 'image/webp');
   await checkBundledPortrait(page, 'Ника', idle, 'image/webp');
   await page.getByRole('textbox', { name: 'Сообщение' }).fill('Ждать и отменить');
@@ -259,7 +296,7 @@ test('2D Atelier avatar follows the system motion preference', { timeout: 30_000
   assert.deepEqual(errors, []);
 });
 
-test('Atelier looks keep their profile identity, chat and saved view', { timeout: 30_000 }, async (t) => {
+test('Atelier looks keep their profile identity, chat and legacy settings while rendering 2D', { timeout: 30_000 }, async (t) => {
   const { page, errors } = await browserFixture(t);
   const cast = page.getByRole('navigation', { name: 'Выбор героини' });
   const castNames = await cast.getByRole('button').allTextContents();
@@ -278,28 +315,25 @@ test('Atelier looks keep their profile identity, chat and saved view', { timeout
     await page.getByRole('button', { name: 'Отправить' }).click();
     await page.getByText('Защита +3, вес +2.', { exact: true }).waitFor();
   };
-  const modelView = page.getByRole('button', { name: '3D', exact: true });
-
   await cast.getByRole('button', { name: 'Йоруичи', exact: true }).click();
   await checkBundledPortrait(page, 'Йоруичи', /\/yoruichi(?:-[^/]+)?\.png$/, 'image/png');
   await openLook('storm');
   await checkBundledPortrait(page, 'Йоруичи', /\/storm(?:-[^/]+)?\.png$/, 'image/png');
-  await modelView.click();
+  assert.equal(await page.getByRole('button', { name: '3D', exact: true }).count(), 0);
+  assert.equal(await page.locator('.stage canvas').count(), 0);
   await save();
 
   await openLook('yoruichi_cat');
-  assert.equal(await modelView.isDisabled(), true);
   await save();
   await checkBundledPortrait(page, 'Йоруичи', /\/yoruichi_cat(?:-[^/]+)?\.png$/, 'image/png', { width: 633, height: 1059 });
   await page.waitForFunction(() => {
     const snapshot = window.__companionTest.overlay;
-    return snapshot.avatar.id === 'yoruichi' && snapshot.avatar.look === 'yoruichi_cat' && snapshot.view === '2d';
+    return snapshot.avatar.id === 'yoruichi' && snapshot.avatar.look === 'yoruichi_cat';
   });
   await send('Тактический вопрос Йоруичи');
 
   await cast.getByRole('button', { name: 'Блэр', exact: true }).click();
   await checkBundledPortrait(page, 'Блэр', /\/blair_human(?:-[^/]+)?\.png$/, 'image/png', { width: 570, height: 1086 });
-  assert.equal(await modelView.isDisabled(), true);
   assert.equal(await page.getByText('Тактический вопрос Йоруичи').count(), 0);
   await openLook('blair_cat');
   await save();
@@ -310,7 +344,6 @@ test('Atelier looks keep their profile identity, chat and saved view', { timeout
   await page.getByText('Тактический вопрос Йоруичи', { exact: true }).waitFor();
   assert.equal(await page.getByText('Вопрос Блэр', { exact: true }).count(), 0);
   await openLook('yoruichi');
-  assert.equal(await modelView.isEnabled(), true);
   await save();
 
   const observed = await page.evaluate(() => {
@@ -324,5 +357,64 @@ test('Atelier looks keep their profile identity, chat and saved view', { timeout
     characters: ['yoruichi', 'blair'],
     looks: [{ look: 'yoruichi', view: '3d' }, { look: 'blair_cat', view: '2d' }],
   });
+  assert.deepEqual(errors, []);
+});
+
+test('capture ignores a late selected window after hiding and allows a different source next', { timeout: 30_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { capture: 'chooser' });
+  const dialog = page.getByRole('dialog');
+  const select = async (label, heading) => {
+    await page.getByRole('button', { name: label, exact: true }).click();
+    await dialog.getByRole('heading', { name: heading }).waitFor();
+    await dialog.getByRole('combobox', { name: 'Источник захвата' }).selectOption('fixture-source');
+    await dialog.getByRole('button', { name: 'Снять кадр' }).click();
+  };
+  await select('Снять окно', 'Выбери окно');
+  await page.waitForFunction(() => window.__companionTest.captures.started.length === 1);
+  await page.evaluate(() => window.__companionTest.emit('companion://mode', { mode: 'hidden', interactive: false }));
+  await page.waitForFunction(() => window.__companionTest.captures.cancelled.length === 1);
+  await page.evaluate(() => window.__companionTest.finishCapture());
+  await page.waitForFunction(() => window.__companionTest.captures.delivered.length === 1);
+  assert.equal(await dialog.count(), 0);
+  await page.evaluate(() => window.__companionTest.emit('companion://mode', { mode: 'panel', interactive: false }));
+  await select('Снять дисплей', 'Выбери дисплей');
+  await dialog.getByRole('heading', { name: 'Выдели фрагмент' }).waitFor();
+  await page.getByRole('dialog').getByRole('button', { name: 'Отмена', exact: true }).click();
+  const observed = await page.evaluate(() => window.__companionTest.captures);
+  assert.deepEqual(observed.sources.map((call) => call.source), ['window', 'display']);
+  assert.deepEqual(observed.started.map((call) => call.sourceId), ['fixture-source', 'fixture-source']);
+  assert.notEqual(observed.started[0].captureId, observed.started[1].captureId);
+  assert.deepEqual(observed.cancelled, observed.started.map((call) => call.captureId));
+  assert.equal(await page.evaluate(() => window.__companionTest.requests.length), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('native preview selects original pixels at fractional DPI and sends only the confirmed crop', { timeout: 30_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { capture: 'portal' });
+  await page.getByRole('button', { name: 'Снять окно', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  const image = dialog.getByRole('img', { name: 'Исходное изображение для обрезки' });
+  await page.waitForFunction(() => document.querySelector('.crop-image img')?.naturalWidth === 150);
+  const area = await image.boundingBox();
+  await page.mouse.move(area.x + area.width / 4, area.y + area.height / 3);
+  await page.mouse.down();
+  await page.mouse.move(area.x + area.width / 2, area.y + 2 * area.height / 3);
+  await page.mouse.up();
+  await dialog.getByRole('button', { name: 'Предпросмотр фрагмента' }).click();
+  const preview = dialog.getByRole('img', { name: 'Фрагмент, который будет приложен к сообщению' });
+  await preview.waitFor();
+  const cropUrl = await preview.getAttribute('src');
+  const rect = await page.evaluate(() => window.__companionTest.captures.crops[0].rect);
+  assert.deepEqual(rect, { x: 150, y: 100, width: 150, height: 100 });
+  assert.equal(await page.evaluate(() => window.__companionTest.requests.length), 0);
+  await dialog.getByRole('button', { name: 'Подтвердить фрагмент' }).click();
+  assert.equal(await page.evaluate(() => window.__companionTest.requests.length), 0);
+  await page.getByRole('textbox', { name: 'Сообщение' }).fill('Опиши подтверждённую область');
+  await page.getByRole('button', { name: 'Отправить' }).click();
+  await page.getByText('Защита +3, вес +2.', { exact: true }).waitFor();
+  const { captures, requests } = await page.evaluate(() => window.__companionTest);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].images, [cropUrl]);
+  assert.deepEqual(captures.cancelled, [captures.started[0].captureId]);
   assert.deepEqual(errors, []);
 });

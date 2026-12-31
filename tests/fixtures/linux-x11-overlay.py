@@ -44,6 +44,31 @@ def x11_connection(display):
         x11.XCloseDisplay(connection)
 
 
+def display_pixels(display, points):
+    with x11_connection(display) as (x11, connection):
+        x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        x11.XGetImage.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+            ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_int,
+        ]
+        x11.XGetImage.restype = ctypes.c_void_p
+        x11.XGetPixel.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+        x11.XGetPixel.restype = ctypes.c_ulong
+        x11.XDestroyImage.argtypes = [ctypes.c_void_p]
+        root = x11.XDefaultRootWindow(connection)
+        pixels = []
+        for px, py in points:
+            image = x11.XGetImage(connection, root, px, py, 1, 1, ctypes.c_ulong(-1).value, 2)
+            if not image:
+                raise RuntimeError("Could not sample the private X11 display")
+            try:
+                pixels.append(x11.XGetPixel(image, 0, 0))
+            finally:
+                x11.XDestroyImage(image)
+        return pixels
+
+
 def input_rectangles(display, *windows):
     class Rectangle(ctypes.Structure):
         _fields_ = [("x", ctypes.c_short), ("y", ctypes.c_short),
@@ -129,11 +154,12 @@ def toy(path):
     count = 0
     scrolls = 0
     focused = False
+    focus_losses = 0
     screen = window.get_screen()
 
     def update(*_args):
         temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps({"count": count, "scrolls": scrolls, "focused": focused,
+        temp.write_text(json.dumps({"count": count, "scrolls": scrolls, "focused": focused, "focus_losses": focus_losses,
                                     "composited": screen.is_composited()}))
         temp.replace(path)
 
@@ -149,8 +175,10 @@ def toy(path):
         return True
 
     def focus(_widget, event):
-        nonlocal focused
+        nonlocal focused, focus_losses
         focused = bool(event.in_)
+        if not focused:
+            focus_losses += 1
         update()
 
     window.connect("destroy", Gtk.main_quit)
@@ -210,7 +238,7 @@ def webdriver(binary, env):
                 request("DELETE", prefix)
 
 
-def exercise(binary):
+def exercise(binary, probe_transparency=False):
     display = os.environ.get("DISPLAY", "")
     authority = Path(os.environ.get("XAUTHORITY", ""))
     if not re.fullmatch(r":[0-9]+", display) or int(display[1:]) < 99 or not authority.parent.name.startswith("xvfb-run."):
@@ -251,6 +279,58 @@ def exercise(binary):
                 return json.loads(state.read_text())
             return {}
 
+        def verify_transparency(ipc, overlay_geometry):
+            ox, oy, ow, oh = overlay_geometry
+            corners = [(ox, oy), (ox + ow // 2, oy), (ox + ow - 1, oy)]
+            center = [(ox + ow * x // 8, oy + oh * y // 8) for y in range(3, 7) for x in range(2, 7)]
+            points = corners + center
+            time.sleep(0.35)
+            target_pixels = display_pixels(display, points)
+            mode = ipc("set_window_mode", {"mode": "observe"})
+            assert mode["mode"] == "observe", mode
+            # The panel publishes its current scene when Observe becomes active.
+            # Replace that publication after the mode transition for the empty-window probe.
+            time.sleep(0.35)
+            ipc("publish_overlay", {"state": {}})
+            time.sleep(0.35)
+            empty = display_pixels(display, points)
+            assert empty == target_pixels, (
+                "An empty transparent window changed the composited pixels",
+                [(point, hex(before), hex(after)) for point, before, after in zip(points, target_pixels, empty)
+                 if before != after],
+            )
+
+            def publish(clip, serial, look="mira", name="Мира", scale=1):
+                ipc("publish_overlay", {"state": {
+                    "name": name, "avatar": {"id": look, "motion": True}, "scale": scale,
+                    "animation": {"epoch": 1, "requestId": None, "serial": serial, "clip": clip, "cue": "none"},
+                }})
+
+            publish("off", 1)
+            time.sleep(0.35)
+            assert display_pixels(display, points) == target_pixels, "An empty actor component changed the composited pixels"
+
+            def actor_visible():
+                with_actor = display_pixels(display, points)
+                if with_actor[:len(corners)] == empty[:len(corners)] and with_actor != empty:
+                    return with_actor
+
+            publish("still", 2)
+            mira = wait_for(actor_visible, "a visible PNG with transparent corners", timeout=5)
+            publish("still", 3, look="blair", name="Блэр", scale=0.8)
+
+            def changed_profile():
+                pixels = actor_visible()
+                return pixels and pixels != mira
+
+            wait_for(changed_profile, "a visible second profile at another scale", timeout=5)
+            publish("off", 4)
+            wait_for(lambda: display_pixels(display, points) == target_pixels, "PNG removed", timeout=5)
+            publish("idle", 5)
+            wait_for(actor_visible, "a visible WebP with transparent corners", timeout=5)
+            return {"empty_window": "unchanged", "empty_actor": "unchanged", "png": "visible", "webp": "visible",
+                    "profile_and_scale_change": "visible without frame"}
+
         with owned_process(["openbox", "--sm-disable"], env=env):
             wait_for(lambda: "window id #" in x("xprop", "-root", "_NET_SUPPORTING_WM_CHECK"), "Openbox")
             with owned_process(["xcompmgr"], env=env), owned_process(
@@ -259,15 +339,32 @@ def exercise(binary):
                 target = wait_for(lambda: find(f"^{TARGET}$"), "GTK input target")
                 wait_for(lambda: target_state().get("composited"), "X11 compositor")
                 with webdriver(binary, env) as ipc:
-                    wait_for(lambda: ipc("desktop_diagnostics")["service_ready"], "desktop service")
+                    diagnostics = wait_for(
+                        lambda: (status if (status := ipc("desktop_diagnostics"))["service_ready"] else None),
+                        "desktop service",
+                    )
+                    if "overlay" in diagnostics:
+                        wait_for(lambda: ipc("desktop_diagnostics")["overlay"]["readiness"], "overlay ready")
                     x("xdotool", "windowactivate", "--sync", str(target))
                     wait_for(lambda: active() == target and target_state()["focused"], "focused GTK input target")
 
+                    tx, ty, tw, th = geometry(target)
+                    baseline_start = target_state()
+                    x("xdotool", "mousemove", str(tx + tw // 2), str(ty + th // 2), "click", "1", "click", "4")
+                    x("xdotool", "mousemove", str(tx + 8), str(ty + 8), "click", "1")
+                    baseline_end = wait_for(
+                        lambda: (current if (current := target_state())["count"] == baseline_start["count"] + 2
+                                 and current["scrolls"] > baseline_start["scrolls"] else None),
+                        "two baseline clicks and scroll",
+                    )
+                    assert baseline_end["focus_losses"] == baseline_start["focus_losses"]
+
+                    if probe_transparency:
+                        ipc("publish_overlay", {"state": {}})
                     mode = ipc("set_window_mode", {"mode": "observe"})
                     assert mode == {"mode": "observe", "interactive": False}, mode
                     assert ipc("desktop_diagnostics")["click_through"]
                     overlay = wait_for(lambda: find("Компактный режим"), "visible compact overlay")
-                    tx, ty, tw, th = geometry(target)
                     ox, oy, _, _ = geometry(overlay)
                     if ox < tx:
                         ipc("move_overlay", {"direction": "right", "step": 64})
@@ -287,9 +384,17 @@ def exercise(binary):
                     above, root_child = stacked_above(display, overlay, target)
                     assert above, "Overlay was below the GTK target"
                     assert active() == target and target_state()["focused"], "Compact mode took input focus"
+                    if probe_transparency:
+                        ipc("set_window_mode", {"mode": "hidden"})
+                        wait_for(lambda: not find("Компактный режим") and active() == target,
+                                 "hidden overlay and unchanged target focus")
+                        transparency = verify_transparency(ipc, (ox, oy, ow, oh))
+                    else:
+                        transparency = None
                     x("xdotool", "mousemove", *map(str, position), "click", "1", "click", "4")
                     try:
-                        wait_for(lambda: target_state()["count"] == 1, "one pointer click through overlay", timeout=3)
+                        wait_for(lambda: target_state()["count"] == baseline_end["count"] + 1,
+                                 "one pointer click through overlay", timeout=3)
                     except RuntimeError as error:
                         tree = x("xwininfo", "-id", str(overlay), "-tree")
                         frame = int(re.search(r"Parent window id:\s*(0x[0-9a-f]+)", tree).group(1), 16)
@@ -305,10 +410,14 @@ def exercise(binary):
                                           "x11_input_shape": shapes, "pointer_overlaid": hovered,
                                           "overlaid_state": before, "hidden_control": target_state()}, ensure_ascii=False))
                         raise error
-                    wait_for(lambda: target_state()["scrolls"] == 1, "one scroll through overlay", timeout=8)
+                    wait_for(lambda: target_state()["scrolls"] > baseline_end["scrolls"], "one scroll through overlay", timeout=8)
                     x("xdotool", "mousemove", str(ox), str(oy), "click", "1")
-                    wait_for(lambda: target_state()["count"] == 2, "pointer click through the overlay's top-left pixel", timeout=8)
+                    observed_end = wait_for(
+                        lambda: (current if (current := target_state())["count"] == baseline_end["count"] + 2 else None),
+                        "pointer click through the overlay's top-left pixel", timeout=8,
+                    )
                     assert active() == target and target_state()["focused"], "Input changed focus"
+                    assert observed_end["focus_losses"] == baseline_end["focus_losses"], observed_end
                     overlay_depth = int(re.search(r"Depth:\s*(\d+)", x("xwininfo", "-id", str(overlay))).group(1))
 
                     shortcut = ipc("desktop_diagnostics")["shortcut"]
@@ -322,7 +431,13 @@ def exercise(binary):
                                       "overlay_direct_root_child": root_child,
                                       "overlay_size": [ow, oh],
                                       "overlay_visual_depth": overlay_depth,
-                                      "target_count": target_state()["count"], "target_scrolls": target_state()["scrolls"],
+                                      "alpha_probe": transparency,
+                                      "baseline": {"clicks": baseline_end["count"] - baseline_start["count"],
+                                                   "scrolls": baseline_end["scrolls"] - baseline_start["scrolls"],
+                                                   "focus_losses": baseline_end["focus_losses"] - baseline_start["focus_losses"]},
+                                      "observed": {"clicks": observed_end["count"] - baseline_end["count"],
+                                                   "scrolls": observed_end["scrolls"] - baseline_end["scrolls"],
+                                                   "focus_losses": observed_end["focus_losses"] - baseline_end["focus_losses"]},
                                       "focus_retained_through_input": True,
                                       "global_shortcut_restore": shortcut}, ensure_ascii=False))
 
@@ -332,14 +447,18 @@ if __name__ == "__main__":
     args.add_argument("binary", type=Path, nargs="?")
     args.add_argument("--toy", type=Path, help=argparse.SUPPRESS)
     args.add_argument("--session", action="store_true", help=argparse.SUPPRESS)
+    args.add_argument("--probe-transparency", action="store_true", help="compare compositor pixels on the private X11 display")
     options = args.parse_args()
     if options.toy:
         toy(options.toy)
     elif not options.binary:
         args.error("the packaged application binary is required")
     elif options.session:
-        exercise(options.binary.resolve(strict=True))
+        exercise(options.binary.resolve(strict=True), options.probe_transparency)
     else:
-        sys.exit(subprocess.call(["xvfb-run", "--auto-servernum", "--server-num=99",
-                                  "--server-args=-screen 0 1280x900x24 +extension COMPOSITE +extension XTEST",
-                                  "dbus-run-session", "--", sys.executable, __file__, "--session", str(options.binary)]))
+        command = ["xvfb-run", "--auto-servernum", "--server-num=99",
+                   "--server-args=-screen 0 1280x900x24 +extension COMPOSITE +extension XTEST",
+                   "dbus-run-session", "--", sys.executable, __file__, "--session", str(options.binary)]
+        if options.probe_transparency:
+            command.append("--probe-transparency")
+        sys.exit(subprocess.call(command))

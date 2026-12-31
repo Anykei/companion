@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Companion Lab · Проверка оверлея</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,sans-serif;background:#f8f6f1;color:#182a36}
+main{display:grid;grid-template-columns: minmax(288px,340px) 1fr;height:100dvh}
+aside{padding:18px 22px;overflow:auto;box-shadow:0 0 0 1px #25354519;z-index:1}
+small{color:#536777}header{font-weight:750;font-size:12px;letter-spacing:1.9px;color:#0c7467}
+h1{font-size:27px;line-height:1.15;letter-spacing:-.7px;margin:6px 0 12px}
+p{margin:8px 0 14px}button{border:1px solid #bec9c9;color:inherit;background:#fff;border-radius:8px;font:inherit;cursor:pointer;padding:7px 10px}
+button[aria-pressed=true],button:hover{background:#193644;color:white}
+.btns{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+#pad{background:#0d1521;overflow:hidden;position:relative;touch-action:none;user-select:none;cursor:crosshair}
+#pad[data-mode="1"]{background:#fafafa}
+#pad[data-mode="2"]{background:repeating-conic-gradient(#4b5969 0 25%,#e0e6ea 25% 50%) 0 0 / 48px 48px}
+#pad[data-mode="3"]{background:linear-gradient(90deg,#ff4eac 50%,#37ddbb 50%)}
+#focus{display:inline-block;font-size:13px;font-weight:650;border-radius:20px;padding:4px 11px;background:#ffe5c4;color:#913b21}
+#focus.ok{background:#daf1e7;color:#195c42}
+dl{display:grid;grid-template-columns:1fr auto;gap:8px;margin:8px 0}
+dt,dd{margin:0;padding:0 0 7px;border-bottom:1px solid #d9e0db}
+dd{font-variant-numeric:tabular-nums;font-weight:650;text-align:right}
+#marker{position:absolute;left:8%;top:10%;box-sizing:content-box;width:400px;height:192px;max-width:84%;display:flex;flex-direction:column;justify-content:center;gap:10px;padding:0;background:#fafafa;border:9px solid #ea2187;font-size:20px;color:#193644;}
+#marker[hidden]{display:none}
+#marker>*{padding:0 20px}#marker small{font-size:14px}
+#marker b{font-size:24px}#coords{font-size:13px}
+#end{font-size:13px;border-top:1px solid #bec9c9;margin-top:18px;padding-top:12px;color:#536777}
+#pad:focus{outline:none}
+@media(max-width:680px){main{grid-template-columns:1fr;grid-template-rows:1fr 54vh}aside{padding:14px}h1{font-size:20px}dl{gap:4px}}
+</style>
+<main><aside>
+<header>COMPANION LAB　/　QA</header>
+<h1>Проверка оверлея</h1>
+<p>Размести героиню над полем. Включи наблюдение. Проверь центр, прозрачный угол и прокрутку.</p>
+<div id="focus" role="status"></div>
+<dl><dt>Клики в поле</dt><dd id="clicks">0</dd><dt>События колеса</dt><dd id="wheels">0</dd><dt>Потери фокуса</dt><dd id="lost">0</dd><dt>Координаты</dt><dd id="coords">—</dd></dl>
+<small>Подложка · клавиши 1–4</small>
+<div class="btns" id="colors"><button>Тёмная</button><button>Светлая</button><button>Шахматы</button><button>Контраст</button></div>
+<div class="btns"><button id="cycle">Автосмена</button><button id="reset">Сброс</button></div>
+<div class="btns"><button id="toggle">Тест захвата</button><button id="next">Новый номер</button></div>
+<div class="btns" id="cards"><button>A</button><button>Б</button><button>Б · скрыть вес</button></div>
+<p id="end">Страница не снимает экран. Обрежь цветной контур. На широком поле внутри рамки 400 × 192 CSS-пикселя.</p>
+</aside>
+<section id="pad" aria-label="Тестовое поле" tabindex="0"><div id="marker" hidden><small id="source">Карточка Б</small><b id="seq"></b><span id="stats">Защита 15　·　Вес 6</span></div></section></main>
+<script>
+const el=id=>document.getElementById(id);
+let timer=0,mode=0,seq=0;
+const pad=el("pad"), buttons=[...el('colors').children];
+function setMode(m){mode=m;pad.dataset.mode=String(m);buttons.forEach((b,i)=>b.setAttribute("aria-pressed",String(i===m)))}
+function stop(){clearInterval(timer);timer=0;el("cycle").textContent="Автосмена"}
+function bump(k){el(k).textContent=String(+el(k).textContent+1)}
+function focusState(){const on=document.hasFocus();el("focus").textContent=on?"Окно в фокусе":"Окно без фокуса";el("focus").className=on?"ok":""}
+function mark(){seq++;el("marker").hidden=false;el("seq").textContent="Кадр "+String(seq).padStart(3,"0")}
+buttons.forEach((b,i)=>b.onclick=()=>{stop();setMode(i)})
+el("cycle").onclick=()=>{if(timer){stop();return}timer=setInterval(()=>setMode((mode+1)%4),2000);el("cycle").textContent="Стоп"}
+el("toggle").onclick=()=>{if(el("marker").hidden)mark();else el("marker").hidden=true}
+el("next").onclick=mark;
+[...el("cards").children].forEach((b,i)=>b.onclick=()=>{
+  el("source").textContent="Карточка "+(i?"Б":"А");
+  el("stats").textContent=["Защита 12　·　Вес 4","Защита 15　·　Вес 6","Защита 15　·　Вес ▓▓"][i];
+  mark()
+});
+window.onblur=()=>{bump("lost");focusState()};window.onfocus=focusState;
+el("reset").onclick=()=>{for(const k of ["clicks","lost","wheels"])el(k).textContent="0";el("coords").textContent="—";pad.focus()}
+pad.onclick=e=>{bump("clicks");const r=pad.getBoundingClientRect();el("coords").textContent=Math.round(e.clientX-r.left)+", "+Math.round(e.clientY-r.top)}
+pad.addEventListener("wheel",e=>{e.preventDefault();bump("wheels")},{passive:false});
+window.onkeydown=e=>{if(!e.metaKey&&!e.ctrlKey&&!e.altKey&&/^[1-4]$/.test(e.key)){stop();setMode(+e.key-1)}}
+focusState();setMode(0);
+</script>
+</html>

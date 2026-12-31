@@ -15,16 +15,10 @@ const stages = [
   ["Близость", "Доверительная манера общения с тёплыми обращениями и заботой."]
 ];
 const levelOf = score => Math.min(5, 1 + Math.floor(score / 20));
-const palette = {
-  hair:["Волосы","#372f40","#562549","#ebcca7","#ad5642","#7b78a5","#7594a2"],
-  eyes:["Глаза","#aa6129","#9f447c","#488273","#3373b5","#725697","#454054"],
-  outfit:["Одежда","#ded9cf","#754674","#287465","#3a4869","#ac485f","#2f2c3b"]
-};
-const fields = ["style","hair","eyes","outfit","accessory","motion","alias","address","tone","detail","notes","score","auto","romance"];
+const fields = ["motion","alias","address","tone","detail","notes","score","auto","romance"];
 let draft = null, saving = false, toastTimer, moodTimer;
-let unavailable3d = false, avatar3d, renderVersion = 0, renderKey = "", currentMood = "idle";
-let atelierAssets, portraitRequest, avatarCanvas;
-const host = $("viewer"), portrait = $("portrait");
+let currentMood = "idle", atelierAssets, portraitRequest;
+const portrait = $("portrait");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 function toast(text) {
   clearTimeout(toastTimer);
@@ -88,7 +82,7 @@ $("tryBond").onclick = () => {
   greet();
 };
 $("stageBox").addEventListener("pointerdown", e => {
-  pointerStart = e.isPrimary && e.button === 0 && e.target.matches("canvas, #portrait") ?
+  pointerStart = e.isPrimary && e.button === 0 && e.target === portrait ?
     {x:e.clientX, y:e.clientY, id:e.pointerId} : null;
 });
 $("stageBox").addEventListener("pointerup", e => {
@@ -100,11 +94,11 @@ $("stageBox").addEventListener("pointerup", e => {
 $("stageBox").addEventListener("dblclick", hideGreeting);
 $("stageBox").addEventListener("pointercancel", () => { pointerStart = null; });
 $("stageBox").addEventListener("keydown", e => {
-  if (!e.target.matches("#portrait, #viewer, #viewer canvas")) return;
+  if (e.target !== portrait) return;
   if (["Enter"," "].includes(e.key)) {e.preventDefault();greet();}
 });
 function drawPortrait() {
-  if (portrait.hidden || !person) return;
+  if (!person || document.hidden) return;
   const p = draft || profile();
   const look = lookOf(p);
   const still = atelierAssets.stillUrl(look.id);
@@ -112,6 +106,7 @@ function drawPortrait() {
   const wanted = look.animated && p.motion && !reducedMotion.matches ? atelierAssets.actionUrl(look.id, currentMood) : still;
   if (portraitRequest?.wanted === wanted) return;
   portraitRequest = {wanted, still, full};
+  portrait.hidden = false;
   portrait.src = wanted;
 }
 portrait.addEventListener("error", () => {
@@ -124,83 +119,16 @@ function mood(next, duration = 0) {
   hideGreeting();
   clearTimeout(moodTimer);
   currentMood = next;
-  avatar3d?.setMood(next);
   drawPortrait();
   if (duration) moodTimer = setTimeout(() => mood("idle"), duration);
 }
-function showView(view) {
-  host.hidden = view !== "3d";
-  portrait.hidden = !host.hidden;
-  if (portrait.hidden) {
-    portraitRequest = null;
-    portrait.removeAttribute("src");
-  } else drawPortrait();
-  for (const v of ["2d","3d"]) $("view"+v).setAttribute("aria-pressed", String(v === view));
-  $("viewTip").textContent = lookOf(draft || profile()).animated ?
-    "В 2D используется готовый образ Atelier. Цвета можно менять в 3D." :
-    "Для этого облика доступна статичная иллюстрация.";
-  $("viewTip").hidden = !host.hidden;
-}
-function destroyAvatar() {
-  avatarCanvas?.removeEventListener("webglcontextlost", lostContext);
-  avatarCanvas = null;
-  avatar3d?.destroy();
-  avatar3d = null;
-}
-function portraitFallback() {
-  ++renderVersion;
-  unavailable3d = true;
-  destroyAvatar();
-  host.replaceChildren();
-  renderKey = "";
-  showView("2d");
-  $("viewInfo").textContent = "Показываю образ в 2D. Для 3D нужен браузер с поддержкой WebGL 2.";
-  $("viewInfo").hidden = false;
-}
-function lostContext(event) {
-  event.preventDefault();
-  portraitFallback();
-}
-async function drawAvatar(p) {
-  const look = lookOf(p), view = look.animated ? p.view : "2d";
-  const settings = {id:look.id, hair:p.hair, eyes:p.eyes, outfit:p.outfit,
-    accessory:p.accessory, motion:p.motion && !reducedMotion.matches, level:levelOf(p.score), score:p.score};
-  if (p.id !== "yoruichi") settings.style = p.style;
-  const key = view + JSON.stringify(settings);
-  if (key === renderKey) return;
-  if (view === "3d" && unavailable3d) {
-    renderKey = "";
-    showView("2d");
-    $("viewInfo").hidden = false;
-    return;
-  }
-  renderKey = key;
-  const version = ++renderVersion;
-  $("viewInfo").hidden = true;
-  showView(view);
-  if (view === "2d") {
-    destroyAvatar();
-    return;
-  }
-  try {
-    const {createAvatar} = await import("./atelier/avatar3d.js");
-    if (version !== renderVersion) return;
-    if (avatar3d) avatar3d.update(settings);
-    else {
-      avatar3d = createAvatar(host, settings);
-      avatarCanvas = host.querySelector("canvas");
-      avatarCanvas?.addEventListener("webglcontextlost", lostContext);
-    }
-    avatar3d.setMood(currentMood);
-  } catch (error) {
-    if (version !== renderVersion) return;
-    console.warn("3D недоступно", error);
-    portraitFallback();
-  }
-}
-reducedMotion.addEventListener("change", () => {
-  if (person) drawAvatar(draft || profile());
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) return drawPortrait();
+  portraitRequest = null;
+  portrait.hidden = true;
+  portrait.removeAttribute("src");
 });
+reducedMotion.addEventListener("change", drawPortrait);
 function paintProfile(p) {
   hideGreeting();
   const name = p.name.trim() || person.name;
@@ -213,7 +141,7 @@ function paintProfile(p) {
   $("scoreText").textContent = p.score + " / 100";
   $("bondButton").setAttribute("aria-label", "Взаимность, " + $("stageName").textContent + ", " + p.score + " из 100. Настроить");
   [...$("bar").children].forEach((el,i) => el.firstChild.style.width = Math.max(0, Math.min(100,(p.score-i*20)*5))+"%");
-  drawAvatar(p);
+  drawPortrait();
 }
 function phraseVote(text) {
   const clean = text.toLowerCase().trim().replace(/[.!?…]+$/u,"").trim();
@@ -257,30 +185,6 @@ async function react(row, msg, feedback) {
   } catch (e) { toast("Не удалось сохранить реакцию. " + e.message); }
   finally {saving = false;toggle();}
 }
-function makePalettes() {
-  for (const [key,[title,...paints]] of Object.entries(palette)) {
-    const line = make("div","palette");
-    const swatches = make("div","swatches");
-    line.append(make("span",null,title),swatches);
-    const picker = make("label","picker"), input = make("input");
-    input.type = "color";
-    input.id = key;
-    input.setAttribute("aria-label",title + ", свой цвет");
-    picker.title = "Выбрать другой цвет";
-    picker.append(input);
-    for (const hex of paints) {
-      const button = make("button");
-      button.title = title + " " + hex;
-      button.setAttribute("aria-label",button.title);
-      button.style.setProperty("--paint",hex);
-      button.dataset.color = hex;
-      button.onclick = () => {input.value = hex; preview();};
-      swatches.append(button);
-    }
-    swatches.append(picker);
-    $("palettes").append(line);
-  }
-}
 function setTab(tab) {
   document.querySelectorAll("[data-tab]").forEach(b=>{
     const active = b.dataset.tab === tab;
@@ -306,7 +210,6 @@ function edit(tab) {
     $("chatPane").hidden = $("customize").hidden = true;
     $("editor").hidden = $("previewBadge").hidden = false;
     $("formError").hidden = true;
-    $("accessoryHint").textContent = {nika:"Очки в тонкой оправе",rin:"Игровые наушники",mira:"Золотые серьги"}[person.id] ?? "";
     preview();
     toggle();
   }
@@ -331,14 +234,9 @@ function preview() {
     draft[key === "alias" ? "name" : key] = input.type === "checkbox" ? input.checked : key === "score" ? input.valueAsNumber : input.value;
   }
   if (!$("lookPicker").hidden) draft.look = $("look").value;
-  $("appearanceControls").hidden = !lookOf(draft).animated;
-  $("wardrobe").hidden = $("accessoryRow").hidden = draft.id === "yoruichi";
-  for (const key of Object.keys(palette)) {
-    const picker = $(key).parentElement;
-    picker.style.setProperty("--paint",draft[key]);
-    picker.classList.toggle("active",!palette[key].includes(draft[key]));
-    picker.parentElement.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed",String(b.dataset.color === draft[key])));
-  }
+  const animated = lookOf(draft).animated;
+  $("appearanceControls").hidden = !animated;
+  $("staticLook").hidden = animated;
   const level = levelOf(draft.score);
   const [title,description] = stages[level-1];
   $("levelTitle").textContent = title;
@@ -394,19 +292,6 @@ async function persist(reset = false) {
   exitEditor();
   toast(reset ? "Исходный профиль восстановлен" : "Настройки сохранены");
 }
-async function switchView(view) {
-  if (!person || saving || running || reading || !lookOf(draft || profile()).animated) return;
-  if (draft) {draft.view = view;preview();return;}
-  saving = true;
-  toggle();
-  try {
-    const p = await profileRequest("/"+person.id,"PUT",{view});
-    profiles.set(p.id,p);
-    paintProfile(p);
-  } catch(e) {toast("Не удалось сменить вид. "+e.message);}
-  finally {saving = false;toggle();}
-}
-makePalettes();
 stages.forEach(([title],i) => {
   const button = make("button",null,title);
   button.onclick = () => {$("score").value=String(20*i); preview();};
@@ -424,8 +309,6 @@ $("exitEdit").onclick = $("cancelProfile").onclick = exitEditor;
 $("saveProfile").onclick = () => persist();
 $("resetProfile").onclick = () => {$("resetDialog").returnValue = ""; $("resetDialog").showModal();};
 $("resetDialog").onclose = () => {if ($("resetDialog").returnValue === "reset") persist(true);};
-$("view2d").onclick = () => switchView("2d");
-$("view3d").onclick = () => {unavailable3d = false; switchView("3d");};
 document.addEventListener("keydown", e => {
   if (draft && !saving && e.key === "Escape" && !$("resetDialog").open) exitEditor();
 });

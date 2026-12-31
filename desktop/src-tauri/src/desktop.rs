@@ -1,9 +1,8 @@
 use crate::{
     ipc::{self, Streams},
-    platform,
+    platform::{self, OverlayCapability, OverlaySupport},
     service::Service,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,6 +22,9 @@ use tauri::{
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio_util::sync::CancellationToken;
 
+#[path = "capture.rs"]
+mod capture;
+
 const MODE_EVENT: &str = "companion://mode";
 const OVERLAY_EVENT: &str = "companion://overlay";
 const SERVICE_EVENT: &str = "companion://service";
@@ -40,13 +42,16 @@ pub enum Mode {
 struct WindowMode {
     mode: Mode,
     interactive: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<&'static str>,
 }
 
 #[derive(Default)]
 struct WindowState {
     mode: WindowMode,
     overlay: Option<Value>,
-    transparent: bool,
+    overlay_ready: bool,
+    overlay_creation_failed: bool,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -68,7 +73,7 @@ struct Desktop {
     window: Mutex<WindowState>,
     shortcut: Mutex<ShortcutStatus>,
     shortcut_update: tokio::sync::Mutex<()>,
-    capturing: AtomicBool,
+    capture: capture::CaptureState,
     shutdown: CancellationToken,
     geometry_ready: AtomicBool,
     geometry_revision: AtomicU64,
@@ -84,13 +89,26 @@ pub struct Diagnostics {
     session: String,
     mode: Mode,
     click_through: bool,
+    overlay: OverlayDiagnostics,
     capture_available: bool,
     capture_may_save_file: bool,
+    capture_window: bool,
+    capture_display: bool,
+    capture_requires_source: bool,
     capture_detail: String,
     shortcut: Option<String>,
     shortcut_detail: String,
     service_ready: bool,
     service_error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct OverlayDiagnostics {
+    #[serde(flatten)]
+    support: OverlaySupport,
+    readiness: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<&'static str>,
 }
 
 fn main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
@@ -104,25 +122,40 @@ fn overlay_window(app: &AppHandle) -> Result<WebviewWindow, String> {
 }
 
 fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
-    let initial_transparency = platform::click_through_possible(app);
+    if platform::overlay_support(app).topmost == OverlayCapability::Unavailable {
+        return Ok(());
+    }
+
     let window = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
         .title("Companion Lab · Компактный режим")
         .inner_size(300.0, 360.0)
         .min_inner_size(180.0, 210.0)
         .max_inner_size(800.0, 950.0)
-        .transparent(initial_transparency)
-        .decorations(!initial_transparency)
-        .shadow(!initial_transparency)
+        .transparent(true)
+        .background_color(tauri::webview::Color(0, 0, 0, 0))
+        .decorations(false)
+        .shadow(false)
+        .resizable(false)
         .focused(false)
+        .focusable(false)
         .visible(false)
-        .skip_taskbar(initial_transparency)
+        .skip_taskbar(true)
+        .disable_drag_drop_handler()
         .build()?;
-    if initial_transparency {
-        let _ = window.set_visible_on_all_workspaces(true);
-    }
+    let _ = window.set_visible_on_all_workspaces(true);
     #[cfg(target_os = "linux")]
-    let _ = window.hide_menu();
-    app.state::<Desktop>().window.lock().unwrap().transparent = initial_transparency;
+    {
+        let _ = window.hide_menu();
+        if let Some(screen) = gtk::gdk::Screen::default() {
+            let handle = app.clone();
+            screen.connect_composited_changed(move |screen| {
+                let mode = handle.state::<Desktop>().window.lock().unwrap().mode.mode;
+                if mode == Mode::Observe && !screen.is_composited() {
+                    let _ = set_mode(&handle, Mode::Observe, false);
+                }
+            });
+        }
+    }
     Ok(())
 }
 
@@ -171,51 +204,120 @@ fn keep_on_monitor(window: &WebviewWindow, preferred: Option<PhysicalPosition<i3
     }
 }
 
+fn observation_limit(
+    support: OverlaySupport,
+    ready: bool,
+    creation_failed: bool,
+) -> Option<&'static str> {
+    if support.topmost != OverlayCapability::Supported {
+        Some("В этом сеансе недоступен верхний слой для героини.")
+    } else if support.transparency != OverlayCapability::Supported {
+        Some("Для прозрачного окна героини нужен доступный композитор.")
+    } else if support.click_through != OverlayCapability::Supported {
+        Some("В этом сеансе недоступен безопасный пропуск ввода.")
+    } else if creation_failed {
+        Some("Не удалось создать прозрачное окно героини.")
+    } else if !ready {
+        Some("Окно героини ещё готовится.")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod observation_tests {
+    use super::*;
+
+    #[test]
+    fn observation_requires_each_native_capability_and_a_ready_view() {
+        let supported = OverlaySupport {
+            transparency: OverlayCapability::Supported,
+            topmost: OverlayCapability::Supported,
+            click_through: OverlayCapability::Supported,
+            selective_input: OverlayCapability::Unavailable,
+        };
+        assert_eq!(observation_limit(supported, true, false), None);
+        assert!(observation_limit(supported, false, false).is_some());
+        assert!(observation_limit(supported, false, true).is_some());
+        assert!(observation_limit(
+            OverlaySupport { transparency: OverlayCapability::Unverified, ..supported },
+            true, false,
+        ).is_some());
+        assert!(observation_limit(
+            OverlaySupport { topmost: OverlayCapability::Unavailable, ..supported },
+            true, false,
+        ).is_some());
+        assert!(observation_limit(
+            OverlaySupport { click_through: OverlayCapability::Unverified, ..supported },
+            true, false,
+        ).is_some());
+    }
+}
+
+fn show_panel(app: &AppHandle, main: &WebviewWindow) -> tauri::Result<()> {
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        overlay.hide()?;
+    }
+    main.show()?;
+    main.unminimize()?;
+    main.set_focus()
+}
+
+fn show_observation(app: &AppHandle, main: &WebviewWindow) -> Result<(), &'static str> {
+    let desktop = app.state::<Desktop>();
+    let (ready, creation_failed) = {
+        let state = desktop.window.lock().unwrap();
+        (state.overlay_ready, state.overlay_creation_failed)
+    };
+    if let Some(detail) = observation_limit(platform::overlay_support(app), ready, creation_failed) {
+        return Err(detail);
+    }
+    let overlay = app
+        .get_webview_window("overlay")
+        .ok_or("Прозрачное окно героини недоступно.")?;
+    overlay
+        .set_focusable(false)
+        .map_err(|_| "Не удалось отключить фокус окна героини.")?;
+    platform::enable_overlay_passthrough(&overlay)
+        .map_err(|_| "Не удалось включить сквозной ввод для окна героини.")?;
+    overlay
+        .set_always_on_top(true)
+        .map_err(|_| "Не удалось включить верхний слой для героини.")?;
+    keep_on_monitor(&overlay, None);
+    overlay
+        .show()
+        .map_err(|_| "Не удалось показать прозрачное окно героини.")?;
+    main.minimize()
+        .map_err(|_| "Не удалось свернуть основную панель.")?;
+    Ok(())
+}
+
 fn set_mode(app: &AppHandle, mode: Mode, restore: bool) -> Result<WindowMode, String> {
     let state = app.state::<Desktop>();
-    if !restore && state.capturing.load(Ordering::Acquire) {
-        return Err("Дождись завершения захвата.".into());
+    if !restore {
+        state.capture.invalidate();
     }
     let main = main_window(app)?;
     let mut next = WindowMode {
         mode,
         interactive: false,
+        detail: None,
     };
     let result = match mode {
-        Mode::Panel => {
-            if let Some(overlay) = app.get_webview_window("overlay") {
-                let _ = overlay.hide();
+        Mode::Panel => show_panel(app, &main),
+        Mode::Observe => match show_observation(app, &main) {
+            Ok(()) => Ok(()),
+            Err(detail) => {
+                next.mode = Mode::Panel;
+                next.detail = Some(detail);
+                show_panel(app, &main)
             }
-            main.show()
-                .and_then(|_| main.unminimize())
-                .and_then(|_| main.set_focus())
-        }
-        Mode::Observe => {
-            let overlay = overlay_window(app)?;
-            let transparent = state.window.lock().unwrap().transparent;
-            let native = transparent && platform::click_through_possible(app);
-            let passthrough = native
-                && overlay.set_focusable(false).is_ok()
-                && platform::set_click_through(&overlay, true).is_ok();
-            next.interactive = !passthrough;
-            if !passthrough {
-                let _ = platform::set_click_through(&overlay, false);
-                let _ = overlay.set_focusable(true);
-            }
-            let _ = overlay.set_decorations(!passthrough);
-            let _ = overlay.set_skip_taskbar(passthrough);
-            let _ = overlay.set_always_on_top(passthrough);
-            keep_on_monitor(&overlay, None);
-            overlay
-                .show()
-                .and_then(|_| main.show())
-                .and_then(|_| main.minimize())
-        }
+        },
         Mode::Hidden => {
             if let Some(overlay) = app.get_webview_window("overlay") {
                 let _ = overlay.hide();
             }
-            main.show().and_then(|_| main.minimize())
+            main.minimize()
         }
     };
     result.map_err(|error| format!("Не удалось переключить окно ({error})."))?;
@@ -231,19 +333,10 @@ fn set_window_mode(app: AppHandle, mode: Mode) -> Result<WindowMode, String> {
 }
 
 #[tauri::command]
-fn overlay_open_panel(app: AppHandle) -> Result<(), String> {
-    set_mode(&app, Mode::Panel, false).map(|_| ())
-}
-
-#[tauri::command]
-fn overlay_drag(app: AppHandle) -> Result<(), String> {
-    let mode = app.state::<Desktop>().window.lock().unwrap().mode;
-    if mode.mode == Mode::Observe && mode.interactive {
-        overlay_window(&app)?
-            .start_dragging()
-            .map_err(|error| error.to_string())?;
+fn overlay_ready(window: WebviewWindow, state: State<'_, Desktop>) {
+    if window.label() == "overlay" {
+        state.window.lock().unwrap().overlay_ready = true;
     }
-    Ok(())
 }
 
 fn snapshot(state: &WindowState) -> Option<Value> {
@@ -259,9 +352,14 @@ fn overlay_snapshot(state: State<'_, Desktop>) -> Option<Value> {
 }
 
 #[tauri::command]
-fn publish_overlay(app: AppHandle, state: Value) -> Result<(), String> {
+fn publish_overlay(app: AppHandle, mut state: Value) -> Result<(), String> {
     if !state.is_object() || state.to_string().len() > 8192 {
         return Err("Слишком много данных для компактного окна.".into());
+    }
+    if let Some(payload) = state.as_object_mut() {
+        payload.retain(|key, _| {
+            matches!(key.as_str(), "avatar" | "name" | "scale" | "mood" | "animation")
+        });
     }
     let desktop = app.state::<Desktop>();
     let view = {
@@ -269,8 +367,11 @@ fn publish_overlay(app: AppHandle, state: Value) -> Result<(), String> {
         window.overlay = Some(state);
         snapshot(&window)
     };
-    app.emit_to("overlay", OVERLAY_EVENT, view)
-        .map_err(|error| error.to_string())
+    if app.get_webview_window("overlay").is_some() {
+        app.emit_to("overlay", OVERLAY_EVENT, view)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -304,9 +405,9 @@ fn move_overlay(app: AppHandle, direction: Direction, step: i32) -> Result<(), S
 #[tauri::command]
 async fn desktop_diagnostics(app: AppHandle) -> Diagnostics {
     let desktop = app.state::<Desktop>();
-    let (mode, transparent) = {
+    let (mode, readiness, creation_failed) = {
         let window = desktop.window.lock().unwrap();
-        (window.mode, window.transparent)
+        (window.mode, window.overlay_ready, window.overlay_creation_failed)
     };
     let shortcut = desktop.shortcut.lock().unwrap().clone();
     #[cfg(target_os = "linux")]
@@ -323,17 +424,29 @@ async fn desktop_diagnostics(app: AppHandle) -> Diagnostics {
     };
     let info = platform::capture_info().await;
     let service_error = app.state::<Service>().connection().await.err();
+    let mut support = platform::overlay_support_async(&app).await;
+    let detail = mode
+        .detail
+        .or_else(|| observation_limit(support, readiness, creation_failed));
+    if mode.mode == Mode::Observe && support.can_observe() {
+        support.topmost = OverlayCapability::Configured;
+        support.click_through = OverlayCapability::Configured;
+    }
     Diagnostics {
         os: std::env::consts::OS,
         session: platform::session_description(),
         mode: mode.mode,
-        click_through: if mode.mode == Mode::Observe {
-            !mode.interactive
-        } else {
-            transparent && platform::click_through_possible_async(&app).await
+        click_through: detail.is_none(),
+        overlay: OverlayDiagnostics {
+            support,
+            readiness,
+            detail,
         },
-        capture_available: info.available,
-        capture_may_save_file: info.may_save_file,
+        capture_available: info.window || info.display,
+        capture_may_save_file: false,
+        capture_window: info.window,
+        capture_display: info.display,
+        capture_requires_source: info.requires_source,
         capture_detail: info.detail,
         shortcut: shortcut.assigned,
         shortcut_detail: shortcut.detail,
@@ -353,100 +466,6 @@ async fn on_ui<T: Send + 'static>(
     })
     .map_err(|_| "Окно приложения недоступно.")?;
     receive.await.map_err(|_| "Окно приложения недоступно.")?
-}
-
-#[derive(Serialize)]
-struct Capture {
-    data_url: String,
-}
-
-#[tauri::command]
-async fn capture_once(app: AppHandle, allow_portal_file: Option<bool>) -> Result<Capture, String> {
-    let desktop = app.state::<Desktop>();
-    if desktop
-        .capturing
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return Err("Захват уже выполняется.".into());
-    }
-    let mut lock = CaptureLock {
-        app: app.clone(),
-        restore: None,
-    };
-    let info = platform::capture_info().await;
-    if !info.available {
-        return Err(info.detail);
-    }
-    if info.may_save_file && allow_portal_file != Some(true) {
-        return Err("Портал может сохранить файл. Подтверди это перед захватом.".into());
-    }
-    let previous = desktop.window.lock().unwrap().mode.mode;
-    lock.restore = Some(previous);
-    on_ui(&app, |handle| {
-        let _ = handle.emit_to(
-            "overlay",
-            MODE_EVENT,
-            WindowMode {
-                mode: Mode::Hidden,
-                interactive: false,
-            },
-        );
-        if let Some(overlay) = handle.get_webview_window("overlay") {
-            overlay.hide().map_err(|error| error.to_string())?;
-        }
-        main_window(handle)?
-            .hide()
-            .map_err(|error| error.to_string())
-    })
-    .await?;
-    tokio::time::sleep(Duration::from_millis(220)).await;
-    let result = tokio::select! {
-        _ = desktop.shutdown.cancelled() => Err(platform::CANCELLED.into()),
-        result = platform::capture_once(&app, info) => result,
-    };
-    let restore = on_ui(&app, move |handle| set_mode(handle, previous, true)).await;
-    if restore.is_ok() {
-        lock.restore = None;
-    }
-    let image = result?;
-    restore?;
-    Ok(Capture {
-        data_url: format!(
-            "data:image/{};base64,{}",
-            image.format,
-            STANDARD.encode(image.bytes)
-        ),
-    })
-}
-
-struct CaptureLock {
-    app: AppHandle,
-    restore: Option<Mode>,
-}
-
-impl Drop for CaptureLock {
-    fn drop(&mut self) {
-        let app = self.app.clone();
-        if let Some(mode) = self.restore {
-            if self
-                .app
-                .run_on_main_thread(move || {
-                    let _ = set_mode(&app, mode, true);
-                    app.state::<Desktop>()
-                        .capturing
-                        .store(false, Ordering::Release);
-                })
-                .is_ok()
-            {
-                return;
-            }
-        }
-        self.app
-            .state::<Desktop>()
-            .capturing
-            .store(false, Ordering::Release);
-    }
 }
 
 async fn apply_shortcut(app: &AppHandle, shortcut: Option<String>, prompt: bool) {
@@ -758,17 +777,22 @@ pub fn run() {
             set_window_mode,
             publish_overlay,
             overlay_snapshot,
-            overlay_open_panel,
-            overlay_drag,
+            overlay_ready,
             move_overlay,
-            capture_once,
+            capture::capture_once,
+            capture::capture_sources,
+            capture::capture_crop,
+            capture::capture_cancel,
             configure_shortcut,
             quit_app
         ])
         .setup(|app| {
             install_menu(app.handle())?;
             // Tauri requires window construction outside synchronous event and IPC handlers on WebView2.
-            create_overlay(app.handle())?;
+            if let Err(error) = create_overlay(app.handle()) {
+                app.state::<Desktop>().window.lock().unwrap().overlay_creation_failed = true;
+                eprintln!("Companion Lab: overlay: {error}");
+            }
             main_window(app.handle())?.show()?;
             tauri::async_runtime::spawn(start(app.handle().clone()));
             Ok(())
@@ -790,7 +814,7 @@ pub fn run() {
                         let app = window.app_handle();
                         let desktop = app.state::<Desktop>();
                         let mode = desktop.window.lock().unwrap().mode.mode;
-                        if mode != Mode::Panel && !desktop.capturing.load(Ordering::Acquire) {
+                        if mode != Mode::Panel && !desktop.capture.is_running() {
                             let _ = set_mode(app, Mode::Panel, false);
                         }
                     }
@@ -818,6 +842,7 @@ pub fn run() {
             }
             handle.state::<Streams>().cancel_all();
             state.shutdown.cancel();
+            state.capture.invalidate();
             #[cfg(target_os = "linux")]
             state.portal_shortcut.lock().unwrap().take();
             let app = handle.clone();
@@ -830,6 +855,8 @@ pub fn run() {
                     .await;
                 }
                 app.state::<Service>().stop().await;
+                let desktop = app.state::<Desktop>();
+                let _ = tokio::time::timeout(Duration::from_secs(7), desktop.capture.wait_until_idle()).await;
                 app.state::<Desktop>()
                     .ready_to_exit
                     .store(true, Ordering::Release);

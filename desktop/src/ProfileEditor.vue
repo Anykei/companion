@@ -8,12 +8,6 @@ const draft = defineModel<Profile>({ required: true });
 defineProps<{ busy: boolean; looks?: CharacterLook[] }>();
 const emit = defineEmits<{ close: []; save: []; reset: []; greet: [] }>();
 const page = ref<'look' | 'voice' | 'bond'>('look');
-const palettes = {
-  hair: ['Волосы', '#372f40', '#562549', '#ebcca7', '#ad5642', '#7b78a5', '#7594a2'],
-  eyes: ['Глаза', '#aa6129', '#9f447c', '#488273', '#3373b5', '#725697', '#454054'],
-  outfit: ['Одежда', '#ded9cf', '#754674', '#287465', '#3a4869', '#ac485f', '#2f2c3b'],
-};
-const accessories = { nika: 'Очки в тонкой оправе', rin: 'Игровые наушники', mira: 'Золотые серьги', yoruichi: '', blair: '' };
 const look = computed({
   get: () => draft.value.look ?? draft.value.id,
   set: (value: string) => { draft.value.look = value; },
@@ -39,21 +33,8 @@ const animated = computed(() => isAnimatedLook(look.value));
             <option v-for="choice in looks" :key="choice.id" :value="choice.id">{{ choice.label }}</option>
           </select>
         </label>
-        <template v-if="animated">
-          <label v-if="draft.id !== 'yoruichi'" class="field">Гардероб
-            <select v-model="draft.style"><option value="classic">Классика</option><option value="casual">Повседневный</option><option value="fantasy">Фэнтези</option></select>
-          </label>
-          <div v-for="(paints, key) in palettes" :key="key" class="palette">
-            <span>{{ paints[0] }}</span>
-            <div class="swatches">
-              <button v-for="color in paints.slice(1)" :key="color" type="button" :style="{ '--swatch': color }"
-                :aria-label="`${paints[0]}, ${color}`" :aria-pressed="draft[key] === color" @click="draft[key] = color"></button>
-              <input v-model="draft[key]" :aria-label="`${paints[0]}, свой цвет`" type="color" />
-            </div>
-          </div>
-          <label v-if="accessories[draft.id]" class="switch-field"><span>Аксессуары <small>{{ accessories[draft.id] }}</small></span><input v-model="draft.accessory" type="checkbox" role="switch" /></label>
-          <label class="switch-field"><span>Анимация <small>Дыхание, моргание и мимика</small></span><input v-model="draft.motion" type="checkbox" role="switch" /></label>
-        </template>
+        <label v-if="animated" class="switch-field"><span>Анимация <small>Дыхание, моргание и мимика</small></span><input v-model="draft.motion" type="checkbox" role="switch" /></label>
+        <p v-else class="subtle">Для этого облика доступна статичная иллюстрация.</p>
       </template>
       <template v-else-if="page === 'voice'">
         <div class="field-grid">

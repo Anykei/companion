@@ -1,8 +1,10 @@
-use super::{CANCELLED, CaptureInfo, FRAME_LIMIT, Frame, NO_FRAME};
+use super::{
+    CANCELLED, Candidate, CaptureInfo, CaptureKind, FRAME_LIMIT, Frame, NO_FRAME, decode_png,
+};
 use ashpd::{
     Error as PortalError,
     desktop::{
-        PersistMode, ResponseError,
+        ResponseError,
         global_shortcuts::{GlobalShortcuts, NewShortcut},
         screencast::{CursorMode, Screencast, SourceType},
     },
@@ -16,10 +18,9 @@ use gst::prelude::*;
 use gstreamer as gst;
 use std::{
     collections::HashMap,
-    io::Read,
     os::fd::{AsRawFd, OwnedFd},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::AppHandle;
 use tokio::time::timeout;
@@ -43,12 +44,33 @@ pub fn session_description() -> String {
     }
 }
 
-pub fn click_through_possible(_: &AppHandle) -> bool {
+pub fn overlay_support(_: &AppHandle) -> super::OverlaySupport {
+    use super::{OverlayCapability, OverlaySupport};
     use gtk::prelude::ObjectExt as _;
-    !wayland()
-        && gtk::gdk::Display::default()
-            .is_some_and(|display| display.type_().name() == "GdkX11Display")
-        && gtk::gdk::Screen::default().is_some_and(|screen| screen.is_composited())
+
+    let x11 = gtk::gdk::Display::default()
+        .is_some_and(|display| display.type_().name() == "GdkX11Display");
+    if wayland() || !x11 {
+        return OverlaySupport {
+            transparency: OverlayCapability::Unverified,
+            topmost: OverlayCapability::Unavailable,
+            click_through: OverlayCapability::Unverified,
+            selective_input: OverlayCapability::Unavailable,
+        };
+    }
+
+    let has_alpha = gtk::gdk::Screen::default()
+        .is_some_and(|screen| screen.is_composited() && screen.rgba_visual().is_some());
+    OverlaySupport {
+        transparency: if has_alpha {
+            OverlayCapability::Supported
+        } else {
+            OverlayCapability::Unavailable
+        },
+        topmost: OverlayCapability::Supported,
+        click_through: OverlayCapability::Supported,
+        selective_input: OverlayCapability::Unavailable,
+    }
 }
 
 async fn portal_version(interface: &str) -> Option<u32> {
@@ -59,62 +81,42 @@ async fn portal_version(interface: &str) -> Option<u32> {
     proxy.get_property("version").await.ok()
 }
 
+type Properties = HashMap<String, OwnedValue>;
+type PortalOptions<'a> = HashMap<&'a str, Value<'a>>;
+
 pub async fn capture_info() -> CaptureInfo {
     let probe = async {
-        let (cast, screenshot) = tokio::join!(
-            portal_version("org.freedesktop.portal.ScreenCast"),
-            portal_version("org.freedesktop.portal.Screenshot"),
-        );
-        if let Some(version) = cast {
-            let plugins = tokio::task::spawn_blocking(|| {
-                gst::init().is_ok()
-                    && ["pipewiresrc", "videoconvert", "pngenc", "appsink"]
-                        .iter()
-                        .all(|name| gst::ElementFactory::find(name).is_some())
-            })
-            .await
-            .unwrap_or(false);
-            if plugins {
-                if let Ok(proxy) = Screencast::new().await {
-                    if let Ok(types) = proxy.available_source_types().await {
-                        if types.contains(SourceType::Window) || types.contains(SourceType::Monitor)
-                        {
-                            return CaptureInfo {
-                                available: true,
-                                may_save_file: false,
-                                detail: format!("ScreenCast v{version} · один кадр PipeWire"),
-                            };
-                        }
-                    }
-                }
-            }
+        let version = portal_version("org.freedesktop.portal.ScreenCast").await?;
+        let plugins = tokio::task::spawn_blocking(|| {
+            gst::init().is_ok()
+                && ["pipewiresrc", "videoconvert", "pngenc", "appsink"]
+                    .iter()
+                    .all(|name| gst::ElementFactory::find(name).is_some())
+        })
+        .await
+        .unwrap_or(false);
+        if !plugins {
+            return None;
         }
-        if let Some(version) = screenshot.filter(|version| *version >= 2) {
-            return CaptureInfo {
-                available: true,
-                may_save_file: true,
-                detail: format!("Screenshot v{version} · портал может сохранить файл снимка"),
-            };
-        }
-        CaptureInfo {
-            available: false,
-            may_save_file: false,
-            detail: format!(
-                "Нет подходящего портала захвата (ScreenCast: {:?}, Screenshot: {:?}). Можно импортировать файл или вставить изображение.",
-                cast, screenshot
-            ),
-        }
+        let portal = Screencast::new().await.ok()?;
+        let available = portal.available_source_types().await.ok()?;
+        let window = available.contains(SourceType::Window);
+        let display = available.contains(SourceType::Monitor);
+        (window || display).then_some((version, window, display))
     };
-    timeout(Duration::from_secs(3), probe).await.unwrap_or_else(|_| CaptureInfo {
-        available: false, may_save_file: false, detail: "Портал рабочего стола не ответил. Можно импортировать файл или вставить изображение.".into(),
-    })
-}
-
-pub async fn capture_once(_: &AppHandle, info: CaptureInfo) -> Result<Frame, String> {
-    if info.may_save_file {
-        screenshot().await
-    } else {
-        screencast().await
+    match timeout(Duration::from_secs(3), probe).await {
+        Ok(Some((version, window, display))) => CaptureInfo {
+            window,
+            display,
+            requires_source: false,
+            detail: format!("ScreenCast v{version} · один кадр PipeWire"),
+        },
+        _ => CaptureInfo {
+            window: false,
+            display: false,
+            requires_source: false,
+            detail: "Захват ScreenCast/PipeWire недоступен. Можно импортировать файл или вставить изображение.".into(),
+        },
     }
 }
 
@@ -125,25 +127,141 @@ fn portal_error(error: PortalError) -> String {
     }
 }
 
-async fn screenshot() -> Result<Frame, String> {
-    let path = request_screenshot()
-        .await?
-        .to_file_path()
-        .map_err(|_| "Портал не вернул локальный файл снимка.")?;
-    tokio::task::spawn_blocking(move || {
-        let file = std::fs::File::open(path).map_err(|_| NO_FRAME)?;
-        let mut bytes = Vec::new();
-        file.take(FRAME_LIMIT as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| NO_FRAME)?;
-        png_frame(bytes)
-    })
+pub async fn capture_once(
+    kind: CaptureKind,
+    _: Option<Candidate>,
+    token: CancellationToken,
+) -> Result<Frame, String> {
+    let source = match kind {
+        CaptureKind::Window => SourceType::Window,
+        CaptureKind::Display => SourceType::Monitor,
+    };
+    let information = Screencast::new().await.map_err(portal_error)?;
+    if !information
+        .available_source_types()
+        .await
+        .map_err(portal_error)?
+        .contains(source)
+    {
+        return Err("Портал не поддерживает выбранный тип источника.".into());
+    }
+    let cursor = match information.available_cursor_modes().await {
+        Ok(modes) if modes.contains(CursorMode::Hidden) => Some(CursorMode::Hidden),
+        Ok(modes) if modes.contains(CursorMode::Metadata) => Some(CursorMode::Metadata),
+        Ok(_) => return Err("Портал не позволяет снять кадр без курсора.".into()),
+        // ScreenCast v1 has no cursor-mode property. Its default mode hides the cursor.
+        Err(_) => None,
+    };
+    let connection = Connection::session().await.map_err(|_| NO_FRAME)?;
+    let portal = Proxy::new(
+        &connection,
+        PORTAL_DESTINATION,
+        PORTAL_PATH,
+        "org.freedesktop.portal.ScreenCast",
+    )
     .await
-    .map_err(|_| NO_FRAME)?
+    .map_err(|_| NO_FRAME)?;
+    let session_token = format!("companion_{}", uuid::Uuid::new_v4().simple());
+    let mut created = portal_request(
+        &connection,
+        &portal,
+        "CreateSession",
+        None,
+        HashMap::from([("session_handle_token", Value::from(session_token.as_str()))]),
+        &token,
+        Duration::from_secs(4),
+    )
+    .await?;
+    let handle = created.remove("session_handle").ok_or(NO_FRAME)?;
+    let session_path = if let Ok(path) = <&str>::try_from(&handle) {
+        OwnedObjectPath::try_from(path).map_err(|_| NO_FRAME)?
+    } else {
+        OwnedObjectPath::try_from(handle).map_err(|_| NO_FRAME)?
+    };
+    let session = Proxy::new(
+        &connection,
+        PORTAL_DESTINATION,
+        &session_path,
+        "org.freedesktop.portal.Session",
+    )
+    .await
+    .map_err(|_| NO_FRAME)?;
+    let result = async {
+        let mut closed = session.receive_signal("Closed").await.map_err(|_| NO_FRAME)?;
+        let mut options = HashMap::from([
+            ("types", Value::from(source as u32)),
+            ("multiple", Value::Bool(false)),
+            ("persist_mode", Value::from(0u32)),
+        ]);
+        if let Some(cursor) = cursor {
+            options.insert("cursor_mode", Value::from(cursor as u32));
+        }
+        portal_request(&connection, &portal, "SelectSources", Some((&session_path, false)),
+            options, &token, Duration::from_secs(8)).await?;
+        let mut selected = portal_request(&connection, &portal, "Start", Some((&session_path, true)),
+            HashMap::new(), &token, CHOICE_TIMEOUT).await?;
+        let mut streams = Vec::<(u32, Properties)>::try_from(
+            selected.remove("streams").ok_or(NO_FRAME)?
+        ).map_err(|_| NO_FRAME)?;
+        if streams.len() != 1 {
+            return Err(NO_FRAME.into());
+        }
+        let (node, mut props) = streams.pop().unwrap();
+        if let Some(kind) = props.remove("source_type") {
+            if u32::try_from(kind).ok() != Some(source as u32) {
+                return Err("Портал вернул источник другого типа.".into());
+            }
+        }
+        let size = props.remove("size").and_then(|value| {
+            let pair = ashpd::zbus::zvariant::Structure::try_from(value).ok()?;
+            <(i32, i32)>::try_from(pair).ok()
+        });
+        let options: PortalOptions<'_> = HashMap::new();
+        let parameters = (&session_path, options);
+        let fd: ashpd::zbus::zvariant::OwnedFd = tokio::select! {
+            _ = token.cancelled() => return Err(CANCELLED.into()),
+            _ = closed.next() => return Err(NO_FRAME.into()),
+            result = timeout(Duration::from_secs(4), portal.call("OpenPipeWireRemote", &parameters)) =>
+                result.map_err(|_| NO_FRAME)?.map_err(|_| NO_FRAME)?,
+        };
+        let worker_token = token.child_token();
+        let abort = worker_token.clone();
+        let mut worker = tokio::task::spawn_blocking(move || pipewire_frame(fd.into(), node, &worker_token));
+        let pixels = tokio::select! {
+            _ = closed.next() => {
+                abort.cancel();
+                let _ = worker.await;
+                return Err("Портал закрыл источник во время захвата.".into());
+            }
+            result = &mut worker => result.map_err(|_| NO_FRAME)??,
+        };
+        let scale = size.and_then(|(w,h)| {
+            if w <= 0 || h <= 0 {
+                return None;
+            }
+            let x = f64::from(pixels.width()) / f64::from(w);
+            let y = f64::from(pixels.height()) / f64::from(h);
+            ((x - y).abs() < 0.02).then_some((x + y) / 2.0)
+        });
+        Ok(Frame { pixels, adapter: "XDG ScreenCast / PipeWire", scale })
+    }.await;
+    let _ = timeout(
+        Duration::from_secs(3),
+        session.call::<_, _, ()>("Close", &()),
+    )
+    .await;
+    result
 }
 
-async fn request_screenshot() -> Result<url::Url, String> {
-    let connection = Connection::session().await.map_err(|_| NO_FRAME)?;
+async fn portal_request<'a>(
+    connection: &Connection,
+    portal: &Proxy<'_>,
+    method: &str,
+    session: Option<(&OwnedObjectPath, bool)>,
+    mut options: PortalOptions<'a>,
+    cancellation: &CancellationToken,
+    duration: Duration,
+) -> Result<Properties, String> {
     let sender = connection
         .unique_name()
         .ok_or(NO_FRAME)?
@@ -152,128 +270,73 @@ async fn request_screenshot() -> Result<url::Url, String> {
         .replace('.', "_");
     let token = format!("companion_{}", uuid::Uuid::new_v4().simple());
     let path = format!("{PORTAL_PATH}/request/{sender}/{token}");
-    let portal = Proxy::new(
-        &connection,
-        PORTAL_DESTINATION,
-        PORTAL_PATH,
-        "org.freedesktop.portal.Screenshot",
-    )
-    .await
-    .map_err(|_| NO_FRAME)?;
-    let pending = Proxy::new(
-        &connection,
+    let request = Proxy::new(
+        connection,
         PORTAL_DESTINATION,
         path.as_str(),
         "org.freedesktop.portal.Request",
     )
     .await
     .map_err(|_| NO_FRAME)?;
-    let mut responses = pending
+    let mut responses = request
         .receive_signal("Response")
         .await
         .map_err(|_| NO_FRAME)?;
-    let options = HashMap::from([
-        ("interactive", Value::from(true)),
-        ("handle_token", Value::from(token.as_str())),
-    ]);
+    let mut options: PortalOptions<'_> = options.drain().collect();
+    options.insert("handle_token", Value::from(token.as_str()));
     let wait = async {
-        let actual: OwnedObjectPath = portal
-            .call("Screenshot", &("", options))
-            .await
-            .map_err(|_| NO_FRAME)?;
+        let actual: OwnedObjectPath = match session {
+            Some((path, true)) => portal.call(method, &(path, "", options)).await,
+            Some((path, false)) => portal.call(method, &(path, options)).await,
+            None => portal.call(method, &options).await,
+        }
+        .map_err(|_| NO_FRAME)?;
         if actual.as_str() != path {
-            if let Ok(request) = Proxy::new(
-                &connection,
+            if let Ok(actual) = Proxy::new(
+                connection,
                 PORTAL_DESTINATION,
-                actual.as_str(),
+                actual,
                 "org.freedesktop.portal.Request",
             )
             .await
             {
                 let _ = timeout(
                     Duration::from_secs(2),
-                    request.call::<_, _, ()>("Close", &()),
+                    actual.call::<_, _, ()>("Close", &()),
                 )
                 .await;
             }
             return Err(NO_FRAME);
         }
-        let response = responses.next().await.ok_or(NO_FRAME)?;
-        let (code, mut result): (u32, HashMap<String, OwnedValue>) =
-            response.body().deserialize().map_err(|_| NO_FRAME)?;
-        if code == 1 {
-            return Err(CANCELLED);
+        let message = responses.next().await.ok_or(NO_FRAME)?;
+        let (code, response): (u32, Properties) =
+            message.body().deserialize().map_err(|_| NO_FRAME)?;
+        match code {
+            0 => Ok(response),
+            1 => Err(CANCELLED),
+            _ => Err("Доступ к выбранному источнику отклонён или он стал недоступен."),
         }
-        if code != 0 {
-            return Err(NO_FRAME);
-        }
-        let uri = String::try_from(result.remove("uri").ok_or(NO_FRAME)?).map_err(|_| NO_FRAME)?;
-        url::Url::parse(&uri).map_err(|_| NO_FRAME)
     };
-    match timeout(CHOICE_TIMEOUT, wait).await {
-        Ok(result) => result.map_err(str::to_owned),
-        Err(_) => {
-            let _ = timeout(
-                Duration::from_secs(2),
-                pending.call::<_, _, ()>("Close", &()),
-            )
-            .await;
-            Err("Истекло время захвата.".into())
-        }
-    }
+    let error = tokio::select! {
+        _ = cancellation.cancelled() => CANCELLED,
+        outcome = timeout(duration, wait) => match outcome {
+            Ok(result) => return result.map_err(str::to_owned),
+            Err(_) => "Истекло время захвата.",
+        },
+    };
+    let _ = timeout(
+        Duration::from_secs(2),
+        request.call::<_, _, ()>("Close", &()),
+    )
+    .await;
+    Err(error.into())
 }
 
-async fn screencast() -> Result<Frame, String> {
-    let portal = Screencast::new().await.map_err(portal_error)?;
-    let session = timeout(Duration::from_secs(3), portal.create_session())
-        .await
-        .map_err(|_| "Портал не открыл сеанс захвата.")?
-        .map_err(portal_error)?;
-    let capture = async {
-        let types = portal
-            .available_source_types()
-            .await
-            .map_err(portal_error)?
-            & (SourceType::Monitor | SourceType::Window);
-        if types.is_empty() {
-            return Err(NO_FRAME.into());
-        }
-        let modes = portal.available_cursor_modes().await.ok();
-        let cursor = if modes.is_some_and(|modes| modes.contains(CursorMode::Hidden)) {
-            CursorMode::Hidden
-        } else {
-            CursorMode::Embedded
-        };
-        portal
-            .select_sources(&session, cursor, types, false, None, PersistMode::DoNot)
-            .await
-            .map_err(portal_error)?
-            .response()
-            .map_err(portal_error)?;
-        let selection = portal
-            .start(&session, None)
-            .await
-            .map_err(portal_error)?
-            .response()
-            .map_err(portal_error)?;
-        let [stream] = selection.streams() else {
-            return Err(NO_FRAME.into());
-        };
-        let fd = portal
-            .open_pipe_wire_remote(&session)
-            .await
-            .map_err(portal_error)?;
-        let node = stream.pipe_wire_node_id();
-        tokio::task::spawn_blocking(move || pipewire_frame(fd, node))
-            .await
-            .map_err(|_| NO_FRAME)?
-    };
-    let result = timeout(CHOICE_TIMEOUT + Duration::from_secs(7), capture).await;
-    let _ = timeout(Duration::from_secs(3), session.close()).await;
-    result.map_err(|_| "Истекло время захвата.".to_owned())?
-}
-
-fn pipewire_frame(fd: OwnedFd, node: u32) -> Result<Frame, String> {
+fn pipewire_frame(
+    fd: OwnedFd,
+    node: u32,
+    token: &CancellationToken,
+) -> Result<image::RgbaImage, String> {
     let input = format!(
         "pipewiresrc fd={} path={node} num-buffers=1 ! videoconvert ! pngenc snapshot=true ! appsink name=frame sync=false max-buffers=1",
         fd.as_raw_fd()
@@ -291,44 +354,32 @@ fn pipewire_frame(fd: OwnedFd, node: u32) -> Result<Frame, String> {
         pipeline
             .set_state(gst::State::Playing)
             .map_err(|_| NO_FRAME)?;
-        let sample = sink
-            .try_pull_sample(gst::ClockTime::from_seconds(5))
-            .ok_or(NO_FRAME)?;
-        let map = sample
-            .buffer()
-            .ok_or(NO_FRAME)?
-            .map_readable()
-            .map_err(|_| NO_FRAME)?;
-        if map.size() > FRAME_LIMIT {
-            return Err(NO_FRAME);
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            if token.is_cancelled() {
+                return Err(CANCELLED.into());
+            }
+            if let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_mseconds(100)) {
+                let map = sample
+                    .buffer()
+                    .ok_or(NO_FRAME)?
+                    .map_readable()
+                    .map_err(|_| NO_FRAME)?;
+                if map.size() > FRAME_LIMIT {
+                    return Err(NO_FRAME.into());
+                }
+                return decode_png(map.as_slice());
+            }
+            if sink.is_eos() {
+                break;
+            }
         }
-        Ok(map.as_slice().to_vec())
+        Err("Источник не передал свежий кадр.".into())
     })();
     let _ = pipeline.set_state(gst::State::Null);
     drop(pipeline);
     drop(fd);
-    png_frame(result?)
-}
-
-fn png_frame(bytes: Vec<u8>) -> Result<Frame, String> {
-    if bytes.is_empty() || bytes.len() > FRAME_LIMIT {
-        return Err(NO_FRAME.into());
-    }
-    let mut image =
-        image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(160_000_000);
-    image.limits(limits);
-    let decoded = image.decode().map_err(|_| NO_FRAME)?;
-    if !decoded.to_rgb8().pixels().any(|pixel| pixel.0 != [0, 0, 0]) {
-        return Err(NO_FRAME.into());
-    }
-    Ok(Frame {
-        bytes,
-        format: "png",
-    })
+    result
 }
 
 pub struct PortalShortcut {

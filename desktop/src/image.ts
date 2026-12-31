@@ -1,7 +1,7 @@
 import type { Attachment } from './domain.ts';
 
 export const MAX_IMAGE_BYTES = 6 * 1024 ** 2;
-const MAX_SOURCE_BYTES = 24 * 1024 ** 2;
+const MAX_PREVIEW_BYTES = 2 * 1024 ** 2;
 const MAX_PIXELS = 40_000_000;
 const MAX_DIMENSION = 16_384;
 export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
@@ -33,9 +33,9 @@ export function checkImageSize(width: number, height: number): void {
   }
 }
 
-export async function checkImageFile(source: Blob, isCapture = false): Promise<void> {
-  if (!source.size || source.size > (isCapture ? MAX_SOURCE_BYTES : MAX_IMAGE_BYTES)) {
-    throw new Error(isCapture ? 'Кадр больше 24 МиБ. Импортируй уменьшенный файл.' : 'Размер снимка должен быть от 1 байта до 6 МиБ.');
+export async function checkImageFile(source: Blob): Promise<void> {
+  if (!source.size || source.size > MAX_IMAGE_BYTES) {
+    throw new Error('Размер снимка должен быть от 1 байта до 6 МиБ.');
   }
   const signature = new Uint8Array(await source.slice(0, 12).arrayBuffer());
   const png = signature.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((n, i) => signature[i] === n);
@@ -47,13 +47,17 @@ export async function checkImageFile(source: Blob, isCapture = false): Promise<v
   throw new Error('Выбери корректный файл PNG, JPEG или WebP.');
 }
 
-export function fromCapture(data: string): Blob {
-  const match = /^data:(image\/(?:png|jpeg|webp));base64,/.exec(data);
-  if (!match || data.length - match[0].length > Math.ceil(MAX_SOURCE_BYTES / 3) * 4) {
-    throw new Error('Не удалось открыть кадр. Попробуй импортировать файл.');
+export function fromCapturePreview(data: string): Blob {
+  const header = 'data:image/jpeg;base64,';
+  if (!data.startsWith(header) || data.length - header.length > Math.ceil(MAX_PREVIEW_BYTES / 3) * 4) {
+    throw new Error('Не удалось открыть предпросмотр кадра.');
   }
-  const decoded = atob(data.slice(match[0].length));
-  return new Blob([Uint8Array.from(decoded, (value) => value.charCodeAt(0))], { type: match[1] });
+  const decoded = atob(data.slice(header.length));
+  if (decoded.length < 3 || decoded.length > MAX_PREVIEW_BYTES || decoded.charCodeAt(0) !== 255 ||
+      decoded.charCodeAt(1) !== 216 || decoded.charCodeAt(2) !== 255) {
+    throw new Error('Не удалось открыть предпросмотр кадра.');
+  }
+  return new Blob([Uint8Array.from(decoded, (value) => value.charCodeAt(0))], { type: 'image/jpeg' });
 }
 
 function encode(canvas: HTMLCanvasElement, type: string, quality?: number): Promise<Blob | null> {

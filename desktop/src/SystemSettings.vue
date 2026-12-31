@@ -8,6 +8,9 @@ const emit = defineEmits<{
   vision: ['supported' | 'unsupported']; move: ['up' | 'down' | 'left' | 'right'];
 }>();
 const combination = ref(props.settings.shortcut);
+const overlaySupport = {
+  unverified: 'Требует проверки', unavailable: 'Недоступно', supported: 'Поддерживается системой', configured: 'Настроено в текущем окне',
+};
 watch(() => props.settings.shortcut, (value) => { combination.value = value; });
 </script>
 
@@ -18,7 +21,7 @@ watch(() => props.settings.shortcut, (value) => { combination.value = value; });
     </header>
     <div class="workspace-body settings-body">
       <section class="settings-group">
-        <h3>Компактный режим</h3>
+        <h3>Режим наблюдения</h3>
         <label class="field">Масштаб героини · {{ Math.round(settings.overlay_scale * 100) }}%
           <input type="range" min="0.5" max="2" step="0.05" :value="settings.overlay_scale"
             @change="emit('scale', ($event.target as HTMLInputElement).valueAsNumber)" />
@@ -51,8 +54,16 @@ watch(() => props.settings.shortcut, (value) => { combination.value = value; });
         <dl v-if="diagnostics" class="diagnostics">
           <dt>Среда</dt><dd>{{ diagnostics.os }} · {{ diagnostics.session }}</dd>
           <dt>Локальная служба</dt><dd>{{ diagnostics.service_ready ? 'Работает' : diagnostics.service_error || 'Недоступна' }}</dd>
-          <dt>Пропуск кликов</dt><dd>{{ diagnostics.click_through ? 'Доступен' : 'Перемещаемое компактное окно' }}</dd>
-          <dt>Захват кадра</dt><dd>{{ diagnostics.capture_available ? 'Доступен' : 'Импорт файла или вставка' }} · {{ diagnostics.capture_detail }}</dd>
+          <template v-if="diagnostics.overlay">
+            <dt>Прозрачность</dt><dd>{{ overlaySupport[diagnostics.overlay.transparency] }}</dd>
+            <dt>Поверх окон</dt><dd>{{ overlaySupport[diagnostics.overlay.topmost] }}</dd>
+            <dt>Пропуск ввода</dt><dd>{{ overlaySupport[diagnostics.overlay.click_through] }}</dd>
+            <dt>Касания поверх окон</dt><dd>{{ overlaySupport[diagnostics.overlay.selective_input] }}</dd>
+            <dt>Окно персонажа</dt><dd>{{ diagnostics.overlay.detail || (diagnostics.overlay.readiness ? 'Готово' : 'Подготовка') }}</dd>
+          </template>
+          <dt>Захват окна</dt><dd>{{ diagnostics.capture_window ? 'Доступен' : 'Недоступен' }}</dd>
+          <dt>Захват дисплея</dt><dd>{{ diagnostics.capture_display ? 'Доступен' : 'Недоступен' }}</dd>
+          <dt>Источник кадров</dt><dd>{{ diagnostics.capture_detail }}</dd>
         </dl>
       </section>
     </div>

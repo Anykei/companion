@@ -1,3 +1,5 @@
+import type { AnimationFrame } from './director';
+
 export type CharacterId = 'nika' | 'rin' | 'mira' | 'yoruichi' | 'blair';
 export type View = '2d' | '3d';
 export type Mood = 'idle' | 'thinking' | 'talking' | 'happy' | 'warm' | 'wave' | 'point';
@@ -60,20 +62,35 @@ export interface OverlayState {
   name: string;
   view: View;
   mood: Mood;
-  text: string;
+  animation?: AnimationFrame;
   scale: number;
   interactive?: boolean;
   mode?: Mode;
 }
 
-export interface ModeEvent { mode: Mode; interactive: boolean }
+export interface ModeEvent { mode: Mode; interactive: boolean; detail?: string }
+
+export type OverlaySupport = 'unverified' | 'unavailable' | 'supported' | 'configured';
+
+export interface OverlayDiagnostics {
+  transparency: OverlaySupport;
+  topmost: OverlaySupport;
+  click_through: OverlaySupport;
+  selective_input: OverlaySupport;
+  readiness: boolean;
+  detail?: string;
+}
 
 export interface Diagnostics {
   os: string;
   session: string;
   mode: Mode;
   click_through: boolean;
+  overlay?: OverlayDiagnostics;
   capture_available: boolean;
+  capture_window: boolean;
+  capture_display: boolean;
+  capture_requires_source: boolean;
   capture_may_save_file: boolean;
   capture_detail: string;
   shortcut: string | null;

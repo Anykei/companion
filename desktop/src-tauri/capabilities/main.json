@@ -10,6 +10,7 @@
     "allow-update-settings", "allow-chat-start", "allow-chat-cancel",
     "allow-service-restart", "allow-desktop-diagnostics", "allow-set-window-mode",
     "allow-publish-overlay", "allow-move-overlay", "allow-capture-once",
+    "allow-capture-sources", "allow-capture-crop", "allow-capture-cancel",
     "allow-configure-shortcut", "allow-quit-app"
   ]
 }

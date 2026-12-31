@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { classifyTouch, createDirector, samePlayback, spritePoint } from '../src/director.ts';
+
+function start() {
+  const director = createDirector();
+  const epoch = director.reset();
+  assert.ok(director.begin(epoch, 'request-a', 0));
+  return { director, epoch };
+}
+
+test('waiting switches at thresholds and cues leave the current clip serial alone', () => {
+  const { director } = start();
+  const initial = director.sample(349);
+  assert.equal(initial.clip, 'idle');
+  assert.equal(initial.nextAt, 350);
+  const thinking = director.sample(350);
+  assert.equal(thinking.clip, 'think');
+  assert.equal(thinking.nextAt, 4000);
+  const dots = director.sample(4000);
+  assert.equal(dots.cue, 'dots');
+  assert.equal(dots.changed, false);
+  assert.equal(dots.serial, thinking.serial);
+  assert.equal(director.sample(5100).cue, 'none');
+  assert.equal(director.sample(5100).serial, thinking.serial);
+  assert.deepEqual([director.sample(12000).clip, director.sample(12000).cue], ['idle', 'sweat']);
+  assert.equal(director.sample(14000).cue, 'none');
+  assert.equal(director.sample(14000).nextAt, undefined);
+});
+
+test('public text keeps one speaking clip, points once and resumes after pauses', () => {
+  const { director, epoch } = start();
+  assert.equal(director.data(epoch, 'request-a', 110, ' '), false);
+  assert.equal(director.sample(500).clip, 'think');
+  director.data(epoch, 'request-a', 700, 'Привет');
+  const first = director.sample(700);
+  assert.equal(first.clip, 'talk');
+  for (let time = 701; time < 9650; time += 45) {
+    director.data(epoch, 'request-a', time, 'текст');
+    assert.equal(director.sample(time).serial, first.serial);
+  }
+  director.data(epoch, 'request-a', 9651, 'Пример.');
+  assert.equal(director.sample(9651).clip, 'point');
+  assert.equal(director.sample(9651).nextAt, 11771);
+  director.data(epoch, 'request-a', 12000, 'Ещё один пример.');
+  assert.equal(director.sample(12000).clip, 'talk');
+  assert.equal(director.sample(13400).clip, 'idle');
+  director.data(epoch, 'request-a', 13520, 'Да');
+  assert.equal(director.sample(13520).clip, 'talk');
+});
+
+test('touch expires, cooldown blocks repeats and cancel rejects late data', () => {
+  const { director, epoch } = start();
+  assert.ok(director.touch(epoch, 600, 'wave', 1655));
+  assert.equal(director.sample(700).clip, 'wave');
+  assert.equal(director.touch(epoch, 730, 'wave', 1655), false);
+  assert.equal(director.sample(2300).clip, 'think');
+  assert.ok(director.end(epoch, 'request-a'));
+  assert.ok(director.begin(epoch, 'request-b', 2350));
+  assert.equal(director.data(epoch, 'request-a', 2400, 'поздно'), false);
+  assert.equal(director.sample(2400).clip, 'idle');
+  assert.equal(director.end(epoch, 'request-a'), false);
+});
+
+test('a scene epoch rejects obsolete callbacks and can restore current public progress', () => {
+  const { director, epoch } = start();
+  const next = director.reset();
+  assert.equal(director.data(epoch, 'request-a', 12, 'x'), false);
+  assert.equal(director.touch(epoch, 15, 'joy', 1000), false);
+  assert.ok(director.begin(next, 'request-b', 30, { first: 600, last: 720, pointed: true }));
+  assert.equal(director.sample(1000).clip, 'talk');
+  assert.equal(director.sample(1000).requestId, 'request-b');
+  assert.equal(director.sample(1000).pointed, true);
+  assert.equal(director.data(next, 'request-b', 710, 'устарело'), false);
+});
+
+test('hidden and reduced scenes keep public progress without future presentation timers', () => {
+  const { director, epoch } = start();
+  director.display({ hide: true });
+  director.data(epoch, 'request-a', 100, 'x');
+  assert.equal(director.sample(120).clip, 'off');
+  assert.equal(director.sample(120).nextAt, undefined);
+  assert.equal(director.touch(epoch, 140, 'shy', 2000), false);
+  director.display({ reduce: true });
+  assert.equal(director.sample(200).clip, 'still');
+  assert.equal(director.sample(200).nextAt, undefined);
+  director.display();
+  assert.equal(director.sample(250).clip, 'talk');
+  assert.equal(director.sample(250).nextAt, 1500);
+  director.end(epoch, 'request-a');
+  assert.equal(director.sample(251).clip, 'idle');
+});
+
+test('playback callbacks must match epoch, request, clip serial and mount run', () => {
+  const ticket = { epoch: 5, requestId: 'request-b', serial: 12, run: 6 };
+  assert.ok(samePlayback(ticket, { ...ticket }));
+  assert.equal(samePlayback(ticket, undefined), false);
+  for (const change of [{ epoch: 4 }, { requestId: null }, { serial: 11 }, { run: 5 }]) {
+    assert.equal(samePlayback(ticket, { ...ticket, ...change }), false);
+  }
+});
+
+test('contain center bottom leaves blank space at top or at sides', () => {
+  assert.equal(spritePoint(100, 50, 288, 356), null);
+  assert.deepEqual(spritePoint(144, 228, 288, 356), [288, 256]);
+  assert.deepEqual(spritePoint(400, 256, 800, 512), [288, 256]);
+  assert.equal(spritePoint(10, 250, 800, 512), null);
+  assert.equal(spritePoint(288, 356, 288, 356), null);
+  assert.equal(spritePoint(0, 0, 0, 0), null);
+});
+
+test('gestures are opt-in and movement, cancellation or a second pointer cannot count as a tap', () => {
+  const tap = [{ x: 0, y: 0, t: 0, zone: 'hand', id: 1 }, { x: 2, y: 0, t: 200, zone: 'hand', id: 1 }];
+  const opt = { interactive: true };
+  assert.equal(classifyTouch(tap), null);
+  assert.equal(classifyTouch(tap, opt), 'wave');
+  assert.equal(classifyTouch(tap, { ...opt, cancelled: true }), null);
+  for (const partial of [{ id: 2 }, { zone: null }, { x: 7 }, { t: 310 }, { t: -50 }]) {
+    assert.equal(classifyTouch([tap[0], { ...tap[1], ...partial }], opt), null);
+  }
+  assert.equal(classifyTouch([tap[0], { ...tap[1], t: 700 }], opt), 'think');
+});
+
+test('a head stroke stays inside one zone and differs from a tap', () => {
+  const trace = [0, 12, 24, 10].map((x, i) => ({ x, y: 1, t: i * 180, zone: 'head', id: 2 }));
+  assert.equal(classifyTouch(trace, { interactive: true }), 'joy');
+  trace[2].zone = 'cheek';
+  assert.equal(classifyTouch(trace, { interactive: true }), null);
+});

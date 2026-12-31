@@ -1,24 +1,41 @@
-use super::{CANCELLED, CaptureInfo, Frame, NO_FRAME, encode_frame};
-use std::{future::IntoFuture, time::Duration};
-use tauri::{AppHandle, Manager};
-use tokio::{sync::oneshot, time::timeout};
+use super::{CANCELLED, CaptureInfo, CaptureKind, Frame, NO_FRAME, valid_dimensions};
+use std::time::{Duration, Instant};
+use tauri::AppHandle;
+use tokio_util::sync::CancellationToken;
 use windows::{
     Graphics::{
         Capture::{
             Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
-            GraphicsCapturePicker, GraphicsCaptureSession,
+            GraphicsCaptureSession,
         },
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
+        SizeInt32,
     },
     Win32::{
-        Graphics::{Direct3D::D3D_DRIVER_TYPE_HARDWARE, Direct3D11::*, Dxgi::IDXGIDevice},
+        Foundation::{HWND, LPARAM, RECT},
+        Graphics::{
+            Direct3D::D3D_DRIVER_TYPE_HARDWARE,
+            Direct3D11::*,
+            Dwm::{DWMWA_CLOAKED, DwmFlush, DwmGetWindowAttribute},
+            Dxgi::IDXGIDevice,
+            Gdi::{
+                EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+            },
+        },
         System::WinRT::{
             Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
+            Graphics::Capture::IGraphicsCaptureItemInterop,
             RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize,
         },
-        UI::Shell::IInitializeWithWindow,
+        UI::{
+            HiDpi::GetDpiForWindow,
+            WindowsAndMessaging::{
+                EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+                GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_TOOLWINDOW,
+            },
+        },
     },
-    core::Interface,
+    core::{BOOL, Interface, factory},
 };
 
 pub fn wayland() -> bool {
@@ -27,8 +44,14 @@ pub fn wayland() -> bool {
 pub fn session_description() -> String {
     "Win32 · WebView2".into()
 }
-pub fn click_through_possible(_: &AppHandle) -> bool {
-    true
+pub fn overlay_support(_: &AppHandle) -> super::OverlaySupport {
+    use super::{OverlayCapability, OverlaySupport};
+    OverlaySupport {
+        transparency: OverlayCapability::Supported,
+        topmost: OverlayCapability::Supported,
+        click_through: OverlayCapability::Supported,
+        selective_input: OverlayCapability::Unavailable,
+    }
 }
 
 pub async fn capture_info() -> CaptureInfo {
@@ -37,46 +60,211 @@ pub async fn capture_info() -> CaptureInfo {
             return false;
         };
         GraphicsCaptureSession::IsSupported().unwrap_or(false)
+            && factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().is_ok()
     })
     .await
     .unwrap_or(false);
     CaptureInfo {
-        available,
-        may_save_file: false,
+        window: available,
+        display: available,
+        requires_source: true,
         detail: if available { "Windows.Graphics.Capture · окно или дисплей" } else { "Windows.Graphics.Capture недоступен. Можно импортировать файл или вставить изображение." }.into(),
     }
 }
 
-pub async fn capture_once(app: &AppHandle, _: CaptureInfo) -> Result<Frame, String> {
-    let handle = app.clone();
-    let (send, receive) = oneshot::channel();
-    app.run_on_main_thread(move || {
-        let start = || {
-            let main = handle.get_webview_window("main").ok_or(NO_FRAME)?;
-            let hwnd = main.hwnd().map_err(|_| NO_FRAME)?;
-            let picker = GraphicsCapturePicker::new().map_err(|_| NO_FRAME)?;
-            let init = picker
-                .cast::<IInitializeWithWindow>()
-                .map_err(|_| NO_FRAME)?;
-            // The Tauri window handle stays valid while the system picker is open.
-            unsafe { init.Initialize(hwnd) }.map_err(|_| NO_FRAME)?;
-            picker.PickSingleItemAsync().map_err(|_| NO_FRAME)
-        };
-        let _ = send.send(start());
-    })
-    .map_err(|_| NO_FRAME)?;
-    let operation = receive.await.map_err(|_| NO_FRAME)??;
-    let item = match timeout(Duration::from_secs(75), operation.clone().into_future()).await {
-        Ok(Ok(item)) => item,
-        Ok(Err(_)) => return Err(CANCELLED.into()),
-        Err(_) => {
-            let _ = operation.Cancel();
-            return Err("Истекло время выбора источника.".into());
+#[derive(PartialEq, Eq)]
+pub enum Candidate {
+    Window {
+        hwnd: isize,
+        pid: u32,
+        thread: u32,
+        title: String,
+    },
+    Display {
+        monitor: isize,
+        device: String,
+        bounds: [i32; 4],
+    },
+}
+
+impl Candidate {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Window { title, pid, .. } => format!("{title} · PID {pid}"),
+            Self::Display {
+                device,
+                bounds: [l, t, r, b],
+                ..
+            } => {
+                let name = device.trim_start_matches(r"\\.\");
+                format!("{name} · {} × {}", r - l, b - t)
+            }
         }
-    };
-    tokio::task::spawn_blocking(move || capture_item(item))
-        .await
-        .map_err(|_| NO_FRAME)?
+    }
+
+    fn kind(&self) -> CaptureKind {
+        match self {
+            Self::Window { .. } => CaptureKind::Window,
+            Self::Display { .. } => CaptureKind::Display,
+        }
+    }
+
+    fn current(&self) -> bool {
+        match self {
+            Self::Window { hwnd, .. } => {
+                window_candidate(HWND(*hwnd as *mut _)).as_ref() == Some(self)
+            }
+            Self::Display { monitor, .. } => {
+                monitor_candidate(HMONITOR(*monitor as *mut _)).as_ref() == Some(self)
+            }
+        }
+    }
+}
+
+fn window_candidate(hwnd: HWND) -> Option<Candidate> {
+    let mut pid = 0;
+    let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if thread == 0
+        || pid == 0
+        || pid == std::process::id()
+        || !unsafe { IsWindowVisible(hwnd) }.as_bool()
+        || unsafe { IsIconic(hwnd) }.as_bool()
+        || (unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOOLWINDOW.0) != 0
+    {
+        return None;
+    }
+    let mut cloaked = 0u32;
+    let _ =
+        unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4) };
+    let mut bounds = RECT::default();
+    if cloaked != 0
+        || unsafe { GetWindowRect(hwnd, &mut bounds) }.is_err()
+        || bounds.right <= bounds.left
+        || bounds.bottom <= bounds.top
+    {
+        return None;
+    }
+    let mut text = [0u16; 512];
+    let count = unsafe { GetWindowTextW(hwnd, &mut text) };
+    if count <= 0 {
+        return None;
+    }
+    let title: String = String::from_utf16_lossy(&text[..count as usize])
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect();
+    if title.trim().is_empty() {
+        return None;
+    }
+    Some(Candidate::Window {
+        hwnd: hwnd.0 as isize,
+        pid,
+        thread,
+        title,
+    })
+}
+
+fn monitor_candidate(monitor: HMONITOR) -> Option<Candidate> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    let pointer = (&mut info as *mut MONITORINFOEXW).cast::<MONITORINFO>();
+    if !unsafe { GetMonitorInfoW(monitor, pointer) }.as_bool() {
+        return None;
+    }
+    let info_len = info
+        .szDevice
+        .iter()
+        .position(|&i| i == 0)
+        .unwrap_or(info.szDevice.len());
+    let device = String::from_utf16_lossy(&info.szDevice[..info_len]);
+    let rect = info.monitorInfo.rcMonitor;
+    Some(Candidate::Display {
+        monitor: monitor.0 as isize,
+        device,
+        bounds: [rect.left, rect.top, rect.right, rect.bottom],
+    })
+}
+
+pub fn list_sources(kind: CaptureKind) -> Result<Vec<Candidate>, String> {
+    unsafe extern "system" fn window(hwnd: HWND, data: LPARAM) -> BOOL {
+        let output = unsafe { &mut *(data.0 as *mut Vec<Candidate>) };
+        if output.len() < 128 {
+            output.extend(window_candidate(hwnd));
+        }
+        true.into()
+    }
+    unsafe extern "system" fn monitor(
+        handle: HMONITOR,
+        _: HDC,
+        _: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let output = unsafe { &mut *(data.0 as *mut Vec<Candidate>) };
+        if output.len() < 32 {
+            output.extend(monitor_candidate(handle));
+        }
+        true.into()
+    }
+    let mut result = Vec::new();
+    // Both Win32 enumeration functions call their callbacks before returning.
+    let data = LPARAM((&mut result as *mut Vec<Candidate>) as isize);
+    match kind {
+        CaptureKind::Window => unsafe { EnumWindows(Some(window), data) }.map_err(|_| NO_FRAME)?,
+        CaptureKind::Display => {
+            if !unsafe { EnumDisplayMonitors(None, None, Some(monitor), data) }.as_bool() {
+                return Err(NO_FRAME.into());
+            }
+        }
+    }
+    Ok(result)
+}
+
+pub async fn capture_once(
+    kind: CaptureKind,
+    candidate: Option<Candidate>,
+    token: CancellationToken,
+) -> Result<Frame, String> {
+    let candidate = candidate
+        .filter(|item| item.kind() == kind)
+        .ok_or(NO_FRAME)?;
+    tokio::task::spawn_blocking(move || {
+        let _apartment = Apartment::new().map_err(|_| NO_FRAME)?;
+        if token.is_cancelled() {
+            return Err(CANCELLED.into());
+        }
+        if !candidate.current() {
+            return Err("Выбранный источник изменился или исчез. Выбери его снова.".into());
+        }
+        // Wait for the desktop compositor to apply both window hides before taking a display frame.
+        if kind == CaptureKind::Display {
+            unsafe { DwmFlush() }.map_err(|_| NO_FRAME)?;
+        }
+        let factory =
+            factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(|_| NO_FRAME)?;
+        let (item, scale): (GraphicsCaptureItem, _) = match candidate {
+            Candidate::Window { hwnd, .. } => {
+                let handle = HWND(hwnd as *mut _);
+                let dpi = unsafe { GetDpiForWindow(handle) };
+                (
+                    unsafe { factory.CreateForWindow(handle) }.map_err(|_| NO_FRAME)?,
+                    (dpi != 0).then(|| f64::from(dpi) / 96.0),
+                )
+            }
+            Candidate::Display { monitor, .. } => (
+                unsafe { factory.CreateForMonitor(HMONITOR(monitor as *mut _)) }
+                    .map_err(|_| NO_FRAME)?,
+                None,
+            ),
+        };
+        let pixels = capture_item(item, &token)?;
+        Ok(Frame {
+            pixels,
+            adapter: "Windows.Graphics.Capture",
+            scale,
+        })
+    })
+    .await
+    .map_err(|_| NO_FRAME)?
 }
 
 struct Apartment;
@@ -95,10 +283,12 @@ impl Drop for Apartment {
     }
 }
 
-fn capture_item(item: GraphicsCaptureItem) -> Result<Frame, String> {
-    let _apartment = Apartment::new().map_err(|_| NO_FRAME)?;
+fn capture_item(
+    item: GraphicsCaptureItem,
+    token: &CancellationToken,
+) -> Result<image::RgbaImage, String> {
     let size = item.Size().map_err(|_| NO_FRAME)?;
-    if !valid_dimensions(size.Width, size.Height) {
+    if !valid_size(size) {
         return Err(NO_FRAME.into());
     }
     let mut device = None;
@@ -132,15 +322,13 @@ fn capture_item(item: GraphicsCaptureItem) -> Result<Frame, String> {
         size,
     )
     .map_err(|_| NO_FRAME)?;
-    let result = read_one(&pool, &item, &device, &context);
+    let result = read_one(&pool, &item, &device, &context, &winrt, size, token);
     let _ = pool.Close();
     result
 }
 
-fn valid_dimensions(width: i32, height: i32) -> bool {
-    (1..=8192).contains(&width)
-        && (1..=8192).contains(&height)
-        && i64::from(width) * i64::from(height) <= 40_000_000
+fn valid_size(size: SizeInt32) -> bool {
+    size.Width > 0 && size.Height > 0 && valid_dimensions(size.Width as u32, size.Height as u32)
 }
 
 fn read_one(
@@ -148,10 +336,22 @@ fn read_one(
     item: &GraphicsCaptureItem,
     device: &ID3D11Device,
     context: &ID3D11DeviceContext,
-) -> Result<Frame, String> {
+    winrt: &IDirect3DDevice,
+    mut size: SizeInt32,
+    cancel: &CancellationToken,
+) -> Result<image::RgbaImage, String> {
     let session = pool.CreateCaptureSession(item).map_err(|_| NO_FRAME)?;
     let result = (|| {
         let (notify, arrived) = std::sync::mpsc::sync_channel(1);
+        let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let changed = closed.clone();
+        let closed_handler = windows::Foundation::TypedEventHandler::<
+            GraphicsCaptureItem,
+            windows::core::IInspectable,
+        >::new(move |_, _| {
+            changed.store(true, std::sync::atomic::Ordering::Release);
+            Ok(())
+        });
         let handler = windows::Foundation::TypedEventHandler::<
             Direct3D11CaptureFramePool,
             windows::core::IInspectable,
@@ -160,32 +360,63 @@ fn read_one(
             Ok(())
         });
         let token = pool.FrameArrived(&handler).map_err(|_| NO_FRAME)?;
-        let _ = session.SetIsCursorCaptureEnabled(false);
-        let frame = (|| {
-            session.StartCapture().map_err(|_| NO_FRAME)?;
-            arrived
-                .recv_timeout(Duration::from_secs(5))
+        let source_token = item.Closed(&closed_handler);
+        let frame = (|| -> Result<image::RgbaImage, String> {
+            if source_token.is_err() {
+                return Err(NO_FRAME.into());
+            }
+            session
+                .SetIsCursorCaptureEnabled(false)
                 .map_err(|_| NO_FRAME)?;
-            let frame = pool.TryGetNextFrame().map_err(|_| NO_FRAME)?;
-            let data = copy_frame(&frame, device, context);
-            let _ = frame.Close();
-            data
+            session.StartCapture().map_err(|_| NO_FRAME)?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if cancel.is_cancelled() {
+                    return Err(CANCELLED.into());
+                }
+                if closed.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err("Источник закрылся во время захвата.".into());
+                }
+                if arrived.recv_timeout(Duration::from_millis(100)).is_err() {
+                    continue;
+                }
+                let Ok(frame) = pool.TryGetNextFrame() else {
+                    continue;
+                };
+                let actual = frame.ContentSize();
+                if actual
+                    .as_ref()
+                    .is_ok_and(|actual| *actual != size && valid_size(*actual))
+                {
+                    let _ = frame.Close();
+                    size = actual.map_err(|_| NO_FRAME)?;
+                    pool.Recreate(winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 1, size)
+                        .map_err(|_| NO_FRAME)?;
+                    continue;
+                }
+                let data = copy_frame(&frame, device, context);
+                let _ = frame.Close();
+                return data;
+            }
+            Err("Источник не передал свежий кадр.".into())
         })();
         let _ = pool.RemoveFrameArrived(token);
+        if let Ok(source_token) = source_token {
+            let _ = item.RemoveClosed(source_token);
+        }
         frame
     })();
     let _ = session.Close();
-    let (pixels, width, height) = result?;
-    encode_frame(&pixels, width, height, image::ExtendedColorType::Rgba8)
+    result
 }
 
 fn copy_frame(
     frame: &Direct3D11CaptureFrame,
     device: &ID3D11Device,
     context: &ID3D11DeviceContext,
-) -> Result<(Vec<u8>, u32, u32), String> {
+) -> Result<image::RgbaImage, String> {
     let size = frame.ContentSize().map_err(|_| NO_FRAME)?;
-    if !valid_dimensions(size.Width, size.Height) {
+    if !valid_size(size) {
         return Err(NO_FRAME.into());
     }
     let (width, height) = (size.Width as u32, size.Height as u32);
@@ -240,8 +471,5 @@ fn copy_frame(
         }
     }
     unsafe { context.Unmap(&staging, 0) };
-    if !pixels.chunks_exact(4).any(|pixel| pixel[..3] != [0, 0, 0]) {
-        return Err(NO_FRAME.into());
-    }
-    Ok((pixels, width, height))
+    image::RgbaImage::from_raw(width, height, pixels).ok_or_else(|| NO_FRAME.into())
 }

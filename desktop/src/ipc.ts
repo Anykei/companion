@@ -1,9 +1,22 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import type { Attachment } from './domain';
+import type { Rectangle } from './image';
 import type {
   Character, CharacterId, ChatEvent, ChatRequest, Diagnostics, Mode, ModeEvent, OverlayState,
   Profile, Settings, Vision, Vote,
 } from './types';
+
+export type CaptureKind = 'window' | 'display';
+export interface CaptureSourceChoice { id: string; label: string }
+export interface NativeCapture {
+  capture_id: string;
+  source: CaptureKind;
+  width: number;
+  height: number;
+  adapter: string;
+  source_scale: number | null;
+}
 
 export const ipc = {
   characters: () => invoke<Character[]>('get_characters'),
@@ -26,8 +39,14 @@ export const ipc = {
   stopChat: (requestId: string) => invoke<void>('chat_cancel', { requestId }),
   restart: () => invoke<void>('service_restart'),
   diagnostics: () => invoke<Diagnostics>('desktop_diagnostics'),
-  mode: (mode: Mode) => invoke<void>('set_window_mode', { mode }),
-  capture: (allowPortalFile: boolean) => invoke<{ data_url: string }>('capture_once', { allowPortalFile }),
+  mode: (mode: Mode) => invoke<ModeEvent>('set_window_mode', { mode }),
+  captureSources: (captureId: string, source: CaptureKind) =>
+    invoke<CaptureSourceChoice[]>('capture_sources', { captureId, source }),
+  capture: (captureId: string, source: CaptureKind, sourceId?: string) =>
+    invoke<NativeCapture & { preview_data_url: string }>('capture_once', { captureId, source, sourceId: sourceId ?? null }),
+  captureCrop: (captureId: string, rect: Rectangle) =>
+    invoke<Omit<Attachment, 'label'>>('capture_crop', { captureId, rect }),
+  captureCancel: (captureId: string) => invoke<void>('capture_cancel', { captureId }),
   move: (direction: 'left' | 'right' | 'up' | 'down', step: number) =>
     invoke<void>('move_overlay', { direction, step }),
   shortcut: (shortcut: string | null) => invoke<Diagnostics>('configure_shortcut', { shortcut }),

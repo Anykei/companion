@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -14,8 +15,9 @@ const fixtures = dirname(fileURLToPath(import.meta.url));
 const root = resolve(fixtures, '..', '..');
 const [exe, option, python = join(root, '.venv', 'Scripts', 'python.exe')] = process.argv.slice(2);
 const checkAtelier = process.env.COMPANION_TEST_ATELIER === '1';
-if (process.platform !== 'win32' || !exe || (option && !['--chat', '--performance', '--focus', '--system-close'].includes(option))) {
-  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs path/to/companion-lab.exe [--chat | --performance | --focus | --system-close] [python.exe]');
+const captureKind = option === '--capture-window' ? 'window' : option === '--capture-display' ? 'display' : undefined;
+if (process.platform !== 'win32' || !exe || (option && !captureKind && !['--chat', '--performance', '--focus', '--system-close'].includes(option))) {
+  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs path/to/companion-lab.exe [--chat | --performance | --focus | --system-close | --capture-window | --capture-display] [python.exe]');
 }
 
 async function until(label, sample, limit = 20_000) {
@@ -64,21 +66,21 @@ async function connect(target, port) {
     socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error('CDP websocket failed')); }, { once: true });
   });
 
-  async function send(method, params = {}) {
+  async function send(method, params = {}, timeout = 4_000) {
     const next = ++id;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         callbacks.delete(next);
         reject(new Error(`${method} timed out`));
-      }, 4_000);
+      }, timeout);
       callbacks.set(next, { resolve: (value) => { clearTimeout(timer); resolve(value); },
         reject: (error) => { clearTimeout(timer); reject(error); } });
       socket.send(JSON.stringify({ id: next, method, params }));
     });
   }
 
-  async function js(expression) {
-    const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  async function js(expression, timeout) {
+    const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, timeout);
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
     return result.result.value;
   }
@@ -90,7 +92,7 @@ const has = (selector) => `Boolean(document.querySelector(${JSON.stringify(selec
 const rendered = (selector) => `document.querySelector(${JSON.stringify(selector)})?.textContent?.trim()`;
 const read = (page, selector) => page.js(rendered(selector));
 const waitFor = (page, label, predicate) => until(label, () => page.js(predicate));
-const miraPortrait = 'img.avatar__portrait[aria-label="Мира"]';
+const miraPortrait = 'img.avatar__portrait[alt="Мира"]';
 
 async function checkAtelierFrame(page, label, filename) {
   await waitFor(page, label, `(() => {
@@ -115,8 +117,8 @@ async function button(page, area, text) {
   })()`);
 }
 
-async function invoke(page, command, argument) {
-  return page.js(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(argument ?? {})})`);
+async function invoke(page, command, argument, timeout) {
+  return page.js(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(argument ?? {})})`, timeout);
 }
 
 async function attachCard(page, file, count) {
@@ -151,6 +153,142 @@ async function submit(page, text) {
 }
 
 const run = promisify(execFile);
+
+async function requireOwnCaptureSession() {
+  if (process.env.COMPANION_TEST_ISOLATED_ID === '1') return;
+  const command = 'if (Get-Process -Name companion-lab -ErrorAction SilentlyContinue | Where-Object SessionId -EQ (Get-Process -Id $PID).SessionId) { exit 3 }';
+  try {
+    await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { windowsHide: true });
+  } catch (error) {
+    if (error.code === 3) throw new Error('A Companion Lab instance is already running in this Windows session.');
+    throw error;
+  }
+}
+
+async function verifyCapture(page, kind, appPid) {
+  const status = await invoke(page, 'desktop_diagnostics');
+  assert.ok(status[`capture_${kind}`] && status.capture_requires_source, 'Windows.Graphics.Capture source chooser is unavailable');
+  const title = `Companion Capture Fixture ${process.pid}`;
+  const command = [join(fixtures, 'windows_capture_target.py'), title];
+  if (kind === 'display') command.push(String(appPid));
+  const target = spawn(resolve(python), command, {
+    stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
+  });
+  const tokens = [];
+  const lines = createInterface({ input: target.stdout });
+  lines.on('line', (line) => tokens.push(line));
+  const token = (label, predicate) => {
+    const already = tokens.find(predicate);
+    if (already) return Promise.resolve(already);
+    if (target.exitCode !== null) return Promise.reject(new Error('The synthetic fixture exited before capture'));
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timeout);
+        lines.off('line', accept);
+        target.off('exit', exited);
+        target.off('error', failed);
+      };
+      const failed = (error) => { cleanup(); reject(error); };
+      const accept = (line) => { if (predicate(line)) { cleanup(); resolve(line); } };
+      const exited = () => failed(new Error('The synthetic fixture exited before capture'));
+      const timeout = setTimeout(() => failed(new Error(`The synthetic fixture did not report ${label}`)), 5_000);
+      lines.on('line', accept);
+      target.once('exit', exited);
+      target.once('error', failed);
+    });
+  };
+  const safe = async (id, tag) => {
+    const bad = `UNSAFE ${id} `;
+    const outcome = await token(tag, (line) => line === `${tag} ${id}` || line.startsWith(bad));
+    if (outcome.startsWith(bad)) throw new Error(outcome.slice(bad.length));
+  };
+  const shape = { x: 0, y: 0, width: 1, height: 1 };
+  const snapshot = async (label) => {
+    await token(`frame ${label}`, (line) => line === `FRAME ${label}`);
+    const captureId = randomUUID();
+    const options = await invoke(page, 'capture_sources', { captureId, source: kind });
+    let monitor;
+    let sourceLabel;
+    if (kind === 'display') {
+      monitor = JSON.parse((await token('monitor', (line) => line.startsWith('MONITOR '))).slice(8));
+      const [left, top, right, bottom] = monitor.bounds;
+      const device = monitor.device.replace(/^\\\\\.\\/, '');
+      assert.ok(device && right > left && bottom > top, 'The fixture monitor returned invalid geometry');
+      sourceLabel = `${device} · ${right - left} × ${bottom - top}`;
+    } else {
+      const owner = (await token('native owner', (line) => /^OWNER \d+$/.test(line))).slice(6);
+      sourceLabel = `${title} · PID ${owner}`;
+    }
+    const matches = options.filter(({ label }) => label === sourceLabel);
+    assert.equal(matches.length, 1, 'The native source chooser did not uniquely identify the synthetic fixture');
+    let frame;
+    let marker;
+    let watch;
+    try {
+      if (monitor) {
+        target.stdin.write(`watch ${captureId}\n`);
+        await safe(captureId, 'SAFE');
+        watch = (line) => {
+          if (line.startsWith(`UNSAFE ${captureId} `)) {
+            void invoke(page, 'capture_cancel', { captureId }).catch(() => undefined);
+          }
+        };
+        lines.on('line', watch);
+      }
+      frame = await page.js(`(async () => {
+        const args = ${JSON.stringify({ captureId, source: kind, sourceId: matches[0].id })};
+        const { preview_data_url, ...frame } = await window.__TAURI_INTERNALS__.invoke('capture_once', args);
+        return frame;
+      })()`, 15_000);
+      if (monitor) {
+        target.stdin.write(`done ${captureId}\n`);
+        await safe(captureId, 'DONE');
+        const [left, top, right, bottom] = monitor.bounds;
+        assert.deepEqual([frame.width, frame.height], [right - left, bottom - top]);
+      }
+      assert.equal(frame.capture_id, captureId);
+      assert.equal(frame.source, kind);
+      assert.equal(frame.adapter, 'Windows.Graphics.Capture');
+      assert.ok(frame.width >= 600 && frame.height >= 420);
+      const crop = { x: Math.floor(frame.width / 2) - 8, y: Math.floor(frame.height / 2) - 8, width: 16, height: 16 };
+      marker = await page.js(`(async () => {
+        const fragment = await window.__TAURI_INTERNALS__.invoke('capture_crop', ${JSON.stringify({ captureId, rect: crop })});
+        const decoded = new Image();
+        decoded.src = fragment.url;
+        await decoded.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 16;
+        const context = canvas.getContext('2d');
+        context.drawImage(decoded, 0, 0);
+        const [red, green, blue, alpha] = context.getImageData(7, 7, 1, 1).data;
+        return alpha === 255 && blue < 120 && (${JSON.stringify(label)} === 'A' ? red > 170 && green < 120 : green > 150 && red < 120);
+      })()`);
+      assert.ok(marker, `Unexpected synthetic marker for frame ${label}`);
+      console.log(JSON.stringify({ frame: label, source: kind, adapter: frame.adapter,
+        size: [frame.width, frame.height], scale: frame.source_scale, crop, ...(monitor ? { monitor } : {}) }));
+    } finally {
+      if (watch) lines.off('line', watch);
+      await invoke(page, 'capture_cancel', { captureId }).catch(() => undefined);
+    }
+    await assert.rejects(invoke(page, 'capture_crop', { captureId, rect: shape }));
+  };
+  try {
+    await snapshot('A');
+    if (kind === 'window') {
+      target.stdin.write('next\n');
+      await snapshot('B');
+    }
+    console.log(`PASS selected synthetic ${kind}, native crop, and capture release`);
+  } finally {
+    if (target.exitCode === null) {
+      const exited = once(target, 'exit');
+      target.stdin.end('quit\n');
+      await Promise.race([exited, sleep(3_000, undefined, { ref: false })]);
+      if (target.exitCode === null) target.kill();
+    }
+    lines.close();
+  }
+}
 
 async function processTree(pid) {
   const command = `
@@ -228,6 +366,7 @@ async function windowTarget(label, match) {
 }
 
 try {
+  if (captureKind) await requireOwnCaptureSession();
   let llmPort = await localPort();
   if (option === '--chat') {
     stub = spawn(resolve(python), [join(fixtures, 'mock_lm.py'), '--port', '0'], {
@@ -258,7 +397,7 @@ try {
     assert.deepEqual(cast.slice(3), ['Йоруичи', 'Блэр']);
     await button(panel, '.cast button', 'Блэр');
     await waitFor(panel, 'Blair static Atelier portrait', `(() => {
-      const image = document.querySelector('.avatar__portrait[aria-label="Блэр"]');
+      const image = document.querySelector('.avatar__portrait[alt="Блэр"]');
       return image?.complete && image.naturalWidth > 0 && image.currentSrc.includes('blair_human-');
     })()`);
     const changed = await invoke(panel, 'update_profile', { character: 'yoruichi', changes: { look: 'storm' } });
@@ -268,39 +407,32 @@ try {
     assert.equal(profiles.find(({ id }) => id === 'blair').look, 'blair');
     console.log('PASS Yoruichi and Blair profiles, independent look settings and static Blair portrait');
   }
+  await invoke(panel, 'update_profile', { character: 'mira', changes: { view: '3d' } });
   await button(panel, '.cast button', 'Мира');
-  await button(panel, '.segment button', '2D');
-  await waitFor(panel, 'Mira portrait', has('.avatar__portrait[aria-label="Мира"]'));
-  await until('persisted Mira 2D profile', async () => {
+  await waitFor(panel, 'Mira portrait', has(miraPortrait));
+  await until('legacy Mira preference preserved', async () => {
     const profiles = await invoke(panel, 'get_profiles');
-    return profiles.some((profile) => profile.id === 'mira' && profile.view === '2d');
+    return profiles.some((profile) => profile.id === 'mira' && profile.view === '3d');
   });
   assert.equal((await invoke(panel, 'get_settings')).character, 'mira');
-  console.log('PASS main window, service IPC, character profiles, saved Mira portrait');
+  assert.equal(await panel.js(has('.stage canvas')), false);
+  console.log('PASS main window, five profiles and 2D portrait with a legacy view preference');
   if (checkAtelier) {
     const { product } = await panel.send('Browser.getVersion');
     await setMotionPreference(panel, 'no-preference');
     await checkAtelierFrame(panel, 'Atelier idle WebP', /\/idle-[^/]+\.webp$/);
-    await panel.js(`document.querySelector(${JSON.stringify(miraPortrait)})
-      .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    await button(panel, '.stage-actions button', 'Поздороваться');
     await checkAtelierFrame(panel, 'Atelier greeting WebP', /\/wave-[^/]+\.webp$/);
     await checkAtelierFrame(panel, 'Atelier return to idle', /\/idle-[^/]+\.webp$/);
     await setMotionPreference(panel, 'reduce');
     await checkAtelierFrame(panel, 'Atelier static PNG with reduced motion', /\/mira-[^/]+\.png$/);
     await setMotionPreference(panel, 'no-preference');
-    await button(panel, '.segment button', '3D');
-    const view = await waitFor(panel, 'Atelier 3D or portrait fallback', `(() => {
-      const canvas = document.querySelector('.avatar__canvas canvas');
-      if (canvas?.width && canvas.height && canvas.getContext('webgl2')) return 'WebGL2';
-      if (document.querySelector('.stage-message')?.textContent.includes('WebGL 2 недоступен')) return 'portrait fallback';
-      return false;
-    })()`);
-    await button(panel, '.segment button', '2D');
     await checkAtelierFrame(panel, 'Atelier 2D restored', /\/idle-[^/]+\.webp$/);
-    console.log(`PASS Atelier idle, greeting, reduced motion, and 3D switch (${view}; ${product})`);
+    console.log(`PASS Atelier idle, greeting and reduced motion (${product})`);
   }
   const serviceIds = option === '--system-close' ? await sidecars(launcher.pid) : [];
   if (option === '--system-close') assert.ok(serviceIds.length, 'Expected a running packaged service');
+  if (captureKind) await verifyCapture(panel, captureKind, launcher.pid);
 
   if (stub) {
     await waitFor(panel, 'fixture model', "document.querySelector('.model-controls select')?.value === 'fixture-vision'");
@@ -325,24 +457,25 @@ try {
 
   if (option === '--performance') {
     await measure(panel, launcher.pid, '2D');
-    await button(panel, '.segment button', '3D');
-    await waitFor(panel, '3D renderer or fallback', `${has('.avatar__canvas canvas')} || ${has('.stage-message')}`);
-    if (await panel.js(has('.avatar__canvas canvas'))) await measure(panel, launcher.pid, '3D');
-    else console.log('3D unavailable; portrait fallback visible');
-    await button(panel, '.segment button', '2D');
-    await waitFor(panel, '2D portrait after measurement', has('.avatar__portrait[aria-label="Мира"]'));
+  }
+  if (option === '--focus') {
+    const { stdout } = await run(resolve(python), [join(fixtures, 'windows_native.py'), 'baseline', String(launcher.pid)], {
+      windowsHide: true, timeout: 8_000,
+    });
+    console.log('PASS native overlay input baseline:', stdout.trim());
   }
 
   let overlay;
   for (let cycle = 0; cycle < 10; cycle++) {
-    await button(panel, '.topbar button', 'Компактно');
+    await button(panel, '.topbar button', 'Наблюдение');
     overlay ??= await windowTarget('overlay window', (target) => target.type === 'page' && target.url.endsWith('/overlay.html'));
-    await waitFor(overlay, 'compact 2D render', has('.compact .avatar__portrait[aria-label="Мира"]'));
+    await waitFor(overlay, '2D observation render', has(`.overlay ${miraPortrait}`));
+    assert.equal(await overlay.js(has('button, canvas, header, .compact-line')), false);
     if (cycle === 0) {
       if (checkAtelier) {
         await setMotionPreference(overlay, 'no-preference');
-        await checkAtelierFrame(overlay, 'Atelier compact idle WebP', /\/idle-[^/]+\.webp$/);
-        console.log('PASS Atelier animated WebP in the compact WebView');
+        await checkAtelierFrame(overlay, 'Atelier observation idle WebP', /\/idle-[^/]+\.webp$/);
+        console.log('PASS Atelier animated WebP in the observation WebView');
       }
       if (option === '--focus') {
         const { stdout } = await run(resolve(python), [join(fixtures, 'windows_native.py'), 'focus', String(launcher.pid)], {
@@ -355,11 +488,11 @@ try {
       await waitFor(panel, 'hidden panel renderer stopped', `!${has('.avatar')}`);
       if (option === '--performance') await measure(panel, launcher.pid, 'hidden');
     }
-    await invoke(overlay, 'overlay_open_panel');
-    await waitFor(panel, 'panel reopened', has('.avatar__portrait[aria-label="Мира"]'));
+    await invoke(panel, 'set_window_mode', { mode: 'panel' });
+    await waitFor(panel, 'panel reopened', has(miraPortrait));
     await waitFor(overlay, 'overlay render stopped', `!${has('.avatar')}`);
   }
-  console.log('PASS ten compact / panel cycles and a hidden transition, overlay IPC and release of its DOM renderer');
+  console.log('PASS ten observation / panel cycles and a hidden transition, including renderer shutdown');
 
   const exited = once(launcher, 'exit');
   if (option === '--system-close') {

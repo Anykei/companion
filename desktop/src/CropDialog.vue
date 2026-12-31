@@ -3,9 +3,10 @@ import { onBeforeUnmount, onMounted, ref } from 'vue';
 import type { Attachment } from './domain';
 import { checkImageSize, cropRectangle, extractCrop, sourcePoint } from './image';
 import type { Point, Rectangle, Size } from './image';
-import { errorText } from './ipc';
+import { errorText, ipc } from './ipc';
+import type { NativeCapture } from './ipc';
 
-const props = defineProps<{ source: Blob; label: string }>();
+const props = defineProps<{ source: Blob; label: string; capture?: NativeCapture }>();
 const emit = defineEmits<{ complete: [Attachment]; cancel: [] }>();
 const dialog = ref<HTMLDialogElement>();
 const image = ref<HTMLImageElement>();
@@ -14,6 +15,7 @@ const selection = ref<Rectangle>();
 const preview = ref<Attachment>();
 const busy = ref(false);
 const error = ref('');
+const actualSize = ref(false);
 const url = URL.createObjectURL(props.source);
 let anchor: Point | undefined;
 let pointerId: number | undefined;
@@ -24,7 +26,8 @@ onBeforeUnmount(() => { disposed = true; URL.revokeObjectURL(url); });
 
 function loaded() {
   if (!image.value) return;
-  const { naturalWidth: width, naturalHeight: height } = image.value;
+  const width = props.capture?.width ?? image.value.naturalWidth;
+  const height = props.capture?.height ?? image.value.naturalHeight;
   try {
     checkImageSize(width, height);
     size.value = { width, height };
@@ -72,10 +75,21 @@ async function prepare() {
   busy.value = true;
   error.value = '';
   try {
-    const fragment = await extractCrop(image.value, selection.value, props.label);
+    const fragment = props.capture
+      ? { ...await ipc.captureCrop(props.capture.capture_id, selection.value), label: props.label }
+      : await extractCrop(image.value, selection.value, props.label);
     if (!disposed) preview.value = fragment;
   } catch (reason) { if (!disposed) error.value = errorText(reason); }
   finally { if (!disposed) busy.value = false; }
+}
+
+function revise() {
+  if (!preview.value) {
+    emit('cancel');
+    return;
+  }
+  actualSize.value = false;
+  preview.value = undefined;
 }
 </script>
 
@@ -99,22 +113,25 @@ async function prepare() {
         }"></div>
       </div>
     </div>
-    <div v-if="preview" class="crop-surface crop-result">
+    <div v-if="preview" class="crop-surface crop-result" :class="{ 'crop-result--actual': actualSize }">
       <img :src="preview.url" alt="Фрагмент, который будет приложен к сообщению" />
     </div>
     <div v-if="!preview && size" class="crop-coordinates">
       <button class="quiet" type="button" @click="full">Выбрать весь кадр</button>
-      <template v-if="selection">
-        <label v-for="(label, key) in { x: 'Слева', y: 'Сверху', width: 'Ширина', height: 'Высота' }" :key="key">
-          {{ label }} <input type="number" :value="selection[key]" :min="key === 'x' || key === 'y' ? 0 : 1"
-            :max="key === 'x' || key === 'width' ? size.width : size.height" :disabled="busy" @change="edit(key, $event)" />
-        </label>
-      </template>
+      <label v-for="(label, key) in { x: 'Слева', y: 'Сверху', width: 'Ширина', height: 'Высота' }" :key="key">
+        {{ label }} <input type="number" :value="selection?.[key]" :min="key === 'x' || key === 'y' ? 0 : 1"
+          :max="key === 'x' || key === 'width' ? size.width : size.height" :disabled="busy || !selection" @change="edit(key, $event)" />
+      </label>
     </div>
-    <p v-if="preview" class="subtle">{{ preview.width }} × {{ preview.height }} пикселей · {{ Math.ceil(preview.bytes / 1024) }} КиБ</p>
+    <p v-if="capture" class="subtle">{{ label }} · {{ capture.adapter }} · {{ capture.width }} × {{ capture.height }} пикселей<span
+      v-if="capture.source_scale !== null"> · масштаб {{ Math.round(capture.source_scale * 100) }}%</span></p>
+    <div v-if="preview" class="crop-coordinates">
+      <p class="subtle">{{ preview.width }} × {{ preview.height }} пикселей · {{ Math.ceil(preview.bytes / 1024) }} КиБ</p>
+      <button class="quiet" type="button" :aria-pressed="actualSize" @click="actualSize = !actualSize">Масштаб 1:1</button>
+    </div>
     <p v-if="error" class="notice" role="alert">{{ error }}</p>
     <footer class="dialog-actions">
-      <button class="quiet" type="button" @click="preview ? preview = undefined : emit('cancel')">{{ preview ? 'Изменить область' : 'Отмена' }}</button>
+      <button class="quiet" type="button" @click="revise">{{ preview ? 'Изменить область' : 'Отмена' }}</button>
       <button v-if="preview" class="primary" type="button" @click="emit('complete', preview)">Подтвердить фрагмент</button>
       <button v-else class="primary" type="button" :disabled="!selection || busy" @click="prepare">{{ busy ? 'Подготовка…' : 'Предпросмотр фрагмента' }}</button>
     </footer>
@@ -126,6 +143,8 @@ async function prepare() {
 .crop-surface { display: grid; place-items: center; border: 1px solid var(--line); background: #10191c; border-radius: 12px; min-height: 120px; }
 .crop-image { position: relative; overflow: hidden; max-width: 100%; touch-action: none; cursor: crosshair; }
 .crop-surface img { display: block; max-width: 100%; max-height: min(49vh, 550px); object-fit: contain; }
+.crop-result--actual { display: block; max-height: min(49vh, 550px); overflow: auto; }
+.crop-result--actual img { max-width: none; max-height: none; }
 .crop-selection { position: absolute; border: 2px solid #71edd4; box-shadow: 0 0 0 100vmax #0811129c; pointer-events: none; }
 .crop-coordinates { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 12px 0; }
 .crop-coordinates label { display: flex; flex-direction: column; font-size: .79rem; }

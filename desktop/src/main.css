@@ -60,10 +60,9 @@ button.quiet, .primary, .example, .tabs button, .segment button, .cast button {
 .stage::before { content: ''; position: absolute; z-index: -1; width: 75%; aspect-ratio: 1; border-radius: 50%; border: 1px solid #b5d7c436; left: 12.5%; top: 14%; }
 .stage > .avatar { position: absolute; inset: 0; }
 .stage-controls { position: absolute; top: 12px; left: 12px; right: 12px; z-index: 1; display: flex; justify-content: space-between; gap: 8px; }
-.segment { display: flex; align-items: center; gap: 2px; padding: 2px; background: #121b22bf; border-radius: 9px; }
-.segment button { padding: 4px 8px; background: transparent; color: var(--text); font-size: .79rem; }
-.segment button[aria-pressed='true'] { background: #c5f3df; color: var(--mint-ink); }
+.stage-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .stage-edit.quiet { background: #121b22bf; font-size: .8rem; }
+.stage-edit.quiet[aria-pressed='true'] { background: #c5f3df; color: var(--mint-ink); }
 .stage-message { position: absolute; z-index: 1; max-width: 88%; bottom: 10px; margin: auto; padding: 7px 10px; border-radius: 8px; background: #131f23ed; color: #d6efe6; text-align: center; font-size: .86rem; }
 .stage-placeholder { max-width: 220px; text-align: center; color: var(--subtle); }
 .character-info { position: relative; padding: 16px 17px 12px; }

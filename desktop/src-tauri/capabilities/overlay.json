@@ -1,9 +1,9 @@
 {
   "identifier": "overlay",
-  "description": "Read-only rendering data and compact window controls",
+  "description": "Rendering data and initialization for the observation window",
   "windows": ["overlay"],
   "permissions": [
     "core:event:allow-listen", "core:event:allow-unlisten",
-    "allow-overlay-snapshot", "allow-overlay-open-panel", "allow-overlay-drag"
+    "allow-overlay-snapshot", "allow-overlay-ready"
   ]
 }

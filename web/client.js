@@ -47,8 +47,7 @@ function toggle() {
   $("send").title = running ? "Остановить" : "Отправить";
   $("send").setAttribute("aria-label", $("send").title);
   document.querySelectorAll("nav button,.suggestions button,.reactions button").forEach(el => el.disabled = locked || !!draft);
-  for (const id of ["customize","bondButton","view2d"]) $(id).disabled = locked;
-  $("view3d").disabled = locked || !lookOf(draft || profile()).animated;
+  for (const id of ["customize","bondButton"]) $(id).disabled = locked;
   $("editor").inert = saving;
 }
 function displayMessage(m) {

@@ -1,18 +1,33 @@
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import { actionDuration, isAnimatedLook } from '../../web/atelier/assets.js';
+import { createDirector, samePlayback } from './director';
+import type { AnimationFrame, Clip, Gesture, PublicTurn } from './director';
 import { avatarSettings, buildMessages, greeting, newConversation, phraseVote } from './domain';
 import type { Attachment, Conversation, Exchange } from './domain';
-import { checkImageFile, fromCapture } from './image';
+import { checkImageFile, fromCapturePreview } from './image';
 import { errorText, ipc } from './ipc';
-import type { Character, CharacterId, Diagnostics, Mode, Mood, OverlayState, Profile, Settings, Vision, Vote } from './types';
+import type { CaptureKind, CaptureSourceChoice, NativeCapture } from './ipc';
+import type { Character, CharacterId, Diagnostics, Mode, ModeEvent, Mood, OverlayState, Profile, Settings, Vision, Vote } from './types';
 
 type Choice = 'accept' | 'cancel' | 'alternative';
 interface Prompt { title: string; text: string; accept: string; alternative?: string }
-interface ImageSource { data: Blob; label: string; character: CharacterId; replace?: number }
-interface Run { id: string; character: CharacterId; stopping: boolean }
+interface ImageSource {
+  id: string;
+  data: Blob;
+  label: string;
+  character: CharacterId;
+  replace?: number;
+  capture?: NativeCapture;
+}
+interface CaptureTask { id: string; character: CharacterId; kind: CaptureKind; picking: boolean }
+interface Run { id: string; character: CharacterId; stopping: boolean; finished: boolean; started: number; publicTurn: PublicTurn }
 
 const defaultSettings = (): Settings => ({ character: 'nika', model: '', overlay_scale: 1, shortcut: '' });
 const intervalSeconds = (milliseconds: number) => `${(milliseconds / 1000).toFixed(2).replace('.', ',')} с`;
+const moodForClip: Record<Clip, Mood> = {
+  off: 'idle', still: 'idle', idle: 'idle', think: 'thinking', talk: 'talking',
+  point: 'point', wave: 'wave', joy: 'happy', shy: 'warm',
+};
 
 export function useDesktop() {
   const cast = ref<Character[]>([]);
@@ -39,33 +54,95 @@ export function useDesktop() {
   const modelBusy = ref(false);
   const loading = ref(false);
   const captureBusy = ref(false);
+  const captureSources = shallowRef<{ kind: CaptureKind; items: CaptureSourceChoice[] }>();
   const profileBusy = ref(false);
   const preparing = ref(false);
   const inputBusy = ref(false);
   const active = ref<Run>();
   const greetingText = ref('');
-  const overlayText = ref('');
-  const transientMood = ref<Mood>('idle');
+  const gesturesEnabled = ref(false);
+  const previewLook = ref<string>();
+  const previewMotion = ref<boolean>();
+  const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const reducedMotion = ref(motionPreference.matches);
+  const panelVisible = ref(!document.hidden);
+  const director = createDirector();
+  let epoch = director.reset();
+  let timerRun = 0;
+  const animation = shallowRef<AnimationFrame>({ epoch, requestId: null, serial: 0, clip: 'off', cue: 'none' });
   const pendingCrop = ref<ImageSource>();
   const prompt = ref<Prompt>();
   let promptAnswer: ((choice: Choice) => void) | undefined;
   let queue: ImageSource[] = [];
+  let captureTask: CaptureTask | undefined;
+  let inputGeneration = 0;
   let settingsVersion = 0;
   let settingsWrite = Promise.resolve();
   let modeListener: (() => void) | undefined;
   let serviceListener: (() => void) | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
-  let moodTimer: ReturnType<typeof setTimeout> | undefined;
-  let overlayTimer: ReturnType<typeof setTimeout> | undefined;
+  let greetingTimer: ReturnType<typeof setTimeout> | undefined;
+  let animationTimer: ReturnType<typeof setTimeout> | undefined;
+  let overlayPublish = Promise.resolve();
+  let modeEventVersion = 0;
   let ready = false;
   let disposed = false;
 
-  const mood = computed<Mood>(() => {
-    if (active.value?.character !== settings.value.character) return transientMood.value;
-    const last = chat.value.exchanges.at(-1);
-    if (last?.state === 'thinking' || last?.state === 'talking') return last.state;
-    return transientMood.value;
-  });
+  const mood = computed<Mood>(() => moodForClip[animation.value.clip]);
+  const sceneLook = computed(() => (mode.value === 'panel' ? previewLook.value : undefined)
+    ?? profile.value?.look ?? settings.value.character);
+  const sceneMotion = computed(() => (mode.value === 'panel' ? previewMotion.value : undefined) ?? profile.value?.motion ?? false);
+
+  function sampleAnimation(now = performance.now()) {
+    clearTimeout(animationTimer);
+    const run = ++timerRun;
+    if (disposed) return;
+    const { epoch, requestId, serial, clip, cue, nextAt, pointed, changed } = director.sample(now);
+    if (requestId && active.value?.id === requestId && pointed) active.value.publicTurn.pointed = true;
+    if (changed || cue !== animation.value.cue) animation.value = { epoch, requestId, serial, clip, cue };
+    if (nextAt === undefined) return;
+    const ticket = { epoch, requestId, serial, run };
+    animationTimer = setTimeout(() => {
+      if (samePlayback(ticket, { ...animation.value, run: timerRun })) sampleAnimation();
+    }, Math.max(0, nextAt - performance.now()));
+  }
+
+  function animationDisplay() {
+    const hide = mode.value === 'hidden' || (mode.value === 'panel' && !panelVisible.value);
+    director.display({ hide, reduce: reducedMotion.value || !sceneMotion.value || !isAnimatedLook(sceneLook.value) });
+    if (mode.value !== 'panel' || hide || reducedMotion.value || !sceneMotion.value || !isAnimatedLook(sceneLook.value)) {
+      gesturesEnabled.value = false;
+    }
+    sampleAnimation();
+  }
+
+  function resetAnimationScene() {
+    epoch = director.reset();
+    const run = active.value;
+    if (run?.character === settings.value.character && !run.stopping && !run.finished) {
+      director.begin(epoch, run.id, run.started, run.publicTurn);
+    }
+    gesturesEnabled.value = false;
+    animationDisplay();
+  }
+
+  function animate(action: Gesture) {
+    if (director.touch(epoch, performance.now(), action, actionDuration(moodForClip[action]))) sampleAnimation();
+  }
+
+  function gesture(action: Gesture) {
+    if (gesturesEnabled.value && mode.value === 'panel') animate(action);
+  }
+
+  function setGesturesEnabled(enabled: boolean) {
+    gesturesEnabled.value = enabled && mode.value === 'panel' && panelVisible.value
+      && !reducedMotion.value && sceneMotion.value && isAnimatedLook(sceneLook.value);
+  }
+
+  function setPreviewLook(look?: string, motion?: boolean) {
+    previewLook.value = look;
+    previewMotion.value = motion;
+  }
 
   function ask(data: Prompt): Promise<Choice> {
     if (promptAnswer) return Promise.resolve('cancel');
@@ -144,32 +221,25 @@ export function useDesktop() {
     return settingsWrite;
   }
 
-  function clearMood() {
-    clearTimeout(moodTimer);
-    transientMood.value = 'idle';
+  function clearGreeting() {
+    clearTimeout(greetingTimer);
     greetingText.value = '';
-    overlayText.value = '';
-  }
-
-  function showMood(next: Mood, text = '', duration = 2600) {
-    clearTimeout(moodTimer);
-    transientMood.value = next;
-    overlayText.value = text;
-    moodTimer = setTimeout(clearMood, duration);
   }
 
   function greet(item = profile.value) {
     if (!item || active.value?.character === item.id) return;
+    clearGreeting();
     greetingText.value = greeting(item);
-    showMood('wave', greetingText.value, 3300);
+    greetingTimer = setTimeout(clearGreeting, 3300);
+    animate('wave');
   }
 
   function point() {
-    if (active.value?.character !== settings.value.character) showMood('point', '', actionDuration('point'));
+    if (active.value?.character !== settings.value.character) animate('point');
   }
 
   function choose(characterId: CharacterId) {
-    clearMood();
+    clearGreeting();
     void updateSettings({ character: characterId });
   }
 
@@ -192,10 +262,11 @@ export function useDesktop() {
     if (item.state !== 'complete' || !profiles[characterId]?.auto || profileBusy.value) return;
     profileBusy.value = true;
     const feedback = item.feedback === vote ? 'none' : vote;
+    const sceneEpoch = epoch;
     try {
       profiles[characterId] = await ipc.react(characterId, item.id, feedback);
       item.feedback = feedback;
-      if (characterId === settings.value.character && feedback === 'warm') showMood('warm');
+      if (sceneEpoch === epoch && characterId === settings.value.character && feedback === 'warm') animate('shy');
     } catch (error) { announce(errorText(error)); }
     finally { profileBusy.value = false; }
   }
@@ -254,7 +325,7 @@ export function useDesktop() {
     const conversation = conversations[characterId];
     const question = conversation.draft.trim();
     const modelId = model.value;
-    if (!question || !modelId || active.value || preparing.value || pendingCrop.value || inputBusy.value || profileBusy.value) return;
+    if (!question || !modelId || active.value || preparing.value || pendingCrop.value || inputBusy.value || profileBusy.value || captureBusy.value) return;
     preparing.value = true;
     try {
       const choice = conversation.attachments.length ? await approveImages(modelId) : 'text';
@@ -268,15 +339,17 @@ export function useDesktop() {
     const messages = buildMessages(conversation.exchanges, question);
     const item = reactive<Exchange>({ id, question, answer: '', attachmentCount: attachments.length, state: 'thinking' });
     const start = performance.now();
-    let first = 0;
+    let first: number | null = null;
     let terminal = false;
     let done = false;
     let cancelled = false;
     let failure = '';
     let receivedTerminal: (() => void) | undefined;
     const terminalEvent = new Promise<void>((resolve) => { receivedTerminal = resolve; });
-    clearMood();
-    active.value = { id, character: characterId, stopping: false };
+    if (characterId === settings.value.character) clearGreeting();
+    active.value = { id, character: characterId, stopping: false, finished: false, started: start,
+      publicTurn: { first: null, last: null, pointed: false } };
+    if (characterId === settings.value.character && director.begin(epoch, id, start)) sampleAnimation(start);
     conversation.notice = '';
     conversation.draft = '';
     if (withImages) conversation.attachments = [];
@@ -287,15 +360,23 @@ export function useDesktop() {
         if (terminal || task?.id !== id || event.request_id !== id) return;
         if (event.cancelled || event.error || event.done) {
           terminal = true;
+          task.finished = true;
           done = event.done === true && !task.stopping;
           cancelled = event.cancelled === true || task.stopping;
           failure = event.error ?? '';
+          if (director.end(epoch, id)) sampleAnimation();
           receivedTerminal?.();
-        } else if (event.delta && !task.stopping) {
-          if (!first) first = performance.now();
-          item.state = 'talking';
+        } else if (typeof event.delta === 'string' && !task.stopping) {
           item.answer += event.delta;
-          if (characterId === settings.value.character) overlayText.value = item.answer.slice(-146);
+          if (event.delta.trim()) {
+            const now = performance.now();
+            first ??= now;
+            item.state = 'talking';
+            task.publicTurn.first ??= now;
+            task.publicTurn.last = now;
+            if (director.data(epoch, id, now, event.delta)
+                && animation.value.clip !== 'off' && animation.value.clip !== 'still') sampleAnimation(now);
+          }
         }
       });
       if (!terminal) {
@@ -308,12 +389,12 @@ export function useDesktop() {
     } catch (error) { failure = errorText(error); }
 
     terminal = true;
+    if (director.end(epoch, id)) sampleAnimation();
 
     const stopping = active.value?.id === id && active.value.stopping;
     if (done && item.answer.trim()) {
       item.state = 'complete';
-      item.timing = `До первого фрагмента ${intervalSeconds(first - start)} · Всего ${intervalSeconds(performance.now() - start)}`;
-      if (characterId === settings.value.character) showMood('happy', item.answer.slice(-146));
+      item.timing = `До первого фрагмента ${intervalSeconds((first ?? start) - start)} · Всего ${intervalSeconds(performance.now() - start)}`;
       const vote = phraseVote(question);
       if (vote && profiles[characterId]?.auto) await react(characterId, item, vote);
     } else {
@@ -321,7 +402,6 @@ export function useDesktop() {
       conversation.notice = item.state === 'cancelled' ? 'Ответ остановлен.' : failure || 'Поток оборвался. Повтори запрос.';
       conversation.draft = question;
       if (withImages) conversation.attachments = attachments;
-      if (characterId === settings.value.character) clearMood();
     }
     if (active.value?.id === id) active.value = undefined;
     if (failure) void healthCheck();
@@ -329,10 +409,16 @@ export function useDesktop() {
 
   async function stop() {
     const task = active.value;
-    if (!task || task.stopping) return;
+    if (!task || task.stopping || task.finished) return;
     task.stopping = true;
+    if (director.end(epoch, task.id)) sampleAnimation();
     try { await ipc.stopChat(task.id); }
-    catch (error) { task.stopping = false; announce(errorText(error)); }
+    catch (error) {
+      task.stopping = false;
+      if (active.value?.id === task.id && !task.finished && settings.value.character === task.character
+          && director.begin(epoch, task.id, task.started, task.publicTurn)) sampleAnimation();
+      announce(errorText(error));
+    }
   }
 
   async function clearChat() {
@@ -344,54 +430,126 @@ export function useDesktop() {
 
   function nextCrop() { pendingCrop.value = queue.shift(); }
 
-  async function addFiles(files: FileList | File[], replacement?: number) {
+  async function addFiles(files: FileList | File[], replacement?: number, kind: 'import' | 'paste' = 'import') {
     const id = settings.value.character;
     if (inputBusy.value || pendingCrop.value || active.value?.character === id || captureBusy.value || preparing.value) return;
     const available = replacement === undefined ? 2 - chat.value.attachments.length : 1;
     if (available < 1) return announce('В чат можно добавить до двух фрагментов.');
     const items = Array.from(files);
     if (items.length > available) return announce('Выбери до двух изображений с учётом уже добавленных фрагментов.');
+    const generation = ++inputGeneration;
     inputBusy.value = true;
     actionError.value = '';
     try {
+      const validated: ImageSource[] = [];
       for (const file of items) {
         await checkImageFile(file);
-        queue.push({ data: file, label: file.name || 'Вставленный снимок', character: id, replace: replacement });
+        if (generation !== inputGeneration) return;
+        const label = kind === 'paste' ? 'Из буфера обмена' : file.name || 'Импортированный файл';
+        validated.push({ id: crypto.randomUUID(), data: file, label, character: id, replace: replacement });
       }
+      queue = validated;
       nextCrop();
-    } catch (error) { queue = []; announce(errorText(error)); }
-    finally { inputBusy.value = false; }
+    } catch (error) {
+      if (generation === inputGeneration) announce(errorText(error));
+    } finally {
+      if (generation === inputGeneration) inputBusy.value = false;
+    }
   }
 
-  async function capture() {
-    const id = settings.value.character;
-    if (captureBusy.value || pendingCrop.value || inputBusy.value || active.value?.character === id || preparing.value || chat.value.attachments.length >= 2) return;
+  async function capture(kind: CaptureKind) {
+    const character = settings.value.character;
+    if (mode.value !== 'panel' || captureBusy.value || pendingCrop.value || inputBusy.value ||
+        active.value?.character === character || preparing.value || chat.value.attachments.length >= 2) return;
+    const task = { id: crypto.randomUUID(), character, kind, picking: false };
+    captureTask = task;
     actionError.value = '';
     captureBusy.value = true;
     try {
       await getDiagnostics();
-      const needsConsent = diagnostics.value?.capture_may_save_file === true;
-      if (needsConsent && await ask({ title: 'Открыть системный захват?',
-        text: 'Системный портал может сохранить снимок в файл. Выбери источник в диалоге портала.', accept: 'Продолжить' }) !== 'accept') return;
-      const result = await ipc.capture(needsConsent);
-      const data = fromCapture(result.data_url);
-      await checkImageFile(data, true);
-      queue = [{ data, label: 'Снимок', character: id }];
+      if (captureTask !== task) return;
+      const supported = kind === 'window' ? diagnostics.value?.capture_window : diagnostics.value?.capture_display;
+      if (!supported) throw new Error(diagnostics.value?.capture_detail || 'Захват недоступен. Можно импортировать файл или вставить изображение.');
+      if (!diagnostics.value?.capture_requires_source) {
+        await takeCapture(task);
+        return;
+      }
+      const items = await ipc.captureSources(task.id, kind);
+      if (captureTask !== task) return;
+      if (!items.length) throw new Error(kind === 'window' ? 'Нет доступных видимых окон.' : 'Нет доступных дисплеев.');
+      task.picking = true;
+      captureSources.value = { kind, items };
+    } catch (error) {
+      if (captureTask === task) {
+        cancelCapture();
+        announce(errorText(error));
+      }
+    }
+  }
+
+  function selectCaptureSource(id: string) {
+    const task = captureTask;
+    if (!task?.picking || !captureSources.value?.items.some((item) => item.id === id)) return;
+    task.picking = false;
+    captureSources.value = undefined;
+    void takeCapture(task, id);
+  }
+
+  async function takeCapture(task: CaptureTask, sourceId?: string) {
+    try {
+      const { preview_data_url, ...native } = await ipc.capture(task.id, task.kind, sourceId);
+      if (captureTask !== task) return;
+      if (native.capture_id !== task.id || native.source !== task.kind) throw new Error('Получен кадр другого источника.');
+      const data = fromCapturePreview(preview_data_url);
+      const label = task.kind === 'window' ? 'Снимок окна' : 'Снимок дисплея';
+      queue = [{ id: task.id, data, label, character: task.character, capture: native }];
       nextCrop();
-    } catch (error) { announce(errorText(error)); }
-    finally { captureBusy.value = false; }
+    } catch (error) {
+      if (captureTask !== task) return;
+      cancelCapture();
+      const message = errorText(error);
+      if (message !== 'Захват отменён.') announce(message);
+    } finally {
+      if (captureTask === task) {
+        captureTask = undefined;
+        captureBusy.value = false;
+      }
+    }
+  }
+
+  function releaseCapture(id: string) {
+    void ipc.captureCancel(id).catch(() => undefined);
+  }
+
+  function cancelCapture() {
+    if (captureTask) releaseCapture(captureTask.id);
+    captureTask = undefined;
+    captureSources.value = undefined;
+    captureBusy.value = false;
   }
 
   function acceptCrop(fragment: Attachment) {
     const source = pendingCrop.value;
-    if (!source) return;
+    if (!source || source.character !== settings.value.character) return;
     const list = conversations[source.character].attachments;
     if (source.replace !== undefined) list.splice(source.replace, 1, fragment);
     else if (list.length < 2) list.push(fragment);
+    if (source.capture) releaseCapture(source.id);
     nextCrop();
   }
 
-  function cancelCrop() { queue = []; pendingCrop.value = undefined; }
+  function cancelCrop() {
+    if (pendingCrop.value?.capture) releaseCapture(pendingCrop.value.id);
+    queue = [];
+    pendingCrop.value = undefined;
+  }
+
+  function invalidateImages() {
+    inputGeneration++;
+    inputBusy.value = false;
+    cancelCapture();
+    cancelCrop();
+  }
 
   function reorder(index: number, offset: number) {
     const list = chat.value.attachments;
@@ -406,17 +564,30 @@ export function useDesktop() {
     const current = profile.value;
     if (!current) return;
     const avatar = avatarSettings(current);
-    const view = isAnimatedLook(avatar.look ?? avatar.id) ? current.view : '2d';
-    return { avatar, name: current.name, view,
-      mood: mood.value, text: overlayText.value, scale: settings.value.overlay_scale };
+    return { avatar, name: current.name, view: '2d', mood: mood.value, animation: animation.value,
+      scale: settings.value.overlay_scale };
   });
+
+  function publishOverlay(state: OverlayState) {
+    overlayPublish = overlayPublish.catch(() => undefined).then(() => {
+      if (!disposed) return ipc.publish(state);
+    });
+    return overlayPublish;
+  }
+
+  function handleMode(event: ModeEvent) {
+    modeEventVersion++;
+    mode.value = event.mode;
+    if (event.detail) announce(event.detail);
+  }
 
   async function setMode(next: Mode) {
     actionError.value = '';
     try {
-      if (next === 'observe' && overlayState.value) await ipc.publish(overlayState.value);
-      await ipc.mode(next);
-      mode.value = next;
+      if (next === 'observe' && overlayState.value) await publishOverlay(overlayState.value);
+      const version = modeEventVersion;
+      const result = await ipc.mode(next);
+      if (modeEventVersion === version) handleMode(result);
       await getDiagnostics();
     } catch (error) { announce(errorText(error)); }
   }
@@ -439,15 +610,21 @@ export function useDesktop() {
   }
 
   watch(model, (id) => void refreshCapability(id));
+  watch([() => settings.value.character, mode], invalidateImages, { flush: 'sync' });
+  watch([() => settings.value.character, sceneLook], resetAnimationScene, { flush: 'sync' });
+  watch([mode, sceneMotion, reducedMotion, panelVisible], animationDisplay, { immediate: true, flush: 'sync' });
   watch(overlayState, (state) => {
-    clearTimeout(overlayTimer);
-    if (!state) return;
-    overlayTimer = setTimeout(() => { void ipc.publish(state).catch(() => undefined); }, 75);
+    if (state) void publishOverlay(state).catch(() => undefined);
   });
+
+  function updateVisibility() { panelVisible.value = !document.hidden; }
+  function updateMotionPreference(event: MediaQueryListEvent) { reducedMotion.value = event.matches; }
 
   onMounted(() => {
     void initialize();
-    void ipc.onMode('main', (event) => { mode.value = event.mode; }).then((listener) => {
+    document.addEventListener('visibilitychange', updateVisibility);
+    motionPreference.addEventListener('change', updateMotionPreference);
+    void ipc.onMode('main', handleMode).then((listener) => {
       if (disposed) listener();
       else modeListener = listener;
     }).catch(() => undefined);
@@ -460,18 +637,23 @@ export function useDesktop() {
 
   onBeforeUnmount(() => {
     disposed = true;
+    invalidateImages();
     modeListener?.();
     serviceListener?.();
+    document.removeEventListener('visibilitychange', updateVisibility);
+    motionPreference.removeEventListener('change', updateMotionPreference);
     clearInterval(heartbeat);
-    clearTimeout(moodTimer);
-    clearTimeout(overlayTimer);
+    clearGreeting();
+    clearTimeout(animationTimer);
     answerPrompt('cancel');
   });
 
   return {
     cast, profiles, profile, character, chat, settings, diagnostics, mode, models, model, modelError, serviceError, actionError, vision,
-    active, loading, modelBusy, captureBusy, profileBusy, preparing, inputBusy, greetingText, mood, pendingCrop, prompt,
+    active, loading, modelBusy, captureBusy, profileBusy, preparing, inputBusy, greetingText, mood, animation, pendingCrop, prompt,
+    gesturesEnabled, setGesturesEnabled, gesture, setPreviewLook,
     answerPrompt, ask, announce, initialize, getDiagnostics, loadModels, choose, greet, point, submit, stop, clearChat, saveProfile, react,
-    addFiles, capture, acceptCrop, cancelCrop, reorder, setMode, updateSettings, markCapability, verifyVision, configureShortcut, position, quit,
+    addFiles, capture, captureSources, selectCaptureSource, cancelCapture, acceptCrop, cancelCrop, reorder, setMode,
+    updateSettings, markCapability, verifyVision, configureShortcut, position, quit,
   };
 }

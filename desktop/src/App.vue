@@ -2,13 +2,14 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { isAnimatedLook, stillUrl } from '../../web/atelier/assets.js';
 import Avatar from './Avatar.vue';
+import CaptureSourceDialog from './CaptureSourceDialog.vue';
 import ConfirmDialog from './ConfirmDialog.vue';
 import CropDialog from './CropDialog.vue';
 import ProfileEditor from './ProfileEditor.vue';
 import SystemSettings from './SystemSettings.vue';
 import { avatarSettings, levels, previewLevel } from './domain';
 import { useDesktop } from './useDesktop';
-import type { CharacterId, Profile, View, Vote } from './types';
+import type { CharacterId, Profile, Vote } from './types';
 
 const state = reactive(useDesktop());
 const page = ref<'chat' | 'profile' | 'system'>('chat');
@@ -24,9 +25,6 @@ const hasAnimatedLook = computed(() => {
   const avatar = displayAvatar.value;
   return avatar !== undefined && isAnimatedLook(avatar.look ?? avatar.id);
 });
-const displayView = computed<View>(() => hasAnimatedLook.value ? visibleProfile.value?.view ?? '2d' : '2d');
-const showWebglError = ref(false);
-const retry3d = ref(0);
 const fileInput = ref<HTMLInputElement>();
 const thread = ref<HTMLElement>();
 const questionInput = ref<HTMLTextAreaElement>();
@@ -46,13 +44,6 @@ function closePage() { page.value = 'chat'; draft.value = undefined; }
 function system() { draft.value = undefined; page.value = page.value === 'system' ? 'chat' : 'system'; }
 
 function choose(id: CharacterId) { closePage(); state.choose(id); }
-
-async function setView(view: View) {
-  if (!visibleProfile.value || !hasAnimatedLook.value) return;
-  if (view === '3d') { retry3d.value++; showWebglError.value = false; }
-  if (draft.value) draft.value.view = view;
-  else if (state.profile?.view !== view) await state.saveProfile(visibleProfile.value.id, { view });
-}
 
 async function persist() {
   const next = draft.value;
@@ -81,7 +72,7 @@ function fileChange(event: Event) {
   const node = event.target as HTMLInputElement;
   const selected = Array.from(node.files ?? []);
   node.value = '';
-  if (selected.length) void state.addFiles(selected, replacement.value);
+  if (selected.length) void state.addFiles(selected, replacement.value, 'import');
   replacement.value = undefined;
 }
 
@@ -90,12 +81,12 @@ function paste(event: ClipboardEvent) {
   const files = event.clipboardData?.files;
   if (files?.length) {
     event.preventDefault();
-    void state.addFiles(files);
+    void state.addFiles(files, undefined, 'paste');
   }
 }
 
 function shortcut(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || event.defaultPrevented || state.pendingCrop || state.prompt) return;
+  if (event.key !== 'Escape' || event.defaultPrevented || state.pendingCrop || state.captureSources || state.prompt) return;
   event.preventDefault();
   if (page.value !== 'chat') closePage();
   else if (state.profile) void state.setMode('observe');
@@ -125,7 +116,8 @@ watch(() => [state.character?.id, target.value?.id, target.value?.answer, target
     void nextTick(() => { node.scrollTop = node.scrollHeight; });
   }
 });
-watch([() => state.character?.id, () => displayAvatar.value?.look], () => { showWebglError.value = false; });
+watch([() => draft.value?.look ?? draft.value?.id, () => draft.value?.motion],
+  ([look, motion]) => state.setPreviewLook(look, motion));
 onMounted(() => { document.addEventListener('keydown', shortcut); document.addEventListener('paste', paste); });
 onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); document.removeEventListener('paste', paste); });
 </script>
@@ -135,7 +127,7 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
     <header class="topbar">
       <a class="brand" href="#dialogue" @click.prevent="closePage()"><span class="brand-mark" aria-hidden="true">✦</span>Companion Lab</a>
       <div class="topbar-actions">
-        <button class="quiet" type="button" title="Перейти в компактный режим" :disabled="!state.profile" @click="state.setMode('observe')">Компактно</button>
+        <button class="quiet" type="button" title="Показать героиню поверх окон" :disabled="!state.profile" @click="state.setMode('observe')">Наблюдение</button>
         <button class="quiet" type="button" title="Скрыть героиню и панель" @click="state.setMode('hidden')">Скрыть</button>
         <button class="quiet" type="button" :aria-pressed="page === 'system'" @click="system">Настройки</button>
       </div>
@@ -152,19 +144,19 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
       <aside class="character-card" aria-label="Героиня">
         <div class="stage" :class="state.character ? `stage--${state.character.id}` : ''">
           <div class="stage-controls" v-if="visibleProfile">
-            <div class="segment" role="group" aria-label="Вид героини">
-              <button type="button" :aria-pressed="displayView === '3d' && !showWebglError" :disabled="busyHere || !hasAnimatedLook" @click="setView('3d')">3D</button>
-              <button type="button" :aria-pressed="displayView === '2d' || showWebglError" :disabled="busyHere || !hasAnimatedLook" @click="setView('2d')">2D</button>
+            <div class="stage-actions">
+              <button type="button" class="quiet stage-edit" :disabled="busyHere" @click="state.greet(visibleProfile)">Поздороваться</button>
+              <button v-if="hasAnimatedLook" type="button" class="quiet stage-edit" :aria-pressed="state.gesturesEnabled"
+                :disabled="!visibleProfile.motion" @click="state.setGesturesEnabled(!state.gesturesEnabled)">Касания</button>
             </div>
             <button type="button" class="quiet stage-edit" :disabled="busyHere || page === 'profile'" @click="edit">Настроить</button>
           </div>
           <Avatar v-if="displayAvatar && visibleProfile" :key="state.character?.id" :settings="displayAvatar" :name="visibleProfile.name"
-            :view="displayView" :mood="state.mood" :active="state.mode === 'panel'" :retry="retry3d"
-            @greet="state.greet(visibleProfile)" @unavailable="showWebglError = true" />
+            view="2d" :animation="state.animation" :interactive="state.gesturesEnabled" :active="state.mode === 'panel'" effects
+            @gesture="state.gesture" />
           <p v-else class="stage-placeholder" role="status">{{ state.loading ? 'Запуск локальной службы…' : 'Героини загружаются из локальной службы.' }}</p>
           <p v-if="state.greetingText" class="stage-message" role="status">{{ state.greetingText }}</p>
           <p v-else-if="visibleProfile && !hasAnimatedLook" class="stage-message">Этот облик доступен как иллюстрация.</p>
-          <p v-else-if="showWebglError && displayView === '3d'" class="stage-message" role="status">WebGL 2 недоступен. Включён портрет.</p>
         </div>
         <div v-if="visibleProfile && state.character" class="character-info">
           <p class="character-role">{{ state.character.role }}</p>
@@ -247,8 +239,13 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
           <div class="composer-actions">
             <input ref="fileInput" type="file" accept="image/png,image/jpeg,image/webp" hidden @change="fileChange" />
             <button class="quiet" type="button" :disabled="!state.profile || attachmentBusy || state.chat.attachments.length >= 2" @click="openFiles()">Добавить файл</button>
-            <button class="quiet" type="button" :disabled="!state.profile || attachmentBusy || state.chat.attachments.length >= 2"
-              :title="state.diagnostics?.capture_detail" @click="state.capture">{{ state.captureBusy ? 'Захват…' : 'Снять кадр' }}</button>
+            <button v-if="state.captureBusy" class="quiet" type="button" @click="state.cancelCapture()">Отменить захват</button>
+            <template v-else>
+              <button v-for="(label, kind) in { window: 'Снять окно', display: 'Снять дисплей' }" :key="kind"
+                class="quiet" type="button" :disabled="!state.profile || attachmentBusy || state.chat.attachments.length >= 2 ||
+                  state.diagnostics?.[kind === 'window' ? 'capture_window' : 'capture_display'] === false"
+                :title="state.diagnostics?.capture_detail" @click="state.capture(kind)">{{ label }}</button>
+            </template>
             <span class="capacity" :title="'Можно вставить снимок из буфера обмена'">{{ state.chat.attachments.length }} / 2</span>
             <button v-if="state.active" class="primary stop" :disabled="state.active.stopping" type="button" @click="state.stop">{{ state.active.stopping ? 'Остановка…' : 'Остановить' }}</button>
             <button v-else class="primary" type="submit" :disabled="!state.model || !state.chat.draft.trim() || state.preparing || attachmentBusy || state.profileBusy || Boolean(state.serviceError)">
@@ -259,8 +256,10 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
         <footer class="chat-footer">Локальная модель · Диалоги хранятся до выхода</footer>
       </section>
     </main>
-    <CropDialog v-if="state.pendingCrop" :key="`${state.pendingCrop.label}-${state.pendingCrop.data.size}`" :source="state.pendingCrop.data"
-      :label="state.pendingCrop.label" @complete="state.acceptCrop" @cancel="state.cancelCrop" />
+    <CaptureSourceDialog v-if="state.captureSources" :kind="state.captureSources.kind" :items="state.captureSources.items"
+      @select="state.selectCaptureSource" @cancel="state.cancelCapture" />
+    <CropDialog v-if="state.pendingCrop" :key="state.pendingCrop.id" :source="state.pendingCrop.data"
+      :label="state.pendingCrop.label" :capture="state.pendingCrop.capture" @complete="state.acceptCrop" @cancel="state.cancelCrop" />
     <ConfirmDialog v-if="state.prompt" v-bind="state.prompt" @close="state.answerPrompt" />
   </div>
 </template>

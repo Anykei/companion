@@ -22,7 +22,7 @@ def wait_for(check, description):
     raise RuntimeError(f"Timed out waiting for {description}")
 
 
-def smoke(binary, atelier=False):
+def smoke(binary, atelier=False, expect_panel=False):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -100,7 +100,7 @@ def smoke(binary, atelier=False):
 
                     wait_for(lambda: ui_button("Блэр"), "Blair profile control")
                     wait_for(lambda: evaluate("""
-                        const image = document.querySelector('.avatar__portrait[aria-label="Блэр"]');
+                        const image = document.querySelector('.avatar__portrait[alt="Блэр"]');
                         return image?.complete && image.naturalWidth > 0 && image.currentSrc.includes('blair_human-');
                     """), "decoded Blair portrait in WebKitGTK")
                     change = ipc("update_profile", {"character": "yoruichi", "changes": {"look": "storm"}})["value"]
@@ -110,27 +110,35 @@ def smoke(binary, atelier=False):
                         lambda: evaluate("return [...document.querySelectorAll('h1,h2')].some(h => h.textContent.trim() === 'Мира')"),
                         "Mira profile",
                     )
-                    wait_for(lambda: ui_button("2D"), "2D mode control")
                     wait_for(lambda: evaluate(r"""
-                        const image = document.querySelector('.avatar__portrait[aria-label="Мира"]');
+                        const image = document.querySelector('.avatar__portrait[alt="Мира"]');
                         return image?.complete && image.naturalWidth === 576 && image.naturalHeight === 512
                             && /\/idle-[\w-]+\.webp$/.test(image.currentSrc);
                     """), "decoded Atelier WebP in WebKitGTK")
                 diagnostics = ipc("desktop_diagnostics")["value"]
                 assert diagnostics["service_ready"]
-                assert ipc("set_window_mode", {"mode": "observe"})["value"]["mode"] == "observe"
+                if "overlay" in diagnostics and not expect_panel:
+                    wait_for(lambda: ipc("desktop_diagnostics")["value"]["overlay"]["readiness"], "overlay ready")
+                mode = ipc("set_window_mode", {"mode": "observe"})["value"]
                 observed = ipc("desktop_diagnostics")["value"]
-                assert observed["mode"] == "observe"
+                if expect_panel:
+                    assert mode["mode"] == observed["mode"] == "panel", observed
+                    assert mode["detail"] and observed["overlay"]["detail"], observed
+                    assert not observed["click_through"], observed
+                else:
+                    assert mode["mode"] == observed["mode"] == "observe", observed
                 assert ipc("set_window_mode", {"mode": "panel"})["value"]["mode"] == "panel"
                 report = {
                     "session": diagnostics["session"],
                     "profile_count": len(people),
                     "service": "authenticated IPC, saved and retrieved Mira",
-                    "compact": "observe and restore",
+                    "compact": "panel fallback" if expect_panel else "observe and restore",
                     "click_through_reported": observed["click_through"],
                     "capture": diagnostics["capture_detail"],
                     "shortcut": diagnostics["shortcut_detail"],
                 }
+                if "overlay" in observed:
+                    report["overlay"] = observed["overlay"]
                 if atelier:
                     report["atelier"] = "Mira idle WebP decoded at 576×512"
                     report["extra_profiles"] = "Blair PNG decoded and Yoruichi battle look stored"
@@ -151,5 +159,6 @@ if __name__ == "__main__":
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("binary", type=Path)
     args.add_argument("--atelier", action="store_true", help="verify the packaged Atelier WebP")
+    args.add_argument("--expect-panel", action="store_true", help="expect diagnostic fallback in an unsupported session")
     options = args.parse_args()
-    smoke(options.binary.resolve(strict=True), options.atelier)
+    smoke(options.binary.resolve(strict=True), options.atelier, options.expect_panel)
