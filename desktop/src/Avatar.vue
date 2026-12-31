@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
-import { actionForMood, actionUrl, isAnimatedLook, portraitUrl, stillUrl } from '../../web/atelier/assets.js';
+import { actionForMood, actionUrl, effectUrl, isAnimatedLook, portraitUrl, stillUrl } from '../../web/atelier/assets.js';
 import { classifyTouch, samePlayback, spritePoint } from './director';
-import type { AnimationFrame, Clip, Gesture, GesturePoint, PlaybackTicket, Zone } from './director';
+import type { AnimationFrame, Clip, Gesture, GesturePoint, PlaybackTicket } from './director';
+import { gestureZone, hasGestureZones } from './gesture-zones';
 import type { AvatarSettings, Mood, View } from './types';
 
 const props = withDefaults(defineProps<{
@@ -28,7 +29,7 @@ const animated = computed(() => isAnimatedLook(look.value));
 const motion = computed(() => props.settings.motion && !reducedMotion.value);
 const requestedClip = computed<Clip>(() => props.animation?.clip ?? actionForMood(props.mood ?? 'idle') as Clip);
 const restingGesturePose = computed(() => props.interactive && requestedClip.value === 'idle'
-  && (props.animation?.requestId ?? null) === null && animated.value && motion.value);
+  && (props.animation?.requestId ?? null) === null && hasGestureZones(look.value) && animated.value && motion.value);
 const displayedClip = computed<Clip>(() => {
   if (!props.active || !visible.value || requestedClip.value === 'off') return 'off';
   return animated.value && motion.value && !restingGesturePose.value ? requestedClip.value : 'still';
@@ -53,27 +54,6 @@ const playback = shallowRef<Playback>();
 let run = 0;
 let alpha: { ticket: Playback; pixels: Uint8ClampedArray } | undefined;
 let trace: { ticket: Playback; points: GesturePoint[]; element: HTMLElement } | undefined;
-
-// Coarse zones for the static Atelier pose only. Bounds use the supplied
-// blink/mouth rectangles in each atlas and must also hit an opaque pixel.
-type Face = { eyes: readonly number[]; mouth: readonly number[] };
-const faceByLook: Record<string, Face> = {
-  nika: { eyes: [197, 125, 133, 54], mouth: [250, 192, 55, 34] },
-  rin: { eyes: [199, 125, 114, 71], mouth: [244, 196, 48, 36] },
-  mira: { eyes: [199, 100, 116, 52], mouth: [249, 156, 45, 36] },
-  yoruichi: { eyes: [241, 135, 100, 29], mouth: [272, 183, 42, 26] },
-  storm: { eyes: [241, 135, 100, 29], mouth: [272, 183, 42, 26] },
-};
-
-function zoneAt(face: Face, x: number, y: number): Zone | undefined {
-  const [eyeX, eyeY, eyeWidth, eyeHeight] = face.eyes;
-  const [mouthX, mouthY, mouthWidth, mouthHeight] = face.mouth;
-  if (y >= eyeY - eyeHeight && y <= eyeY + eyeHeight * 0.14
-      && x >= eyeX + eyeWidth * 0.23 && x <= eyeX + eyeWidth * 0.77) return 'head';
-  const cheekHeight = Math.max(12, mouthHeight * 0.6);
-  if (y >= mouthY - cheekHeight && y <= mouthY + cheekHeight
-      && ((x >= mouthX - 22 && x < mouthX) || (x > mouthX + mouthWidth && x <= mouthX + mouthWidth + 22))) return 'cheek';
-}
 
 function cancelGesture() {
   const previous = trace;
@@ -130,8 +110,7 @@ function imageFailed(event: Event) {
 }
 
 function hit(event: PointerEvent): GesturePoint | undefined {
-  const face = faceByLook[look.value];
-  if (!face || !restingGesturePose.value || !alpha || !samePlayback(alpha.ticket, playback.value)) return;
+  if (!restingGesturePose.value || !alpha || !samePlayback(alpha.ticket, playback.value)) return;
   const element = event.currentTarget as HTMLElement;
   const rect = element.getBoundingClientRect();
   const x = event.clientX - rect.left;
@@ -139,7 +118,7 @@ function hit(event: PointerEvent): GesturePoint | undefined {
   const pixel = spritePoint(x, y, rect.width, rect.height, spriteWidth, spriteHeight);
   if (!pixel) return;
   const [px, py] = pixel;
-  const zone = zoneAt(face, px, py);
+  const zone = gestureZone(look.value, px, py);
   if (!zone || alpha.pixels[(py * spriteWidth + px) * 4 + 3] < 128) return;
   const scale = Math.max(0.65, Math.min(1, rect.width * 2 / spriteWidth, rect.height * 2 / spriteHeight));
   return { id: event.pointerId, zone, x: x / scale, y: y / scale, t: performance.now() };
@@ -201,9 +180,8 @@ onBeforeUnmount(() => {
     @pointercancel="cancelGesture" @lostpointercapture="cancelGesture">
     <img :key="playback.run" class="avatar__portrait" :data-playback="playback.run" :src="playback.src" :alt="name"
       draggable="false" @load="loaded" @error="imageFailed">
-    <span v-if="cue !== 'none'" class="avatar__cue" :class="'avatar__cue--' + cue" aria-hidden="true">
-      <template v-if="cue === 'dots'">•••</template>
-    </span>
+    <img v-if="cue !== 'none'" :key="cue" class="avatar__cue" :class="'avatar__cue--' + cue" :src="effectUrl(cue)"
+      alt="" aria-hidden="true" draggable="false">
   </div>
 </template>
 
@@ -212,6 +190,6 @@ onBeforeUnmount(() => {
 .avatar__portrait { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: center bottom; }
 .avatar--touch { touch-action: none; user-select: none; }
 .avatar__cue { position: absolute; top: 16%; right: 22%; pointer-events: none; }
-.avatar__cue--dots { border-radius: 12px; padding: 2px 6px; background: #e9f8ef; color: #23423c; line-height: 1; }
-.avatar__cue--sweat { width: 8px; height: 14px; border-radius: 55% 55% 52% 52%; background: #81c7df; transform: rotate(22deg); }
+.avatar__cue--dots { width: clamp(36px, 22%, 86px); }
+.avatar__cue--sweat { width: clamp(16px, 10%, 34px); }
 </style>

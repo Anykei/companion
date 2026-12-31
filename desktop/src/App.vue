@@ -8,6 +8,7 @@ import CropDialog from './CropDialog.vue';
 import ProfileEditor from './ProfileEditor.vue';
 import SystemSettings from './SystemSettings.vue';
 import { avatarSettings, levels, previewLevel } from './domain';
+import { hasGestureZones } from './gesture-zones';
 import { useDesktop } from './useDesktop';
 import type { CharacterId, Profile, Vote } from './types';
 
@@ -24,6 +25,10 @@ const displayAvatar = computed(() => {
 const hasAnimatedLook = computed(() => {
   const avatar = displayAvatar.value;
   return avatar !== undefined && isAnimatedLook(avatar.look ?? avatar.id);
+});
+const canTouchLook = computed(() => {
+  const avatar = displayAvatar.value;
+  return avatar !== undefined && hasGestureZones(avatar.look ?? avatar.id);
 });
 const fileInput = ref<HTMLInputElement>();
 const thread = ref<HTMLElement>();
@@ -146,13 +151,13 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
           <div class="stage-controls" v-if="visibleProfile">
             <div class="stage-actions">
               <button type="button" class="quiet stage-edit" :disabled="busyHere" @click="state.greet(visibleProfile)">Поздороваться</button>
-              <button v-if="hasAnimatedLook" type="button" class="quiet stage-edit" :aria-pressed="state.gesturesEnabled"
+              <button v-if="canTouchLook" type="button" class="quiet stage-edit" :aria-pressed="state.gesturesEnabled"
                 :disabled="!visibleProfile.motion" @click="state.setGesturesEnabled(!state.gesturesEnabled)">Касания</button>
             </div>
             <button type="button" class="quiet stage-edit" :disabled="busyHere || page === 'profile'" @click="edit">Настроить</button>
           </div>
           <Avatar v-if="displayAvatar && visibleProfile" :key="state.character?.id" :settings="displayAvatar" :name="visibleProfile.name"
-            view="2d" :animation="state.animation" :interactive="state.gesturesEnabled" :active="state.mode === 'panel'" effects
+            view="2d" :animation="state.animation" :interactive="canTouchLook && state.gesturesEnabled" :active="state.mode === 'panel'" effects
             @gesture="state.gesture" />
           <p v-else class="stage-placeholder" role="status">{{ state.loading ? 'Запуск локальной службы…' : 'Героини загружаются из локальной службы.' }}</p>
           <p v-if="state.greetingText" class="stage-message" role="status">{{ state.greetingText }}</p>

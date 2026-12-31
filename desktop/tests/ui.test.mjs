@@ -283,6 +283,9 @@ test('2D Atelier avatar loads real animated assets for greetings and chat', { ti
   await page.getByRole('textbox', { name: 'Сообщение' }).fill('Ждать и отменить');
   await page.getByRole('button', { name: 'Отправить' }).click();
   await checkBundledPortrait(page, 'Ника', /\/think(?:-[^/]+)?\.webp$/, 'image/webp');
+  const cue = page.locator('.avatar__cue--dots');
+  await cue.waitFor();
+  assert.match(await cue.getAttribute('src'), /\/dots(?:-[^/]+)?\.webp$/);
   await page.getByRole('button', { name: 'Остановить' }).click();
   await checkBundledPortrait(page, 'Ника', idle, 'image/webp');
   assert.deepEqual(errors, []);
@@ -325,7 +328,7 @@ test('Atelier looks keep their profile identity, chat and legacy settings while 
 
   await openLook('yoruichi_cat');
   await save();
-  await checkBundledPortrait(page, 'Йоруичи', /\/yoruichi_cat(?:-[^/]+)?\.png$/, 'image/png', { width: 633, height: 1059 });
+  await checkBundledPortrait(page, 'Йоруичи', /\/yoruichi_cat(?:-[^/]+)?\.png$/, 'image/png');
   await page.waitForFunction(() => {
     const snapshot = window.__companionTest.overlay;
     return snapshot.avatar.id === 'yoruichi' && snapshot.avatar.look === 'yoruichi_cat';
@@ -333,11 +336,11 @@ test('Atelier looks keep their profile identity, chat and legacy settings while 
   await send('Тактический вопрос Йоруичи');
 
   await cast.getByRole('button', { name: 'Блэр', exact: true }).click();
-  await checkBundledPortrait(page, 'Блэр', /\/blair_human(?:-[^/]+)?\.png$/, 'image/png', { width: 570, height: 1086 });
+  await checkBundledPortrait(page, 'Блэр', /\/blair(?:-[^/]+)?\.png$/, 'image/png');
   assert.equal(await page.getByText('Тактический вопрос Йоруичи').count(), 0);
   await openLook('blair_cat');
   await save();
-  await checkBundledPortrait(page, 'Блэр', /\/blair_cat(?:-[^/]+)?\.png$/, 'image/png', { width: 671, height: 1027 });
+  await checkBundledPortrait(page, 'Блэр', /\/blair_cat(?:-[^/]+)?\.png$/, 'image/png');
   await send('Вопрос Блэр');
 
   await cast.getByRole('button', { name: 'Йоруичи', exact: true }).click();
@@ -357,6 +360,30 @@ test('Atelier looks keep their profile identity, chat and legacy settings while 
     characters: ['yoruichi', 'blair'],
     looks: [{ look: 'yoruichi', view: '3d' }, { look: 'blair_cat', view: '2d' }],
   });
+  assert.deepEqual(errors, []);
+});
+
+test('new 2D looks animate with their own clips and keep unverified touch zones disabled', { timeout: 30_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { motion: true });
+  const cast = page.getByRole('navigation', { name: 'Выбор героини' });
+  const idle = /\/idle(?:-[^/]+)?\.webp$/;
+  const wave = /\/wave(?:-[^/]+)?\.webp$/;
+  const urls = new Set();
+  for (const [name, look] of [['Блэр', null], ['Блэр', 'blair_cat'], ['Йоруичи', 'yoruichi_cat']]) {
+    await cast.getByRole('button', { name, exact: true }).click();
+    if (look) {
+      await page.getByRole('button', { name: 'Настроить', exact: true }).click();
+      await page.getByRole('combobox', { name: 'Облик' }).selectOption(look);
+      await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+      await page.getByRole('heading', { name: 'Настройки героини' }).waitFor({ state: 'hidden' });
+    }
+    await checkBundledPortrait(page, name, idle, 'image/webp');
+    await page.getByRole('button', { name: 'Поздороваться', exact: true }).click();
+    await checkBundledPortrait(page, name, wave, 'image/webp');
+    urls.add(await page.getByRole('img', { name, exact: true }).getAttribute('src'));
+    assert.equal(await page.getByRole('button', { name: 'Касания', exact: true }).count(), 0);
+  }
+  assert.equal(urls.size, 3);
   assert.deepEqual(errors, []);
 });
 

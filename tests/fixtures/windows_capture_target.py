@@ -6,6 +6,7 @@ import os
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 from ctypes import wintypes
 
@@ -49,9 +50,13 @@ class DisplayGuard:
         self.top_window = api(user, "GetTopWindow", [handle], handle)
         self.next_window = api(user, "GetWindow", [handle, number], handle)
         self.window_at = api(user, "WindowFromPoint", [point], handle)
+        self.get_cursor = api(user, "GetCursorPos", [ctypes.POINTER(point)], boolean)
+        self.set_cursor = api(user, "SetCursorPos", [ctypes.c_int, ctypes.c_int], boolean)
+        self.mouse_event = api(user, "mouse_event", [number, number, number, number, wintypes.WPARAM], None)
         self.visible = api(user, "IsWindowVisible", [handle], boolean)
         self.minimized = api(user, "IsIconic", [handle], boolean)
         self.foreground = api(user, "GetForegroundWindow", [], handle)
+        self.window_dpi = api(user, "GetDpiForWindow", [handle], number)
         self.owner = api(user, "GetWindowThreadProcessId", [handle, ctypes.POINTER(number)], number)
         self.ex_style = api(user, "GetWindowLongPtrW", [handle, ctypes.c_int], ctypes.c_ssize_t)
         self.cloaked = api(dwm, "DwmGetWindowAttribute", [handle, number, ctypes.c_void_p, number], ctypes.c_long)
@@ -67,6 +72,7 @@ class DisplayGuard:
         self.client = None
         self.monitor = None
         self.description = None
+        self.dpi = 0
 
     def describe(self, monitor):
         info = MonitorInfo(ctypes.sizeof(MonitorInfo))
@@ -88,17 +94,38 @@ class DisplayGuard:
         root.update()
         if self.flush() < 0:
             raise RuntimeError("The compositor did not confirm the synthetic window")
+        self.dpi = self.window_dpi(self.window)
+        if self.foreground() != self.window:
+            self.activate_fixture(root)
         self.validate(require_focus=True)
-        return self.description
+        return {**self.description, "scale": self.dpi / 96 if self.dpi else None}
 
-    def validate(self, require_focus):
-        if self.get_monitor(self.window, 2) != self.monitor or self.describe(self.monitor) != self.description:
+    def activate_fixture(self, root):
+        self.validate_surface()
+        left, top, right, bottom = self.description["bounds"]
+        center = wintypes.POINT((left + right) // 2, (top + bottom) // 2)
+        original = wintypes.POINT()
+        if not self.get_cursor(ctypes.byref(original)) or not self.set_cursor(center.x, center.y):
+            raise RuntimeError("The pointer could not move to the synthetic window safely")
+        try:
+            occupied = wintypes.POINT()
+            self.validate_surface()
+            if (not self.get_cursor(ctypes.byref(occupied)) or (occupied.x, occupied.y) != (center.x, center.y)
+                    or self.root_window(self.window_at(occupied)) != self.window):
+                raise RuntimeError("The pointer is outside the synthetic window")
+            self.mouse_event(0x0002, 0, 0, 0, 0)
+            self.mouse_event(0x0004, 0, 0, 0, 0)
+            deadline = time.monotonic() + 1
+            while self.foreground() != self.window and time.monotonic() < deadline:
+                root.update()
+                time.sleep(0.01)
+        finally:
+            self.set_cursor(original.x, original.y)
+
+    def validate_surface(self):
+        if (self.get_monitor(self.window, 2) != self.monitor or self.describe(self.monitor) != self.description
+                or self.window_dpi(self.window) != self.dpi):
             raise RuntimeError("The fixture monitor changed")
-        foreground = self.foreground()
-        if foreground != self.window:
-            pid = wintypes.DWORD()
-            if require_focus or not self.owner(foreground, ctypes.byref(pid)) or pid.value != self.panel_pid:
-                raise RuntimeError("The synthetic window lost focus")
         style = self.ex_style(self.window, -20)
         if not style & 0x00000008 or style & 0x00080000:
             raise RuntimeError("The synthetic window is not an opaque topmost window")
@@ -134,6 +161,18 @@ class DisplayGuard:
             for y in (top, (top + bottom) // 2, bottom - 1):
                 if self.root_window(self.window_at(wintypes.POINT(x, y))) != self.window:
                     raise RuntimeError("The synthetic window does not own every monitor corner")
+
+    def validate(self, require_focus):
+        self.validate_surface()
+        foreground = self.foreground()
+        if foreground != self.window:
+            if not foreground:
+                raise RuntimeError("Windows did not report a foreground window")
+            pid = wintypes.DWORD()
+            belongs_to_panel = self.owner(foreground, ctypes.byref(pid)) and pid.value == self.panel_pid
+            if require_focus or not belongs_to_panel:
+                description = "the test panel" if belongs_to_panel else "another window"
+                raise RuntimeError(f"The synthetic window did not have focus ({description} had focus)")
 
 
 def main(title, display_pid=None):

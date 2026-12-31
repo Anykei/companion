@@ -1,6 +1,9 @@
 @echo off
 setlocal
 set "RELEASE=%~dp0artifacts\release\x86_64-pc-windows-msvc"
+set "APP_DIR=%RELEASE%\portable-0.3.1-assets"
+if exist "%APP_DIR%\companion-lab.exe" if exist "%APP_DIR%\companion-service.exe" goto launch
+
 set "APP_DIR=%RELEASE%\portable-0.3.1"
 if exist "%APP_DIR%\companion-lab.exe" if exist "%APP_DIR%\companion-service.exe" goto launch
 

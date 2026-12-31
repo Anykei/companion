@@ -1,4 +1,3 @@
-const animatedLooks = new Set(["nika", "rin", "mira", "yoruichi", "storm"]);
 const portraits = new Map([
   ["nika", "nika_human"],
   ["rin", "rin_human"],
@@ -33,7 +32,7 @@ function characterId(id) {
 }
 
 export function isAnimatedLook(id) {
-  return animatedLooks.has(id);
+  return portraits.has(id);
 }
 
 export function portraitUrl(id) {
@@ -43,7 +42,6 @@ export function portraitUrl(id) {
 
 export function stillUrl(id) {
   const character = characterId(id);
-  if (!isAnimatedLook(character)) return portraitUrl(character);
   return new URL(`./stills/${character}.png`, import.meta.url).href;
 }
 
@@ -57,7 +55,10 @@ export function actionDuration(mood) {
 
 export function actionUrl(id, mood) {
   const character = characterId(id);
-  if (!isAnimatedLook(character)) return portraitUrl(character);
   const action = actionForMood(mood);
   return new URL(`./actions/${character}/${action}.webp`, import.meta.url).href;
+}
+
+export function effectUrl(cue) {
+  return new URL(`./fx/${cue}.webp`, import.meta.url).href;
 }

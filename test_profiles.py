@@ -54,8 +54,8 @@ class ProfileTests(unittest.TestCase):
             {person["id"]: {look["id"]: look["animated"] for look in person["looks"]} for person in roster},
             {
                 "nika": {"nika": True}, "rin": {"rin": True}, "mira": {"mira": True},
-                "yoruichi": {"yoruichi": True, "storm": True, "yoruichi_cat": False},
-                "blair": {"blair": False, "blair_cat": False},
+                "yoruichi": {"yoruichi": True, "storm": True, "yoruichi_cat": True},
+                "blair": {"blair": True, "blair_cat": True},
             },
         )
         yoruichi = URL + "/yoruichi"

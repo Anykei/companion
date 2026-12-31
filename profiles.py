@@ -18,6 +18,8 @@ PALETTES = {
     "yoruichi": ("#512856", "#ffaa2e", "#bd9ae4", "casual"),
     "blair": ("#392849", "#d9a344", "#634274", "classic"),
 }
+# Keep the stored view preference independent of 2D clip availability.
+LEGACY_3D_PROFILES = frozenset({"nika", "rin", "mira", "yoruichi"})
 STAGES = (
     ("Знакомство", "Держи уважительную дистанцию, знакомься без фамильярности."),
     ("Симпатия", "Проявляй дружеский интерес к предпочтениям собеседника."),
@@ -98,16 +100,12 @@ def _look_ids(person):
     return {entry["id"] for entry in person.get("looks", ())} or {person["id"]}
 
 
-def _animated_profile(person):
-    return any(entry["animated"] for entry in person.get("looks", ({"animated": True},)))
-
-
 def _defaults(person):
     key = person["id"]
     hair, eyes, outfit, style = PALETTES[key]
     return Changes(
         name=person["name"], hair=hair, eyes=eyes, outfit=outfit, style=style,
-        look=key, view="3d" if _animated_profile(person) else "2d",
+        look=key, view="3d" if key in LEGACY_3D_PROFILES else "2d",
     ).model_dump()
 
 
@@ -195,7 +193,7 @@ def _settings(db, person):
     data.update(Changes.model_validate_json(row[0]).model_dump(exclude_unset=True))
     if data["look"] not in _look_ids(person):
         data["look"] = person["id"]
-    if not _animated_profile(person):
+    if person["id"] not in LEGACY_3D_PROFILES:
         data["view"] = "2d"
     return data
 
@@ -215,7 +213,7 @@ def update(person, changes):
     patch = changes.model_dump(exclude_unset=True)
     if "look" in patch and patch["look"] not in _look_ids(person):
         raise InvalidLook("Этот облик недоступен для выбранной героини.")
-    if "view" in patch and not _animated_profile(person):
+    if "view" in patch and key not in LEGACY_3D_PROFILES:
         patch["view"] = "2d"
     with _connection(write=True) as db:
         data = _settings(db, person)

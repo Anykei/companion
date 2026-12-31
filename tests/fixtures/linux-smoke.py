@@ -86,6 +86,7 @@ def smoke(binary, atelier=False, expect_panel=False):
                     assert set(people) == {"mira", "nika", "rin", "yoruichi", "blair"}
                     assert {look["id"] for look in people["yoruichi"]["looks"]} == {"yoruichi", "storm", "yoruichi_cat"}
                     assert {look["id"] for look in people["blair"]["looks"]} == {"blair", "blair_cat"}
+                    assert all(look["animated"] for name in ("yoruichi", "blair") for look in people[name]["looks"])
                 assert ipc("update_settings", {"changes": {"character": "mira"}})["value"]["character"] == "mira"
                 assert ipc("get_settings")["value"]["character"] == "mira"
                 if atelier:
@@ -98,23 +99,74 @@ def smoke(binary, atelier=False, expect_panel=False):
                             return true;
                         """, [label])
 
+                    def portrait(name, stem, extension):
+                        return evaluate(r"""
+                            const [name, stem, extension] = arguments;
+                            const image = [...document.querySelectorAll('.avatar__portrait')]
+                                .find((portrait) => portrait.alt === name);
+                            if (!image?.complete || image.naturalWidth !== 576 || image.naturalHeight !== 512) return false;
+                            const filename = new URL(image.currentSrc).pathname.split('/').pop();
+                            return filename.startsWith(stem + '-') && filename.endsWith('.' + extension) ? filename : false;
+                        """, [name, stem, extension])
+
+                    def ui_motion(enabled):
+                        return evaluate("""
+                            const motion = document.querySelector('.settings-body input[role="switch"]');
+                            if (!motion) return false;
+                            if (motion.checked !== arguments[0]) motion.click();
+                            return true;
+                        """, [enabled])
+
+                    def ui_look(look):
+                        return evaluate("""
+                            const select = document.querySelector('.settings-body select');
+                            if (!select) return false;
+                            select.value = arguments[0];
+                            select.dispatchEvent(new Event('change', { bubbles: true }));
+                            return select.value === arguments[0];
+                        """, [look])
+
+                    def idle(name, look):
+                        return portrait(name, look if reduced else "idle", idle_extension)
+
+                    reduced = evaluate("return matchMedia('(prefers-reduced-motion: reduce)').matches")
+                    idle_extension = "png" if reduced else "webp"
                     wait_for(lambda: ui_button("Блэр"), "Blair profile control")
-                    wait_for(lambda: evaluate("""
-                        const image = document.querySelector('.avatar__portrait[alt="Блэр"]');
-                        return image?.complete && image.naturalWidth > 0 && image.currentSrc.includes('blair_human-');
-                    """), "decoded Blair portrait in WebKitGTK")
+                    blair_idle = wait_for(lambda: idle("Блэр", "blair"), "decoded Blair idle in WebKitGTK")
+                    wait_for(lambda: ui_button("Настроить"), "Blair appearance settings")
+                    wait_for(lambda: ui_motion(False), "disable Blair motion in preview")
+                    wait_for(lambda: portrait("Блэр", "blair", "png"), "decoded Blair still when profile motion is disabled")
+                    wait_for(lambda: ui_look("blair_cat"), "select Blair cat preview")
+                    wait_for(lambda: portrait("Блэр", "blair_cat", "png"), "decoded Blair cat still")
+                    wait_for(lambda: ui_motion(True), "enable Blair cat motion in preview")
+                    blair_cat_idle = wait_for(lambda: idle("Блэр", "blair_cat"), "decoded Blair cat idle")
+                    assert blair_cat_idle != blair_idle
+                    wait_for(lambda: ui_button("Отмена"), "close Blair appearance preview")
+                    wait_for(lambda: idle("Блэр", "blair") == blair_idle, "restore Blair human idle")
+
+                    wait_for(lambda: ui_button("Йоруичи"), "Yoruichi profile control")
+                    yoruichi_idle = wait_for(lambda: idle("Йоруичи", "yoruichi"), "decoded Yoruichi idle")
+                    wait_for(lambda: ui_button("Настроить"), "Yoruichi appearance settings")
+                    wait_for(lambda: ui_motion(False), "disable Yoruichi motion in preview")
+                    wait_for(lambda: ui_look("yoruichi_cat"), "select Yoruichi cat preview")
+                    wait_for(lambda: portrait("Йоруичи", "yoruichi_cat", "png"), "decoded Yoruichi cat still")
+                    wait_for(lambda: ui_motion(True), "enable Yoruichi cat motion in preview")
+                    yoruichi_cat_idle = wait_for(lambda: idle("Йоруичи", "yoruichi_cat"), "decoded Yoruichi cat idle")
+                    assert yoruichi_cat_idle != yoruichi_idle
+                    wait_for(lambda: ui_button("Отмена"), "close Yoruichi appearance preview")
+
                     change = ipc("update_profile", {"character": "yoruichi", "changes": {"look": "storm"}})["value"]
                     assert change["look"] == "storm"
+                    profiles = {profile["id"]: profile for profile in ipc("get_profiles")["value"]}
+                    assert profiles["yoruichi"]["look"] == "storm"
+                    assert profiles["blair"]["look"] == "blair" and profiles["blair"]["motion"], profiles["blair"]
+                    assert profiles["blair"]["view"] == "2d", profiles["blair"]
                     wait_for(lambda: ui_button("Мира"), "Mira profile control")
                     wait_for(
                         lambda: evaluate("return [...document.querySelectorAll('h1,h2')].some(h => h.textContent.trim() === 'Мира')"),
                         "Mira profile",
                     )
-                    wait_for(lambda: evaluate(r"""
-                        const image = document.querySelector('.avatar__portrait[alt="Мира"]');
-                        return image?.complete && image.naturalWidth === 576 && image.naturalHeight === 512
-                            && /\/idle-[\w-]+\.webp$/.test(image.currentSrc);
-                    """), "decoded Atelier WebP in WebKitGTK")
+                    wait_for(lambda: idle("Мира", "mira"), "decoded Mira idle in WebKitGTK")
                 diagnostics = ipc("desktop_diagnostics")["value"]
                 assert diagnostics["service_ready"]
                 if "overlay" in diagnostics and not expect_panel:
@@ -140,8 +192,15 @@ def smoke(binary, atelier=False, expect_panel=False):
                 if "overlay" in observed:
                     report["overlay"] = observed["overlay"]
                 if atelier:
-                    report["atelier"] = "Mira idle WebP decoded at 576×512"
-                    report["extra_profiles"] = "Blair PNG decoded and Yoruichi battle look stored"
+                    report["atelier"] = f"Mira idle {idle_extension.upper()} decoded at 576×512"
+                    report["extra_profiles"] = {
+                        "blair_idle": idle_extension.upper(),
+                        "blair_cat_idle": idle_extension.upper(),
+                        "yoruichi_cat_idle": idle_extension.upper(),
+                        "stills_with_motion_disabled": ["blair.png", "blair_cat.png", "yoruichi_cat.png"],
+                        "independent_looks": {"yoruichi": profiles["yoruichi"]["look"], "blair": profiles["blair"]["look"]},
+                        "blair_legacy_view": profiles["blair"]["view"],
+                    }
                 print(json.dumps(report, ensure_ascii=False))
             finally:
                 if session:

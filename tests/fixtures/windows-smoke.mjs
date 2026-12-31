@@ -165,6 +165,40 @@ async function requireOwnCaptureSession() {
   }
 }
 
+function startFocusProbe(processId) {
+  const child = spawn(resolve(python), [join(fixtures, 'windows_native.py'), 'focus', String(processId)], {
+    stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
+  });
+  child.on('error', (error) => console.error(String(error)));
+  child.stdin.on('error', () => undefined);
+  const lines = createInterface({ input: child.stdout });
+  const reports = lines[Symbol.asyncIterator]();
+  const done = once(child, 'close');
+  return {
+    async read(phase) {
+      const { value, done } = await Promise.race([reports.next(), sleep(12_000, undefined, { ref: false }).then(() => {
+        throw new Error(`Timed out waiting for the ${phase} input report`);
+      })]);
+      assert.ok(!done, `The input probe ended before the ${phase} report`);
+      const report = JSON.parse(value);
+      assert.equal(report.phase, phase);
+      assert.equal(report.clicks, 2);
+      assert.ok(report.scrolls > 0);
+      assert.equal(report.focus_losses, 0);
+      return report;
+    },
+    observe() { child.stdin.write('observe\n'); },
+    async close() {
+      if (child.exitCode === null) {
+        child.stdin.end('quit\n');
+        await Promise.race([done, sleep(3_000, undefined, { ref: false })]).catch(() => undefined);
+        if (child.exitCode === null) child.kill();
+      }
+      lines.close();
+    },
+  };
+}
+
 async function verifyCapture(page, kind, appPid) {
   const status = await invoke(page, 'desktop_diagnostics');
   assert.ok(status[`capture_${kind}`] && status.capture_requires_source, 'Windows.Graphics.Capture source chooser is unavailable');
@@ -174,6 +208,7 @@ async function verifyCapture(page, kind, appPid) {
   const target = spawn(resolve(python), command, {
     stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
   });
+  target.stdin.on('error', () => undefined);
   const tokens = [];
   const lines = createInterface({ input: target.stdout });
   lines.on('line', (line) => tokens.push(line));
@@ -351,6 +386,7 @@ const generations = [];
 let launcher;
 let stub;
 let panel;
+let focusProbe;
 
 async function targets() {
   if (launcher && launcher.exitCode !== null) throw new Error(`application exited with status ${launcher.exitCode}`);
@@ -366,7 +402,7 @@ async function windowTarget(label, match) {
 }
 
 try {
-  if (captureKind) await requireOwnCaptureSession();
+  if (captureKind || option === '--focus') await requireOwnCaptureSession();
   let llmPort = await localPort();
   if (option === '--chat') {
     stub = spawn(resolve(python), [join(fixtures, 'mock_lm.py'), '--port', '0'], {
@@ -395,17 +431,24 @@ try {
   assert.deepEqual(cast.slice(0, 3), ['Ника', 'Рин', 'Мира']);
   if (checkAtelier) {
     assert.deepEqual(cast.slice(3), ['Йоруичи', 'Блэр']);
+    await setMotionPreference(panel, 'reduce');
     await button(panel, '.cast button', 'Блэр');
-    await waitFor(panel, 'Blair static Atelier portrait', `(() => {
+    await waitFor(panel, 'Blair reduced-motion Atelier frame', `(() => {
       const image = document.querySelector('.avatar__portrait[alt="Блэр"]');
-      return image?.complete && image.naturalWidth > 0 && image.currentSrc.includes('blair_human-');
+      return image?.complete && image.naturalWidth === 576 && image.naturalHeight === 512 && image.currentSrc.includes('blair-');
+    })()`);
+    await setMotionPreference(panel, 'no-preference');
+    await waitFor(panel, 'Blair animated Atelier frame', `(() => {
+      const image = document.querySelector('.avatar__portrait[alt="Блэр"]');
+      return image?.complete && image.naturalWidth === 576 && /idle-[^/]+\.webp$/.test(image.currentSrc);
     })()`);
     const changed = await invoke(panel, 'update_profile', { character: 'yoruichi', changes: { look: 'storm' } });
     assert.equal(changed.look, 'storm');
     const profiles = await invoke(panel, 'get_profiles');
     assert.equal(profiles.find(({ id }) => id === 'yoruichi').look, 'storm');
     assert.equal(profiles.find(({ id }) => id === 'blair').look, 'blair');
-    console.log('PASS Yoruichi and Blair profiles, independent look settings and static Blair portrait');
+    assert.equal(profiles.find(({ id }) => id === 'blair').view, '2d');
+    console.log('PASS Yoruichi and Blair profiles, independent looks, and animated and reduced-motion Blair assets');
   }
   await invoke(panel, 'update_profile', { character: 'mira', changes: { view: '3d' } });
   await button(panel, '.cast button', 'Мира');
@@ -458,16 +501,20 @@ try {
   if (option === '--performance') {
     await measure(panel, launcher.pid, '2D');
   }
+  let baseline;
   if (option === '--focus') {
-    const { stdout } = await run(resolve(python), [join(fixtures, 'windows_native.py'), 'baseline', String(launcher.pid)], {
-      windowsHide: true, timeout: 8_000,
-    });
-    console.log('PASS native overlay input baseline:', stdout.trim());
+    focusProbe = startFocusProbe(launcher.pid);
+    baseline = await focusProbe.read('baseline');
+    console.log('PASS native overlay input baseline:', JSON.stringify(baseline));
   }
-
   let overlay;
   for (let cycle = 0; cycle < 10; cycle++) {
-    await button(panel, '.topbar button', 'Наблюдение');
+    if (cycle === 0 && focusProbe) {
+      const mode = await invoke(panel, 'set_window_mode', { mode: 'observe' });
+      assert.equal(mode.mode, 'observe');
+    } else {
+      await button(panel, '.topbar button', 'Наблюдение');
+    }
     overlay ??= await windowTarget('overlay window', (target) => target.type === 'page' && target.url.endsWith('/overlay.html'));
     await waitFor(overlay, '2D observation render', has(`.overlay ${miraPortrait}`));
     assert.equal(await overlay.js(has('button, canvas, header, .compact-line')), false);
@@ -477,11 +524,14 @@ try {
         await checkAtelierFrame(overlay, 'Atelier observation idle WebP', /\/idle-[^/]+\.webp$/);
         console.log('PASS Atelier animated WebP in the observation WebView');
       }
-      if (option === '--focus') {
-        const { stdout } = await run(resolve(python), [join(fixtures, 'windows_native.py'), 'focus', String(launcher.pid)], {
-          windowsHide: true, timeout: 8_000,
-        });
-        console.log('PASS native overlay input:', stdout.trim());
+      if (focusProbe) {
+        focusProbe.observe();
+        const observed = await focusProbe.read('observe');
+        assert.equal(observed.target_hwnd, baseline.target_hwnd);
+        assert.equal(observed.overlay_hwnd, baseline.overlay_hwnd);
+        console.log('PASS native overlay input:', JSON.stringify(observed));
+        await focusProbe.close();
+        focusProbe = undefined;
       }
       await invoke(panel, 'set_window_mode', { mode: 'hidden' });
       await waitFor(overlay, 'hidden overlay renderer stopped', `!${has('.avatar')}`);
@@ -513,6 +563,12 @@ try {
   }
   console.log('PASS normal application exit');
 } finally {
+  await focusProbe?.close();
+  if (launcher && launcher.exitCode === null && panel) {
+    const exited = once(launcher, 'exit');
+    await invoke(panel, 'quit_app').catch(() => undefined);
+    await Promise.race([exited, sleep(8_000, undefined, { ref: false })]);
+  }
   for (const page of clients) page.close();
   if (launcher && launcher.exitCode === null) launcher.kill();
   if (stub && stub.exitCode === null) stub.kill();
