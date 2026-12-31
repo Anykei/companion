@@ -1,4 +1,4 @@
-import type { AvatarSettings, CharacterId, Message, Profile, Vote } from './types.ts';
+import type { AvatarSettings, CharacterId, ChatMode, Message, Profile } from './types.ts';
 
 export interface Attachment {
   url: string;
@@ -13,20 +13,37 @@ export interface Exchange {
   question: string;
   answer: string;
   attachmentCount: number;
-  state: 'thinking' | 'talking' | 'complete' | 'cancelled' | 'error';
-  feedback?: Vote;
+  state: 'thinking' | 'talking' | 'complete' | 'local' | 'cancelled' | 'error';
+  canReplyToAdvice?: boolean;
+  liked?: boolean;
+  feedbackClosed?: boolean;
   timing?: string;
 }
 
 export interface Conversation {
+  id: string;
+  mode: ChatMode;
   exchanges: Exchange[];
   draft: string;
   attachments: Attachment[];
   notice: string;
+  relatedAnswerId?: string;
+  compareDraft?: string;
+  bypass?: boolean;
+  coolerSource?: string;
 }
 
-export function newConversation(): Conversation {
-  return { exchanges: [], draft: '', attachments: [], notice: '' };
+export function newId(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export function newConversation(mode: ChatMode = 'chat'): Conversation {
+  return { id: newId(), mode, exchanges: [], draft: '', attachments: [], notice: '' };
 }
 
 export function buildMessages(exchanges: Exchange[], question: string): Message[] {
@@ -39,18 +56,14 @@ export function buildMessages(exchanges: Exchange[], question: string): Message[
   return [...messages, { role: 'user', content: question }];
 }
 
-export function phraseVote(text: string): Vote | undefined {
-  const clean = text.toLowerCase().trim().replace(/[.!?…]+$/u, '').trim();
-  if (clean === 'мне приятно') return 'warm';
-  if (clean === 'чуть сдержаннее') return 'less';
-}
-
-export const levels = ['Знакомство', 'Симпатия', 'Дружба', 'Доверие', 'Близость'];
-export const previewLevel = (score: number) => Math.min(levels.length, 1 + Math.floor(score / 20));
+export const chatModes: Record<ChatMode, string> = {
+  chat: 'Разговор', work: 'Работа', game: 'Игра', rpg: 'Ролевая игра', defeat: 'После поражения',
+};
+export const compareExample = 'Сравни две карточки. Что изменилось в цифрах и насколько это важно?';
 
 export function avatarSettings(profile: Profile): AvatarSettings {
-  const { id, look, hair, eyes, outfit, style, accessory, motion, level, score } = profile;
-  return { id, look: look || id, hair, eyes, outfit, style, accessory, motion, level, score };
+  const { id, look, hair, eyes, outfit, style, accessory, motion, level } = profile;
+  return { id, look: look || id, hair, eyes, outfit, style, accessory, motion, level };
 }
 
 const greetings: Record<CharacterId, readonly string[]> = {
@@ -79,7 +92,10 @@ const affection: Record<CharacterId, readonly string[]> = {
   blair: ['Мне нравится, когда мы остаёмся вдвоём.', 'Проведём вечер вместе? Я хочу побыть с тобой.'],
 };
 
-export function greeting(profile: Profile): string {
-  if (profile.romance && profile.level >= 4) return affection[profile.id][profile.level - 4];
+export function greeting(profile: Profile, mode: ChatMode, cooler: boolean): string {
+  if (profile.romance && profile.level >= 4 && mode === 'chat' && profile.tone !== 'calm' && !cooler) {
+    return affection[profile.id][profile.level - 4];
+  }
+  if (mode === 'defeat' || cooler || profile.tone === 'calm') return 'Привет. Чем помочь?';
   return greetings[profile.id][profile.level - 1];
 }

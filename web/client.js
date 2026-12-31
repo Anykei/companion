@@ -15,9 +15,66 @@ const intros = {
   blair: ["О чём поговорим?", "Расскажи, что хочешь попробовать. Подберём вариант под настроение."]
 };
 const sharedExample = "У мага 12 ловкости, у плута 18. Перчатки устанавливают ловкость на 18. Кому их отдать?";
+const comparePrompt = "Сравни две карточки. Что изменилось в цифрах и насколько это важно?";
+const advicePrompts = ["Как самостоятельно перепроверить цифры?", "Как испытать новую сборку в тренировочном бою?"];
 const state = () => chats.get(person.id);
 let person, cast, busy = false, reading = false, running = null;
 const thread = $("thread"), question = $("question"), model = $("models");
+const newThread = () => ({
+  log: [], draft: "", files: [], threadId: crypto.randomUUID(), mode: "chat",
+  relatedAnswerId: null, coolerAnswerId: null, coolerLeft: 0, sendAsIs: false, compare: false, policy: null, policyRequest: 0
+});
+
+async function jsonRequest(path, method = "GET", data, raw = false) {
+  const options = {method};
+  if (data !== undefined) {
+    options.headers = {"Content-Type": "application/json"};
+    options.body = raw ? data : JSON.stringify(data);
+  }
+  const response = await fetch(path, options);
+  if (response.status === 204) return;
+  const result = await response.json();
+  if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Проверь данные запроса.");
+  return result;
+}
+
+function applyChatPolicy(id, policy) {
+  if (!policy || !chats.has(id)) return;
+  stateOf(id).policy = policy;
+  if (person?.id === id) {
+    updatePortraitInput();
+    if (running) drawPortrait();
+  }
+}
+
+const stateOf = id => chats.get(id);
+
+function applyChatPresentation(id, presentation) {
+  const chat = stateOf(id);
+  if (!chat) return;
+  applyChatPolicy(id, presentation.policy);
+  if (Number.isInteger(presentation.cooler_left)) {
+    chat.coolerLeft = presentation.cooler_left;
+    if (!chat.coolerLeft && chat.coolerAnswerId) {
+      const message = chat.log.find(item => item.id === chat.coolerAnswerId);
+      chat.coolerAnswerId = null;
+      if (message?.feedback === "cooler") {
+        delete message.feedback;
+        if (person?.id === id && !draft) refreshReactions(message);
+      }
+    }
+  }
+  if (person?.id === id) toggle();
+}
+
+function refreshPolicy(who) {
+  const chat = stateOf(who.id);
+  const request = ++chat.policyRequest;
+  const query = "?mode=" + chat.mode + "&thread_id=" + chat.threadId;
+  return personaRequest(who.id, query).then(result => {
+    if (chat === stateOf(who.id) && chat.policyRequest === request) applyChatPresentation(who.id, result);
+  }).catch(() => undefined);
+}
 function notice(text = "") {
   $("notice").textContent = text;
   $("notice").hidden = !text;
@@ -36,22 +93,31 @@ function avatar(item) {
   return a;
 }
 function toggle() {
-  const locked = Boolean(running) || reading || saving;
+  const locked = Boolean(running) || reading || saving || !!personaEditor?.working;
   $("attach").disabled = locked || state().files.length >= 2;
   $("clear").disabled = locked || !(state().log.length || state().files.length || question.value);
   $("reload").disabled = busy || locked;
   model.disabled = busy || locked || !model.value;
   question.disabled = locked;
-  $("send").disabled = !running && (busy || locked || !model.value || !question.value.trim());
+  $("send").disabled = !running && (busy || locked || !question.value.trim());
   $("send").replaceChildren(icon(running ? "stop" : "arrow-up"));
   $("send").title = running ? "Остановить" : "Отправить";
   $("send").setAttribute("aria-label", $("send").title);
+  $("chatMode").disabled = locked || !!draft;
+  $("sendAsIs").hidden = !state().sendAsIs;
+  $("sendAsIs").disabled = locked || !question.value.trim();
+  $("compareCards").disabled = locked;
+  $("relatedAnswer").hidden = !state().relatedAnswerId;
+  $("unlinkAnswer").disabled = locked;
+  $("toneStatus").hidden = state().coolerLeft === 0;
+  $("resumeTone").hidden = !state().coolerAnswerId;
+  $("resumeTone").disabled = locked;
   document.querySelectorAll("nav button,.suggestions button,.reactions button").forEach(el => el.disabled = locked || !!draft);
   for (const id of ["customize","bondButton"]) $(id).disabled = locked;
-  $("editor").inert = saving;
+  $("editor").inert = saving || !!personaEditor?.working;
 }
 function displayMessage(m) {
-  const row = make("div", "entry " + m.role);
+  const row = make("div", "entry " + m.role + (m.local ? " local-entry" : ""));
   if (m.role === "assistant") {
     const who = make("div", "who");
     who.append(avatar(person), profile().name);
@@ -71,15 +137,10 @@ function render() {
     const box = make("div", "intro"), suggestions = make("div", "suggestions");
     const [title, text] = intros[person.id] || intros.nika;
     box.append(icon("star"), make("h2", null, title), make("p", null, text));
-    for (const prompt of [person.example, sharedExample]) {
+    for (const prompt of new Set([person.example, ...advicePrompts, sharedExample])) {
       const button = make("button", null, prompt);
       button.append(icon("arrow"));
-      button.onclick = () => {
-        question.value = prompt;
-        question.focus();
-        toggle();
-        mood("point", atelierAssets.actionDuration("point"));
-      };
+      button.onclick = () => selectPrompt(prompt);
       suggestions.append(button);
     }
     box.append(suggestions);
@@ -89,6 +150,22 @@ function render() {
     thread.scrollTop = thread.scrollHeight;
   }
   previews();
+}
+function clearAnswerLinks(chat = state()) {
+  for (const message of chat.log) {
+    delete message.id;
+    delete message.feedback;
+  }
+  chat.relatedAnswerId = chat.coolerAnswerId = null;
+}
+function selectPrompt(prompt) {
+  question.value = prompt;
+  state().compare = prompt === comparePrompt;
+  state().relatedAnswerId = null;
+  state().sendAsIs = false;
+  question.focus();
+  toggle();
+  mood("point", atelierAssets.actionDuration("point"));
 }
 function choose(next) {
   if (running || reading || draft || saving) return;
@@ -100,8 +177,10 @@ function choose(next) {
   [...$("characters").children].forEach((btn, i) => btn.setAttribute("aria-pressed", String(cast[i] === next)));
   paintProfile(profile());
   question.value = state().draft;
+  $("chatMode").value = state().mode;
   if (model.value) notice();
   render();
+  void refreshPolicy(next);
 }
 async function loadModels() {
   busy = true;
@@ -162,42 +241,74 @@ async function add(files) {
 }
 $("reload").onclick = loadModels;
 $("attach").onclick = () => $("files").click();
+$("compareCards").onclick = () => selectPrompt(comparePrompt);
 $("files").onchange = e => {add(Array.from(e.target.files));e.target.value="";};
 document.addEventListener("paste", e => {
-  if (e.clipboardData.files.length) {e.preventDefault(); add(Array.from(e.clipboardData.files));}
+  if (!draft && e.clipboardData.files.length) {e.preventDefault(); add(Array.from(e.clipboardData.files));}
 });
-$("clear").onclick = () => $("dialog").showModal();
-$("dialog").onclose = () => {
+$("clear").onclick = () => {$("dialog").returnValue = ""; $("dialog").showModal();};
+$("dialog").onclose = async () => {
   if ($("dialog").returnValue !== "clear") return;
-  chats.set(person.id, {log:[],files:[],draft:""});
-  question.value = "";
-  $("dialog").returnValue = "";
-  if (model.value) notice();
+  const who = person;
+  const previous = state();
+  saving = true;
+  toggle();
+  try {
+    await profileRequest("/" + who.id + "/conversation/clear", "POST", {thread_id: previous.threadId});
+    clearTimeout(previous.profileTimer);
+    chats.set(who.id, {...newThread(), mode: previous.mode, policy: previous.policy});
+    question.value = "";
+    if (model.value) notice();
+    render();
+    void refreshPolicy(who);
+  } catch (error) { notice(error.message); }
+  finally { saving = false; toggle(); }
+};
+$("chatMode").onchange = () => {
+  state().mode = $("chatMode").value;
+  clearAnswerLinks();
+  void refreshPolicy(person);
   render();
 };
-question.oninput = toggle;
+$("unlinkAnswer").onclick = () => { state().relatedAnswerId = null; toggle(); };
+$("resumeTone").onclick = () => {
+  const answer = state().log.find(message => message.id === state().coolerAnswerId);
+  if (answer) void react(answer, "resume_tone");
+};
+$("sendAsIs").onclick = () => void submitMessage(true);
+question.oninput = () => {
+  if (question.value.trim() !== comparePrompt) state().compare = false;
+  toggle();
+};
 question.onkeydown = e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     if (!$("send").disabled && !running) $("form").requestSubmit();
   }
 };
-$("form").onsubmit = async e => {
+$("form").onsubmit = e => {
   e.preventDefault();
-  if (running) {running.abort();return;}
-  if (!question.value.trim() || !model.value || busy || reading || draft || saving) return;
+  if (running) {running.abort(); return;}
+  void submitMessage();
+};
+
+async function submitMessage(sendAsIs = false) {
+  if (!question.value.trim() || busy || running || reading || draft || saving) return;
   const chat = state();
+  const who = person;
+  const requestId = crypto.randomUUID();
   const user = {role:"user", content:question.value.trim(), n:chat.files.length};
-  const messages = chat.log.filter(m=>!m.stopped).slice(-12)
+  const messages = chat.log.filter(m => !m.stopped && !m.local).slice(-12)
     .concat(user).map(m => ({role:m.role, content:m.content.slice(0,32000)}));
   const images = chat.files;
   const answer = {role:"assistant", content:""};
   const controller = new AbortController();
   const started = performance.now();
   let first = 0;
+  let local = false, complete = false, localNotice = "", moving = false;
   const seconds = t => ((t - started) / 1000).toFixed(2).replace(".", ",") + " с";
   running = controller;
-  mood("thinking");
+  beginWaiting();
   notice();
   if (!chat.log.length) thread.replaceChildren();
   displayMessage(user);
@@ -210,42 +321,86 @@ $("form").onsubmit = async e => {
   try {
     const res = await fetch("/api/chat", {
       method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({character:person.id,model:model.value,messages,images}),
+      body: JSON.stringify({
+        character: who.id, model: model.value, messages, images, request_id: requestId,
+        thread_id: chat.threadId, mode: chat.mode, related_answer_id: chat.relatedAnswerId,
+        send_as_is: sendAsIs, compare_shortcut: !sendAsIs && chat.compare && user.content === comparePrompt
+      }),
       signal:controller.signal
     });
     if (!res.ok) throw new Error((await res.json()).detail || "Ошибка сервера.");
     const stream = res.body.pipeThrough(new TextDecoderStream()).getReader();
-    let buffer = "", complete = false;
+    let buffer = "";
+    const accept = line => {
+      if (!line.trim()) return;
+      const event = JSON.parse(line);
+      if (event.request_id && event.request_id !== requestId) return;
+      if (event.error) throw new Error(event.error);
+      if (event.policy || Number.isInteger(event.cooler_left)) {
+        chat.policyRequest++;
+        applyChatPresentation(who.id, event);
+      }
+      if (event.profile) acceptProfile(event.profile);
+      if (event.local || event.notice) {
+        local = true;
+        if (typeof event.notice === "string") localNotice = event.notice;
+      }
+      if (event.can_reply_to_advice) answer.canReply = true;
+      if (event.done) complete = true;
+      if (typeof event.delta === "string" && event.delta) {
+        if (!first && event.delta.trim()) {
+          first = performance.now();
+          stopWaiting();
+        }
+        const pin = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 72;
+        answer.content += event.delta;
+        row.querySelector("p").textContent = answer.content;
+        if (pin) thread.scrollTop = thread.scrollHeight;
+      }
+    };
     while (true) {
       const {value,done} = await stream.read();
       if (done) break;
       buffer += value;
       const lines = buffer.split("\n");
       buffer = lines.pop();
-      for (const line of lines) {
-        if (!line) continue;
-        const event = JSON.parse(line);
-        if (event.error) throw new Error(event.error);
-        if (event.done) complete = true;
-        if (event.delta) {
-          if (!first) {first = performance.now(); mood("talking");}
-          const pin = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 72;
-          answer.content += event.delta;
-          row.querySelector("p").textContent = answer.content;
-          if (pin) thread.scrollTop = thread.scrollHeight;
-        }
+      lines.forEach(accept);
+      if (first && !moving && !local && !complete) {
+        moving = true;
+        mood("talking");
       }
     }
-    if (!complete || !answer.content.trim()) throw new Error("Модель не вернула полный текст. Повтори запрос или выбери другую модель.");
+    accept(buffer);
+    if (!complete) throw new Error("Ответ прервался. Повтори запрос или выбери другую модель.");
+    if (local) {
+      if (answer.content.trim()) chat.log.push({...user, local: true}, {...answer, local: true});
+      question.value = user.content;
+      chat.files = images;
+      chat.sendAsIs = true;
+      mood("idle");
+      notice(localNotice);
+      render();
+      question.select();
+      return;
+    }
+    if (!answer.content.trim()) throw new Error("Модель не вернула текст. Повтори запрос или выбери другую модель.");
     answer.timing = "Начало ответа за " + seconds(first) + " · Всего " + seconds(performance.now());
-    answer.id = crypto.randomUUID();
+    answer.id = requestId;
     row.append(make("small", "timing", answer.timing));
     addReactions(row, answer);
     if (thread.scrollHeight - thread.scrollTop - thread.clientHeight < 100) thread.scrollTop = thread.scrollHeight;
     chat.log.push(user,answer);
-    mood("happy", atelierAssets.actionDuration("happy"));
-    const vote = phraseVote(user.content);
-    if (vote && profile().auto) await react(row, answer, vote);
+    chat.relatedAnswerId = null;
+    chat.sendAsIs = chat.compare = false;
+    mood("idle");
+    void refreshProfile(who.id);
+    if (profile(who).auto) {
+      clearTimeout(chat.profileTimer);
+      chat.profileTimer = setTimeout(() => {
+        if (stateOf(who.id) === chat) void refreshProfile(who.id);
+      }, 8500);
+    }
+    void refreshPolicy(who);
     row.classList.remove("pending");
   } catch (error) {
     mood("idle");
@@ -256,14 +411,16 @@ $("form").onsubmit = async e => {
       question.value = user.content;
       chat.files = images;
     }
+    if (controller.signal.aborted) clearAnswerLinks(chat);
     notice(controller.signal.aborted ? "Ответ остановлен." : error.message);
     render();
   } finally {
+    stopWaiting();
     running = null;
     toggle();
     question.focus({preventScroll:true});
   }
-};
+}
 async function init() {
   cast = await (await fetch("/api/characters")).json();
   for (const p of await profileRequest("")) profiles.set(p.id, p);
@@ -273,7 +430,7 @@ async function init() {
     b.append(avatar(c), make("span", null, profile(c).name));
     b.onclick = () => choose(c);
     $("characters").append(b);
-    chats.set(c.id, {log:[],draft:"",files:[]});
+    chats.set(c.id, newThread());
   }
   choose(cast[0]);
   await loadModels();

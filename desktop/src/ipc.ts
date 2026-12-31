@@ -3,8 +3,8 @@ import { listen } from '@tauri-apps/api/event';
 import type { Attachment } from './domain';
 import type { Rectangle } from './image';
 import type {
-  Character, CharacterId, ChatEvent, ChatRequest, Diagnostics, Mode, ModeEvent, OverlayState,
-  Profile, Settings, Vision, Vote,
+  Character, CharacterId, ChatEvent, ChatMode, ChatRequest, Diagnostics, Feedback, Mode, ModeEvent, OverlayState,
+  PersonaPreview, PersonaRecord, Profile, ProfilePatch, Settings, Vision,
 } from './types';
 
 export type CaptureKind = 'window' | 'display';
@@ -21,11 +21,20 @@ export interface NativeCapture {
 export const ipc = {
   characters: () => invoke<Character[]>('get_characters'),
   profiles: () => invoke<Profile[]>('get_profiles'),
-  updateProfile: (character: CharacterId, changes: Partial<Profile>) =>
+  updateProfile: (character: CharacterId, changes: ProfilePatch) =>
     invoke<Profile>('update_profile', { character, changes }),
-  resetProfile: (character: CharacterId) => invoke<Profile>('reset_profile', { character }),
-  react: (character: CharacterId, message_id: string, feedback: Vote) =>
-    invoke<Profile>('react_profile', { character, reaction: { message_id, feedback } }),
+  getPersona: (character: CharacterId) => invoke<PersonaRecord>('get_persona', { character }),
+  savePersona: (character: CharacterId, revision: number, raw: string) =>
+    invoke<PersonaRecord>('save_persona', { character, revision, raw }),
+  resetPersona: (character: CharacterId, revision: number) =>
+    invoke<PersonaRecord>('reset_persona', { character, revision }),
+  previewPersona: (character: CharacterId, mode: ChatMode, raw: string, threadId?: string) =>
+    invoke<PersonaPreview>('preview_persona', { character, mode, raw, threadId }),
+  resetRelationship: (character: CharacterId) => invoke<Profile>('reset_relationship', { character }),
+  clearConversation: (character: CharacterId, threadId: string) =>
+    invoke<void>('clear_conversation', { character, threadId }),
+  feedback: (character: CharacterId, message_id: string, feedback: Feedback, thread_id: string) =>
+    invoke<Profile>('react_profile', { character, reaction: { message_id, feedback, thread_id } }),
   models: () => invoke<{ models: string[] }>('get_models'),
   capability: (model: string) => invoke<{ vision: Vision }>('get_model_capability', { model }),
   verifyCapability: (model: string) => invoke<{ vision: Vision }>('verify_model_capability', { model }),

@@ -7,15 +7,9 @@ function lookOf(p, who = person) {
   return who.looks?.find(look => look.id === id) ?? who.looks?.[0] ??
     {id, animated:atelierAssets.isAnimatedLook(id)};
 }
-const stages = [
-  ["Знакомство", "Вежливый тон и немного дистанции. Героиня уточняет твои предпочтения."],
-  ["Симпатия", "Общение становится теплее. Героиня чаще ободряет тебя."],
-  ["Дружба", "В разговоре появляются дружеские шутки и знакомые обороты."],
-  ["Доверие", "Больше личной поддержки. При желании можно добавить лёгкий флирт."],
-  ["Близость", "Доверительная манера общения с тёплыми обращениями и заботой."]
-];
+const stages = ["Знакомство", "Симпатия", "Дружба", "Доверие", "Близость"];
 const levelOf = score => Math.min(5, 1 + Math.floor(score / 20));
-const fields = ["motion","alias","address","tone","detail","notes","score","auto","romance"];
+const fields = ["motion","alias","address","tone","detail","notes","auto","romance","show_score"];
 let draft = null, saving = false, toastTimer, moodTimer;
 let currentMood = "idle", atelierAssets, portraitRequest;
 const portrait = $("portrait");
@@ -27,15 +21,20 @@ function toast(text) {
   toastTimer = setTimeout(() => $("toast").hidden = true, 2700);
 }
 async function profileRequest(path, method = "GET", data) {
-  const request = {method};
-  if (data) {
-    request.headers = {"Content-Type":"application/json"};
-    request.body = JSON.stringify(data);
-  }
-  const res = await fetch("/api/profiles" + path, request);
-  const result = await res.json();
-  if (!res.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Проверь значения в профиле.");
-  return result;
+  return jsonRequest("/api/profiles" + path, method, data);
+}
+function acceptProfile(p) {
+  if (!p?.id) return;
+  profiles.set(p.id, p);
+  if (p.policy || Number.isInteger(p.cooler_left)) applyChatPresentation(p.id, p);
+  if (person?.id === p.id && !draft) paintProfile(p);
+}
+async function refreshProfile(id) {
+  try {
+    const updated = (await profileRequest("")).find(p => p.id === id);
+    if (!saving && !draft && updated) acceptProfile(updated);
+    if (person?.id === id) toggle();
+  } catch { /* Профиль обновится после следующего успешного запроса. */ }
 }
 // Реплики для касаний не отправляются в диалог и не меняют счёт.
 const greetings = {
@@ -55,34 +54,29 @@ const greetings = {
     "Давай придумаем что-нибудь интересное.", "Мне нравится твой ход мыслей. Продолжай.",
     "Здесь уютно. Останемся ненадолго?"]
 };
-const affection = {
-  nika:["Ты меня немного смущаешь. И мне это нравится.", "Отложим расчёты? Приглашаю тебя на свидание."],
-  rin:["Вдвоём с тобой хочется задержаться в лобби.", "Может, сегодня дуо и свидание в одном?"],
-  mira:["Прогуляемся под звёздами вдвоём?", "Останешься со мной у костра? Я сберегла для нас весь вечер."],
-  yoruichi:["Заглянешь ко мне на чай после этой истории?", "Давай найдём тихое место, где можно побыть вдвоём."],
-  blair:["Может, устроим вечер только для нас?", "Мне хочется остаться рядом чуть подольше."]
-};
-let greetingTimer, tapTimer, pointerStart;
+let greetingTimer, tapTimer, pointerStart, thinkingTimer, cueTimer, cueEndTimer, waitingSince;
 function hideGreeting() {
   clearTimeout(greetingTimer);
   clearTimeout(tapTimer);
   $("greeting").hidden = true;
 }
 function greet() {
-  if (!person || running || saving || reading) return;
-  const p = draft || profile(), level = levelOf(p.score);
-  const line = p.romance && level >= 4 ? affection[p.id][level-4] : greetings[p.id][level-1];
-  mood("wave", atelierAssets.actionDuration("wave"));
+  if (!person || running || saving || reading || draft || state().policy?.touch === "off" || !state().policy?.touch) return;
+  const p = profile();
+  const reserved = state().policy.touch === "reserved";
+  const line = greetings[p.id][reserved ? 0 : levelOf(p.score)-1];
+  if (!reserved) mood("wave", atelierAssets.actionDuration("wave"));
   $("greeting").textContent = line;
   $("greeting").hidden = false;
   greetingTimer = setTimeout(hideGreeting, 3300);
 }
-$("tryBond").onclick = () => {
-  if (matchMedia("(max-width:760px)").matches) $("stageBox").scrollIntoView({block:"start"});
-  greet();
-};
+function updatePortraitInput() {
+  const enabled = !!person && !draft && !!state().policy?.touch && state().policy.touch !== "off";
+  portrait.tabIndex = enabled ? 0 : -1;
+  portrait.classList.toggle("touchable", enabled);
+}
 $("stageBox").addEventListener("pointerdown", e => {
-  pointerStart = e.isPrimary && e.button === 0 && e.target === portrait ?
+  pointerStart = e.isPrimary && e.button === 0 && e.target === portrait && portrait.classList.contains("touchable") ?
     {x:e.clientX, y:e.clientY, id:e.pointerId} : null;
 });
 $("stageBox").addEventListener("pointerup", e => {
@@ -103,7 +97,9 @@ function drawPortrait() {
   const look = lookOf(p);
   const still = atelierAssets.stillUrl(look.id);
   const full = atelierAssets.portraitUrl(look.id);
-  const wanted = look.animated && p.motion && !reducedMotion.matches ? atelierAssets.actionUrl(look.id, currentMood) : still;
+  const resting = waitingSince !== undefined && state().policy?.waiting === "still";
+  const wanted = look.animated && p.motion && !reducedMotion.matches && !resting ?
+    atelierAssets.actionUrl(look.id, currentMood) : still;
   if (portraitRequest?.wanted === wanted) return;
   portraitRequest = {wanted, still, full};
   portrait.hidden = false;
@@ -122,8 +118,35 @@ function mood(next, duration = 0) {
   drawPortrait();
   if (duration) moodTimer = setTimeout(() => mood("idle"), duration);
 }
+function stopWaiting() {
+  clearTimeout(thinkingTimer);
+  clearTimeout(cueTimer);
+  clearTimeout(cueEndTimer);
+  waitingSince = undefined;
+  $("waitCue").hidden = true;
+}
+function beginWaiting() {
+  stopWaiting();
+  waitingSince = performance.now();
+  mood("idle");
+  thinkingTimer = setTimeout(() => {
+    if (running && !document.hidden && ["calm", "expressive"].includes(state().policy?.waiting)) mood("thinking");
+  }, 4000);
+  cueTimer = setTimeout(() => {
+    if (!running || document.hidden || !lookOf(profile()).animated || !profile().motion ||
+        reducedMotion.matches || state().policy?.waiting !== "expressive") return;
+    $("waitCue").hidden = false;
+    cueEndTimer = setTimeout(() => {$("waitCue").hidden = true;}, 1300);
+  }, 12000);
+}
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) return drawPortrait();
+  if (!document.hidden) {
+    if (waitingSince !== undefined && performance.now() - waitingSince >= 4000 &&
+        ["calm", "expressive"].includes(state().policy?.waiting)) mood("thinking");
+    else drawPortrait();
+    return;
+  }
+  $("waitCue").hidden = true;
   portraitRequest = null;
   portrait.hidden = true;
   portrait.removeAttribute("src");
@@ -137,51 +160,73 @@ function paintProfile(p) {
   portrait.alt = name;
   $("companion").style.setProperty("--tint",
     {nika:"#ffdfca",rin:"#efdbf7",mira:"#cce8df",yoruichi:"#ded1f3",blair:"#eed0ee"}[p.id] ?? "#ffdfca");
-  $("stageName").textContent = stages[levelOf(p.score)-1][0];
+  $("stageName").textContent = p.stage ?? stages[levelOf(p.score)-1];
   $("scoreText").textContent = p.score + " / 100";
-  $("bondButton").setAttribute("aria-label", "Взаимность, " + $("stageName").textContent + ", " + p.score + " из 100. Настроить");
+  $("scoreText").hidden = $("bar").hidden = p.show_score === false;
+  const summary = p.show_score === false ? "" : ", " + p.score + " из 100";
+  $("bondButton").setAttribute("aria-label", "Взаимность, " + $("stageName").textContent + summary + ". Настроить");
   [...$("bar").children].forEach((el,i) => el.firstChild.style.width = Math.max(0, Math.min(100,(p.score-i*20)*5))+"%");
+  updatePortraitInput();
   drawPortrait();
 }
-function phraseVote(text) {
-  const clean = text.toLowerCase().trim().replace(/[.!?…]+$/u,"").trim();
-  if (clean === "мне приятно") return "warm";
-  if (clean === "чуть сдержаннее") return "less";
-}
 function addReactions(row, msg) {
-  if (!profile().auto) return;
+  row.dataset.answerId = msg.id;
   const controls = make("div","reactions");
-  for (const [vote,title,symbol] of [["warm","Теплее","heart"],["less","Сдержаннее","minus"]]) {
+  for (const [vote,title,symbol] of [["like","Мне приятно","heart"],["cooler","Чуть сдержаннее","minus"]]) {
     const button = make("button");
-    button.append(icon(symbol),title);
+    button.append(icon(symbol), msg.feedback === vote ?
+      (vote === "like" ? "Отменить оценку" : "Вернуть обычный тон") : title);
     button.dataset.feedback = vote;
     button.setAttribute("aria-pressed",String(msg.feedback === vote));
-    button.title = "Взаимность " + (vote === "warm" ? "+5" : "−5") + ". Ещё раз для отмены";
     button.onclick = () => {
-      if (!running && !draft && !saving) react(row, msg, msg.feedback === vote ? "none" : vote);
+      if (!running && !draft && !saving) {
+        const action = msg.feedback === vote ? (vote === "like" ? "undo" : "resume_tone") : vote;
+        void react(msg, action);
+      }
     };
     controls.append(button);
   }
+  if (msg.canReply) {
+    const reply = make("button", null, "Ответить на совет");
+    reply.onclick = () => {
+      state().relatedAnswerId = msg.id;
+      question.focus();
+      toggle();
+    };
+    controls.append(reply);
+  }
   row.append(controls);
 }
-async function react(row, msg, feedback) {
+function refreshReactions(msg) {
+  const row = [...thread.children].find(item => item.dataset.answerId === msg.id);
+  if (!row) return;
+  row.querySelector(".reactions")?.remove();
+  addReactions(row, msg);
+}
+async function react(msg, feedback) {
+  if (running || draft || saving || !msg.id) return;
+  const chat = state();
+  chat.policyRequest++;
   saving = true;
   toggle();
   try {
-    const p = await profileRequest("/"+person.id+"/feedback","POST",{message_id:msg.id,feedback});
-    profiles.set(p.id, p);
-    msg.feedback = feedback;
-    row.querySelectorAll("[data-feedback]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.feedback === feedback)));
-    paintProfile(p);
-    if (feedback === "warm") {
-      mood("warm", atelierAssets.actionDuration("warm"));
-      if (lookOf(p).animated && p.motion && !reducedMotion.matches) {
-        const heart = make("span","pulse-heart","♥");
-        $("stageBox").append(heart);
-        setTimeout(() => heart.remove(),1350);
+    const p = await profileRequest("/" + person.id + "/feedback", "POST", {
+      message_id: msg.id, feedback, thread_id: chat.threadId
+    });
+    acceptProfile(p);
+    if (feedback === "cooler" && chat.coolerLeft > 0) {
+      const previous = chat.log.find(item => item.id === chat.coolerAnswerId);
+      if (previous && previous !== msg) {
+        delete previous.feedback;
+        refreshReactions(previous);
       }
-    } else mood("idle");
-    toast((feedback === "none" ? "Оценка отменена" : p.stage) + " · " + p.score + " / 100");
+      chat.coolerAnswerId = msg.id;
+    } else if (feedback === "resume_tone") chat.coolerAnswerId = null;
+    if (feedback === "like" || (feedback === "cooler" && chat.coolerLeft > 0)) msg.feedback = feedback;
+    else delete msg.feedback;
+    refreshReactions(msg);
+    toast({like: "Реакция сохранена", undo: "Оценка отменена",
+      cooler: "Включён сдержанный тон", resume_tone: "Обычный тон восстановлен"}[feedback]);
   } catch (e) { toast("Не удалось сохранить реакцию. " + e.message); }
   finally {saving = false;toggle();}
 }
@@ -192,6 +237,8 @@ function setTab(tab) {
     $(b.dataset.tab+"Page").hidden = !active;
   });
   $("fields").scrollTop = 0;
+  $("saveProfile").hidden = tab === "persona";
+  if (tab === "persona") showPersonaEditor();
 }
 function edit(tab) {
   if (running || saving || reading || !person) return;
@@ -204,7 +251,7 @@ function edit(tab) {
     $("look").value = lookOf(draft).id;
     for (const key of fields) {
       const input = $(key);
-      if (input.type === "checkbox") input.checked = draft[key];
+      if (input.type === "checkbox") input.checked = key === "show_score" ? draft[key] !== false : draft[key];
       else input.value = draft[key === "alias" ? "name" : key];
     }
     $("chatPane").hidden = $("customize").hidden = true;
@@ -216,45 +263,29 @@ function edit(tab) {
   setTab(tab);
   if (matchMedia("(max-width:760px)").matches) $("editor").scrollIntoView({block:"nearest"});
 }
-function example(p) {
-  const level = levelOf(p.score);
-  const start = p.address.trim() ? p.address.trim()+", " : "";
-  let line = ["давай познакомимся. Во что ты любишь играть?", "рада тебя видеть. Что сегодня попробуем?",
-    "как насчёт ещё одной партии вместе?", "как ты после боя? Давай разберём его в твоём темпе.",
-    "мне хорошо с тобой. Можем просто поболтать, если хочется."][level-1];
-  if (p.romance && level >= 4) line = level === 5 ? "люблю наши вечера вдвоём. Устроим свидание у костра?" : "с тобой даже в подземелье уютно. Возьмёшь меня в отряд?";
-  else if (p.tone === "playful") line = level >= 3 ? "снова спасаем мир или сначала разберём рюкзак?" : "какой у нас план на вечер, кроме победы?";
-  else if (p.tone === "calm") line = level >= 3 ? "я рядом. Давай спокойно пройдём этот момент вместе." : "предлагаю спокойно сравнить варианты.";
-  return start ? start+line : line[0].toUpperCase()+line.slice(1);
-}
 function preview() {
   if (!draft || saving) return;
   for (const key of fields) {
     const input = $(key);
-    draft[key === "alias" ? "name" : key] = input.type === "checkbox" ? input.checked : key === "score" ? input.valueAsNumber : input.value;
+    draft[key === "alias" ? "name" : key] = input.type === "checkbox" ? input.checked : input.value;
   }
   if (!$("lookPicker").hidden) draft.look = $("look").value;
   const animated = lookOf(draft).animated;
   $("appearanceControls").hidden = !animated;
   $("staticLook").hidden = animated;
   const level = levelOf(draft.score);
-  const [title,description] = stages[level-1];
-  $("levelTitle").textContent = title;
+  $("levelTitle").textContent = draft.stage ?? stages[level-1];
   $("levelNumber").textContent = draft.score+" / 100";
-  $("score").setAttribute("aria-valuetext",title+", "+draft.score+" из 100");
-  $("description").textContent = description;
-  $("autoText").textContent = draft.auto ? "Оценки под ответами меняют баллы." : "Уровень зафиксирован вручную.";
+  $("levelNumber").hidden = !draft.show_score;
   $("romanceText").textContent = !draft.romance ? "Общение остаётся дружеским на всех уровнях." :
-    level < 4 ? "Включится с уровня «Доверие» при 60 баллах." : "Разрешён. Можно отключить в любой момент.";
-  $("voiceExample").textContent = (draft.name.trim() || person.name)+" · "+example(draft);
-  $("bondExample").textContent = example(draft);
-  [...$("marks").children].forEach((button,i) => button.classList.toggle("current",i+1 === level));
+    level < 4 ? "Возможен с этапа «Доверие» в обычном разговоре." : "Возможен в обычном разговоре при взаимном интересе.";
   paintProfile(draft);
   toggle();
 }
 function exitEditor() {
-  if (saving) return;
+  if (saving || personaEditor?.working) return;
   draft = null;
+  closePersonaEditor();
   $("editor").hidden = $("previewBadge").hidden = true;
   $("chatPane").hidden = $("customize").hidden = false;
   mood("idle");
@@ -265,11 +296,11 @@ function exitEditor() {
   render();
   if (matchMedia("(max-width:760px)").matches) $("companion").scrollIntoView({block:"start"});
 }
-async function persist(reset = false) {
-  if (!draft || saving) return;
+async function persist() {
+  if (!draft || saving || personaEditor?.working) return;
   preview();
   draft.name = draft.name.trim();
-  if (!reset && !draft.name) {
+  if (!draft.name) {
     setTab("voice");
     $("formError").textContent = "Укажи имя героини.";
     $("formError").hidden = false;
@@ -277,25 +308,41 @@ async function persist(reset = false) {
     return;
   }
   const prev = profile();
-  const patch = Object.fromEntries(Object.entries(draft).filter(([k,v]) => prev[k] !== v));
+  const keys = [...fields.map(key => key === "alias" ? "name" : key), "look"];
+  const patch = Object.fromEntries(keys.filter(key => prev[key] !== draft[key]).map(key => [key, draft[key]]));
   saving = true;
   toggle();
   try {
-    const p = await profileRequest("/"+person.id, reset?"DELETE":"PUT",reset ? undefined : patch);
-    if (reset || p.score !== prev.score) state().log.forEach(m => delete m.feedback);
-    profiles.set(p.id,p);
+    const p = await profileRequest("/" + person.id, "PUT", patch);
+    acceptProfile(p);
+    if ("auto" in patch) clearAnswerLinks();
   } catch(e) {
     $("formError").hidden = false;
     $("formError").textContent = e.message;
     return;
   } finally { saving = false; toggle(); }
   exitEditor();
-  toast(reset ? "Исходный профиль восстановлен" : "Настройки сохранены");
+  void refreshPolicy(person);
+  toast("Настройки сохранены");
 }
-stages.forEach(([title],i) => {
-  const button = make("button",null,title);
-  button.onclick = () => {$("score").value=String(20*i); preview();};
-  $("marks").append(button);
+async function resetRelationship() {
+  if (!draft || saving || personaEditor?.working) return;
+  saving = true;
+  toggle();
+  try {
+    const updated = await profileRequest("/" + person.id + "/relationship/reset", "POST", {});
+    acceptProfile(updated);
+    Object.assign(draft, {score: updated.score, stage: updated.stage});
+    clearAnswerLinks();
+    state().coolerLeft = 0;
+    void refreshPolicy(person);
+    toast("Отношения сброшены.");
+  } catch (error) {
+    $("formError").textContent = error.message;
+    $("formError").hidden = false;
+  } finally { saving = false; preview(); }
+}
+stages.forEach(() => {
   const span = make("span");
   span.append(make("i"));
   $("bar").append(span);
@@ -307,10 +354,10 @@ $("customize").onclick = () => edit("look");
 $("bondButton").onclick = () => edit("bond");
 $("exitEdit").onclick = $("cancelProfile").onclick = exitEditor;
 $("saveProfile").onclick = () => persist();
-$("resetProfile").onclick = () => {$("resetDialog").returnValue = ""; $("resetDialog").showModal();};
-$("resetDialog").onclose = () => {if ($("resetDialog").returnValue === "reset") persist(true);};
+$("resetRelationship").onclick = () => {$("resetDialog").returnValue = ""; $("resetDialog").showModal();};
+$("resetDialog").onclose = () => {if ($("resetDialog").returnValue === "reset") void resetRelationship();};
 document.addEventListener("keydown", e => {
-  if (draft && !saving && e.key === "Escape" && !$("resetDialog").open) exitEditor();
+  if (draft && !saving && e.key === "Escape" && !$("resetDialog").open && !$("personaConfirm").open) exitEditor();
 });
 import("./atelier/assets.js").then(assets => {
   atelierAssets = assets;

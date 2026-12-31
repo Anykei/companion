@@ -22,7 +22,63 @@ def wait_for(check, description):
     raise RuntimeError(f"Timed out waiting for {description}")
 
 
-def smoke(binary, atelier=False, expect_panel=False):
+def check_persona_ipc(ipc, people):
+    def invoke(command, args=None):
+        response = ipc(command, args)
+        assert "error" not in response, (command, response)
+        return response["value"]
+
+    modes = ("chat", "work", "game", "rpg", "defeat")
+    originals = {}
+    for character in people:
+        original = invoke("get_persona", {"character": character})
+        preset = original["persona"]
+        assert preset["id"] == character and preset["schema"] == 1
+        assert set(preset["modes"]) == set(modes)
+        raw = json.dumps(preset, ensure_ascii=False)
+        for mode in modes:
+            preview = invoke("preview_persona", {"character": character, "mode": mode, "raw": raw})
+            assert preview["persona"] == preset and preview["revision"] == original["revision"]
+            assert preview["system"] and isinstance(preview["policy"], dict)
+        originals[character] = original
+
+    character = {"character": "nika"}
+    original = originals["nika"]
+    text = "Проверка черновика через WebKitGTK."
+    raw = json.dumps(original["persona"] | {"persona": text}, ensure_ascii=False)
+    draft = invoke("preview_persona", character | {"mode": "work", "raw": raw})
+    assert text in draft["system"]
+    assert invoke("get_persona", character)["persona"] == original["persona"]
+
+    change = character | {"revision": original["revision"], "raw": raw}
+    malformed = '{"schema": 1,' + raw[1:]
+    assert "error" in ipc("save_persona", change | {"raw": malformed})
+    saved = invoke("save_persona", change)
+    assert saved["persona"]["persona"] == text and saved["revision"] == original["revision"] + 1
+    assert "error" in ipc("save_persona", change)
+    mira = invoke("get_persona", {"character": "mira"})
+    assert mira["persona"] == originals["mira"]["persona"] and mira["revision"] == originals["mira"]["revision"]
+
+    assert "error" in ipc("update_profile", character | {"changes": {"score": 42}})
+    hidden = invoke("update_profile", character | {"changes": {"show_score": False}})
+    score = hidden["score"]
+    reset_relationship = invoke("reset_relationship", character)
+    assert reset_relationship["score"] == score == 10 and not reset_relationship["show_score"]
+    assert invoke("get_persona", character)["revision"] == saved["revision"]
+    reset = invoke("reset_persona", character | {"revision": saved["revision"]})
+    assert reset["persona"] == original["persona"] and reset["revision"] == saved["revision"] + 1
+    return {
+        "packaged_presets": sorted(originals),
+        "preview_count": len(originals) * len(modes),
+        "draft_preview": "read-only",
+        "save_and_reset": "revision checks",
+        "duplicate_json_field": "rejected",
+        "score_write": "rejected",
+        "relationship_reset": "separate from persona and visibility preference",
+    }
+
+
+def smoke(binary, atelier=False, expect_panel=False, persona=False):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -167,6 +223,7 @@ def smoke(binary, atelier=False, expect_panel=False):
                         "Mira profile",
                     )
                     wait_for(lambda: idle("Мира", "mira"), "decoded Mira idle in WebKitGTK")
+                persona_report = check_persona_ipc(ipc, people) if persona else None
                 diagnostics = ipc("desktop_diagnostics")["value"]
                 assert diagnostics["service_ready"]
                 if "overlay" in diagnostics and not expect_panel:
@@ -191,6 +248,8 @@ def smoke(binary, atelier=False, expect_panel=False):
                 }
                 if "overlay" in observed:
                     report["overlay"] = observed["overlay"]
+                if persona_report is not None:
+                    report["persona"] = persona_report
                 if atelier:
                     report["atelier"] = f"Mira idle {idle_extension.upper()} decoded at 576×512"
                     report["extra_profiles"] = {
@@ -218,6 +277,7 @@ if __name__ == "__main__":
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("binary", type=Path)
     args.add_argument("--atelier", action="store_true", help="verify the packaged Atelier WebP")
+    args.add_argument("--persona", action="store_true", help="verify the packaged Persona presets and IPC")
     args.add_argument("--expect-panel", action="store_true", help="expect diagnostic fallback in an unsupported session")
     options = args.parse_args()
-    smoke(options.binary.resolve(strict=True), options.atelier, options.expect_panel)
+    smoke(options.binary.resolve(strict=True), options.atelier, options.expect_panel, options.persona)

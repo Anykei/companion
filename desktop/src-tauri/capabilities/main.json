@@ -6,6 +6,8 @@
     "core:event:allow-listen", "core:event:allow-unlisten",
     "allow-get-characters", "allow-get-profiles", "allow-update-profile",
     "allow-reset-profile", "allow-react-profile", "allow-get-models",
+    "allow-get-persona", "allow-save-persona", "allow-reset-persona",
+    "allow-preview-persona", "allow-clear-conversation", "allow-reset-relationship",
     "allow-get-model-capability", "allow-verify-model-capability", "allow-get-settings",
     "allow-update-settings", "allow-chat-start", "allow-chat-cancel",
     "allow-service-restart", "allow-desktop-diagnostics", "allow-set-window-mode",

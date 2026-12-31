@@ -1,3 +1,5 @@
+import type { PersonaPolicy } from './types';
+
 export type Gesture = 'wave' | 'shy' | 'joy' | 'point' | 'think';
 export type Clip = 'off' | 'still' | 'idle' | 'talk' | Gesture;
 export type Cue = 'none' | 'dots' | 'sweat';
@@ -31,7 +33,7 @@ interface Turn extends PublicTurn {
 }
 
 const gestures = new Set<Gesture>(['wave', 'shy', 'joy', 'point', 'think']);
-const waitingThresholds = [350, 4000, 5100, 12000, 13100] as const;
+const waitingThresholds = [4000, 5100, 12000, 13100] as const;
 const pauseDelay = 1400;
 const pointAfter = 8500;
 const pointDuration = 2120;
@@ -45,6 +47,7 @@ export function createDirector() {
   let cooldown = 0;
   let hidden = false;
   let reduced = false;
+  let waiting: PersonaPolicy['waiting'] = 'expressive';
 
   function reset() {
     epoch++;
@@ -55,15 +58,19 @@ export function createDirector() {
     return epoch;
   }
 
-  function display({ hide = false, reduce = false } = {}) {
-    if (hide === hidden && reduce === reduced) return;
+  function display({ hide = false, reduce = false, wait = waiting } = {}) {
+    if (hide === hidden && reduce === reduced && wait === waiting) return;
+    const visibilityChanged = hide !== hidden || reduce !== reduced;
     hidden = hide;
     reduced = reduce;
-    previous = '';
-    serial++;
-    gesture = undefined;
-    cooldown = 0;
-    if (turn) turn.pointUntil = 0;
+    waiting = wait;
+    if (visibilityChanged) {
+      previous = '';
+      serial++;
+      gesture = undefined;
+      cooldown = 0;
+      if (turn) turn.pointUntil = 0;
+    }
   }
 
   function begin(version: number, id: string, time: number, restored?: PublicTurn) {
@@ -102,6 +109,8 @@ export function createDirector() {
     return true;
   }
 
+  function cancelTouch() { gesture = undefined; }
+
   function sample(time: number) {
     if (gesture && time >= gesture.until) gesture = undefined;
     let clip: Clip = 'idle';
@@ -117,10 +126,12 @@ export function createDirector() {
       cause = turn.id;
       if (turn.first === null) {
         const delay = time - turn.start;
-        if (delay >= 350 && delay < 12000) clip = 'think';
-        if (delay >= 4000 && delay < 5100) cue = 'dots';
-        if (delay >= 12000 && delay < 13100) cue = 'sweat';
-        const threshold = waitingThresholds.find((at) => at > delay);
+        if (waiting === 'still') clip = 'still';
+        else if (delay >= 4000 && (waiting === 'calm' || delay < 12000)) clip = 'think';
+        if (waiting === 'expressive' && delay >= 4000 && delay < 5100) cue = 'dots';
+        if (waiting === 'expressive' && delay >= 12000 && delay < 13100) cue = 'sweat';
+        const thresholds = waiting === 'expressive' ? waitingThresholds : waiting === 'calm' ? [4000] : [];
+        const threshold = thresholds.find((at) => at > delay);
         if (threshold !== undefined) nextAt = turn.start + threshold;
       } else if (time < turn.pointUntil) {
         clip = 'point';
@@ -141,7 +152,7 @@ export function createDirector() {
     return { epoch, requestId, serial, clip, cue, changed, nextAt, pointed: turn?.pointed ?? false };
   }
 
-  return { reset, display, begin, data, end, touch, sample };
+  return { reset, display, begin, data, end, touch, cancelTouch, sample };
 }
 
 export function samePlayback(expected: PlaybackTicket, current: PlaybackTicket | undefined) {

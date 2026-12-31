@@ -1,5 +1,5 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use reqwest::{Client, Method, Response, redirect::Policy};
+use reqwest::{Client, Method, RequestBuilder, Response, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::PathBuf, process::Stdio, time::Duration};
@@ -37,6 +37,10 @@ impl Connection {
         if let Some(fields) = body {
             request = request.json(fields);
         }
+        self.send(request).await
+    }
+
+    async fn send(&self, request: RequestBuilder) -> Result<Response, String> {
         let mut response = request.send().await.map_err(|_| DISCONNECTED.to_owned())?;
         if response.status().is_success() {
             return Ok(response);
@@ -71,6 +75,23 @@ impl Connection {
         })
         .await
         .map_err(|_| "Истекло время ожидания локальной службы.".to_owned())?
+    }
+
+    pub async fn raw_json(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        raw: String,
+    ) -> Result<Value, String> {
+        let url = format!("http://127.0.0.1:{}{path}", self.port);
+        let request = self.client.request(method, url).bearer_auth(&self.token).query(query)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(raw);
+        timeout(Duration::from_secs(55), async {
+            self.send(request).await?.json().await
+                .map_err(|_| "Локальная служба вернула некорректный ответ.".to_owned())
+        }).await.map_err(|_| "Истекло время ожидания локальной службы.".to_owned())?
     }
 }
 

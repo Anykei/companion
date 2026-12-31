@@ -44,7 +44,7 @@ class ChatResponse(StreamingResponse):
             with anyio.CancelScope(shield=True):
                 await self.body_iterator.aclose()
                 if self.on_close is not None:
-                    self.on_close()
+                    await self.on_close()
 
 
 @dataclass
@@ -84,7 +84,7 @@ class DesktopChats:
         session = self._sessions.get(request_id)
         return session is not None and session.character == character and session.outcome == "done"
 
-    async def relay(self, request_id, session, source):
+    async def relay(self, session, source):
         wait_for_stop = asyncio.create_task(session.stop.wait())
         next_event = None
         terminal = None
@@ -100,13 +100,13 @@ class DesktopChats:
                     terminal = {"error": "Связь с моделью прервалась."}
                     break
                 if event.get("done"):
-                    terminal = {"done": True}
+                    terminal = event
                     break
                 if "error" in event:
                     terminal = {"error": event["error"]}
                     break
                 if "delta" in event:
-                    yield line(request_id=str(request_id), delta=event["delta"])
+                    yield {"delta": event["delta"]}
         finally:
             with anyio.CancelScope(shield=True):
                 tasks = [task for task in (wait_for_stop, next_event) if task is not None]
@@ -115,7 +115,7 @@ class DesktopChats:
                 await asyncio.gather(*tasks, return_exceptions=True)
                 await source.aclose()
                 session.outcome = next(iter(terminal)) if terminal else "cancelled"
-        yield line(request_id=str(request_id), **(terminal or {"cancelled": True}))
+        yield terminal or {"cancelled": True}
 
 
 class DesktopServer(uvicorn.Server):

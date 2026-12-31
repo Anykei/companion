@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/studio.css">
   <script defer src="/client.js"></script>
+  <script defer src="/persona.js"></script>
   <script defer src="/studio.js"></script>
 </head>
 <body>
@@ -45,27 +46,32 @@
       <span id="previewBadge" hidden>Предпросмотр</span>
     </div>
     <div id="greeting" role="status" hidden></div>
+    <span id="waitCue" class="wait-cue" aria-hidden="true" hidden>…</span>
    </div>
    <div class="bio">
      <div class="idline"><h1 id="name">…</h1><span id="role"></span></div>
      <p id="tagline"></p>
      <button id="bondButton" aria-label="Настроить уровень взаимности">
-        <span class="meterTitle"><svg><use href="#heart"/></svg><b id="stageName">Знакомство</b><span id="scoreText">10 / 100</span><svg><use href="#chevron"/></svg></span>
+        <span class="meterTitle"><svg><use href="#heart"/></svg><b id="stageName">Знакомство</b><span id="scoreText" hidden></span><svg><use href="#chevron"/></svg></span>
         <span class="bar" id="bar"></span>
      </button>
      <nav id="characters" aria-label="Выбор собеседницы"></nav>
    </div>
  </aside>
  <section class="card chat" id="chatPane">
-  <div class="chat-head"><h2>Диалог</h2><button class="clear" id="clear" disabled><svg><use href="#delete"/></svg>Очистить</button></div>
+  <div class="chat-head"><h2>Диалог</h2><div class="chat-tools"><label class="sr" for="chatMode">Ситуация диалога</label><select id="chatMode" disabled></select><button class="clear" id="clear" disabled><svg><use href="#delete"/></svg>Очистить</button></div></div>
   <div id="thread" role="log" aria-live="polite"></div>
   <div id="notice" role="alert" hidden></div>
   <form id="form">
    <div id="preview"></div>
+   <div id="relatedAnswer" class="composer-option" hidden><span>Ответ на совет</span><button type="button" id="unlinkAnswer">Убрать связь</button></div>
+   <div id="toneStatus" class="composer-option" hidden><span>Сдержанный тон</span><button type="button" id="resumeTone">Вернуть обычный тон</button></div>
    <textarea rows="2" id="question" aria-label="Сообщение" maxlength="4000" placeholder="Напиши сообщение или вставь снимок…"></textarea>
    <div class="controls">
     <input type="file" id="files" accept="image/png,image/jpeg,image/webp" multiple hidden>
     <button class="attach" type="button" id="attach" title="PNG, JPEG или WebP"><svg><use href="#image"/></svg><span id="count">Добавить снимок</span></button>
+    <button class="attach" type="button" id="compareCards">Сравнить карточки</button>
+    <button class="attach" type="button" id="sendAsIs" hidden>Отправить как есть</button>
     <button class="primary" type="submit" id="send" title="Отправить" aria-label="Отправить" disabled><svg><use href="#arrow-up"/></svg></button>
    </div>
   </form>
@@ -75,7 +81,7 @@
  <section class="card" id="editor" hidden aria-label="Настройки героини">
    <div class="editorTop"><h2>Настройки героини</h2><button id="exitEdit" class="icon" aria-label="Отменить изменения"><svg><use href="#close"/></svg></button></div>
    <div class="tabs" role="group" aria-label="Разделы настроек">
-    <button data-tab="look" aria-pressed="true">Внешность</button><button data-tab="voice" aria-pressed="false">Общение</button><button data-tab="bond" aria-pressed="false">Взаимность</button>
+    <button data-tab="look" aria-pressed="true">Внешность</button><button data-tab="voice" aria-pressed="false">Общение</button><button data-tab="persona" aria-pressed="false">Характер</button><button data-tab="bond" aria-pressed="false">Взаимность</button>
    </div>
    <div id="fields">
     <section id="lookPage" class="page">
@@ -97,22 +103,60 @@
       </div>
       <label class="notesLabel">Личные пожелания<textarea id="notes" rows="3" maxlength="400" placeholder="Например, люблю добрые шутки после боя, а в диалогах хочу обходиться без спойлеров."></textarea></label>
       <p class="helper">Эти настройки попадут в инструкцию для локальной модели. Они сохраняются только для выбранной героини.</p>
-      <div class="sample"><span>Пример тона</span><p id="voiceExample"></p></div>
+    </section>
+    <section id="personaPage" class="page" hidden>
+      <p class="helper" role="status" id="personaStatus"></p>
+      <div id="personaForm" hidden>
+        <div class="persona-tools"><button type="button" id="personaImport">Импорт JSON</button><button type="button" id="personaExport">Скачать JSON</button></div>
+        <input type="file" id="personaFile" accept=".json,application/json" hidden>
+        <div class="persona-tabs" role="group" aria-label="Параметры характера">
+          <button type="button" data-persona-tab="base" aria-pressed="true">Характер</button>
+          <button type="button" data-persona-tab="situations" aria-pressed="false">Ситуации</button>
+          <button type="button" data-persona-tab="values" aria-pressed="false">Ценности</button>
+          <button type="button" data-persona-tab="behavior" aria-pressed="false">Реакции</button>
+        </div>
+        <div id="personaBase" class="persona-section">
+          <label>Название характера<input type="text" id="personaLabel" maxlength="48"></label>
+          <label>Базовая инструкция<textarea id="personaStyle" rows="5" maxlength="800"></textarea></label>
+          <label>Образец реплики<textarea id="personaExample" rows="2" maxlength="200"></textarea></label>
+          <details><summary>Взять за основу другой характер</summary><p>Параметры скопируются в черновик. Имя, специализация и отношения останутся у текущей героини.</p><div class="persona-tools"><select id="personaTemplate" aria-label="Исходный характер"></select><button type="button" id="personaCopy">Применить</button></div></details>
+        </div>
+        <div id="personaSituations" class="persona-section" hidden>
+          <label>Ситуация<select id="personaSituation"></select></label>
+          <label>Как себя вести<textarea id="personaDirection" rows="4" maxlength="240"></textarea></label>
+        </div>
+        <div id="personaValues" class="persona-section" hidden>
+          <div class="persona-values" id="personaWeights"></div>
+          <label>Этап отношений<select id="personaPhase"></select></label>
+          <label>Внутренний ориентир<textarea id="personaMotive" rows="3" maxlength="180"></textarea></label>
+          <label>Отклик на значимое одобрение<textarea id="personaEcho" rows="3" maxlength="180"></textarea></label>
+          <fieldset id="personaKeys"><legend>Ведущие ценности · до двух</legend></fieldset>
+        </div>
+        <div id="personaBehavior" class="persona-section" hidden>
+          <label>Инициатива<select id="personaInitiative"></select></label>
+          <label>Касания<select id="personaTouch"></select></label>
+          <label>Долгое ожидание<select id="personaWaiting"></select></label>
+        </div>
+        <div class="sample persona-preview">
+          <h3>Системная инструкция</h3>
+          <div class="persona-tools"><select id="personaPreviewMode" aria-label="Ситуация предпросмотра"></select><button type="button" id="personaPreview">Обновить предпросмотр</button></div>
+          <pre id="personaPrompt" tabindex="0" hidden></pre>
+          <p id="personaPolicy" class="helper" hidden></p>
+        </div>
+        <div class="persona-tools"><button type="button" id="personaReset">Вернуть шаблон</button><button type="button" id="personaDiscard">Отменить правки</button><button class="primary" type="button" id="personaSave">Сохранить характер</button></div>
+      </div>
     </section>
     <section id="bondPage" class="page" hidden>
      <div id="levelHead"><span><svg><use href="#heart"/></svg> <strong id="levelTitle"></strong></span><b id="levelNumber"></b></div>
-     <label class="sr" for="score">Взаимность от 0 до 100</label>
-     <input id="score" type="range" min="0" max="100" step="1">
-     <div id="marks" aria-label="Уровни взаимности"></div>
-     <p id="description" class="helper"></p>
-     <div class="sample"><button class="trySample" id="tryBond"><svg><use href="#star"/></svg>Проверить реакцию</button><span>Пример обращения</span><p id="bondExample"></p></div>
-     <label class="toggleRow"><span><strong>Менять по реакциям</strong><small id="autoText"></small></span><input id="auto" type="checkbox" role="switch"></label>
+     <label class="toggleRow"><span><strong>Развивать симпатию по диалогу</strong><small>Учитываются подтверждённые поступки из разговора.</small></span><input id="auto" type="checkbox" role="switch"></label>
+     <label class="toggleRow"><span><strong>Показывать число</strong><small>Название этапа видно в любом случае.</small></span><input id="show_score" type="checkbox" role="switch"></label>
      <label class="toggleRow"><span><strong>Лёгкий флирт</strong><small id="romanceText"></small></span><input id="romance" type="checkbox" role="switch"></label>
-     <details><summary>Как меняется уровень</summary><p>«Теплее» добавляет 5 баллов, «Сдержаннее» убирает 5. Повторный выбор отменяет оценку. Отдельные фразы «Мне приятно» и «Чуть сдержаннее» учитываются автоматически после успешного ответа. Их можно исправить под ответом. При ручном изменении баллов начинается новый отсчёт оценок. Паузы и смена модели на шкалу не влияют.</p></details>
+     <p class="helper">Оценка ответа подсказывает героине, какой тон подошёл. Счёт от нажатия не меняется.</p>
+     <div class="persona-tools"><button type="button" id="resetRelationship">Сбросить отношения</button></div>
     </section>
    </div>
    <div id="formError" hidden role="alert"></div>
-   <div id="actions"><button id="resetProfile" title="Сбросить настройки этой героини"><svg><use href="#undo"/></svg><span>Сбросить</span></button><button id="cancelProfile">Отмена</button><button id="saveProfile" class="primary"><svg><use href="#check"/></svg>Сохранить</button></div>
+   <div id="actions"><button id="cancelProfile">Закрыть</button><button id="saveProfile" class="primary"><svg><use href="#check"/></svg>Сохранить настройки</button></div>
  </section>
 </main>
 <dialog id="dialog">
@@ -120,6 +164,7 @@
  <p>Сообщения и снимки в этом диалоге исчезнут. У остальных героинь всё останется как было.</p>
  <form method="dialog"><button value="cancel">Отмена</button><button class="primary" value="clear">Очистить</button></form>
 </dialog>
-<dialog id="resetDialog"><h2>Вернуть исходный профиль?</h2><p>Внешность, манера общения и взаимность выбранной героини вернутся к начальным значениям. Диалог останется во вкладке.</p><form method="dialog"><button value="cancel">Отмена</button><button value="reset" class="primary">Вернуть</button></form></dialog>
+<dialog id="resetDialog"><h2>Сбросить отношения?</h2><p>Героиня вернётся к начальному этапу отношений. Сообщения останутся в диалоге.</p><form method="dialog"><button value="cancel">Отмена</button><button value="reset" class="primary">Сбросить</button></form></dialog>
+<dialog id="personaConfirm"><h2 id="personaConfirmTitle"></h2><p id="personaConfirmText"></p><form method="dialog"><button value="cancel">Отмена</button><button value="accept" class="primary">Подтвердить</button></form></dialog>
 <div id="toast" hidden role="status"></div>
 </body></html>

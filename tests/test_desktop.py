@@ -155,8 +155,8 @@ class DesktopServiceTests(unittest.TestCase):
         first = self.events(api.post("/api/chat", json=chat))
         self.assert_terminal(first, chat, "done")
         self.assertEqual(first[0]["delta"], "Пример ответа. ")
-        self.assertEqual(api.post(url, json=reaction).json()["score"], 15)
-        self.assertEqual(api.post(url, json=reaction).json()["score"], 15)
+        self.assertEqual(api.post(url, json=reaction).json()["score"], 10)
+        self.assertEqual(api.post(url, json=reaction).json()["score"], 10)
         self.assertEqual(api.post("/api/profiles/nika/feedback", json=reaction).status_code, 409)
         self.assertEqual(api.post(url, json=reaction | {"feedback": "none"}).json()["score"], 10)
         retry = chat | {"request_id": str(uuid4())}
@@ -324,5 +324,8 @@ class DesktopServiceTests(unittest.TestCase):
         self.assertEqual(profiles[2]["look"], "mira")
         self.assertEqual(backup.read_bytes(), snapshot)
         with sqlite3.connect(database) as upgraded:
-            self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(upgraded.execute(
+                "SELECT score, base_score FROM relationships WHERE character='mira'"
+            ).fetchone(), (65, 65))
         upgraded.close()

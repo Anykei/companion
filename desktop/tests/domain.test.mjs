@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildMessages, newConversation, phraseVote } from '../src/domain.ts';
+import { buildMessages, greeting, newConversation } from '../src/domain.ts';
 import { checkImageFile, checkImageSize, cropRectangle, sourcePoint } from '../src/image.ts';
 
 test('only six complete pairs enter the next request', () => {
@@ -16,21 +16,29 @@ test('only six complete pairs enter the next request', () => {
   assert.deepEqual(messages.at(-1), { role: 'user', content: 'Следующий вопрос' });
   assert.equal(messages.some(({ content }) => /(?:1|5|9)$/.test(content)), false);
   assert.equal(messages.some((message) => message.attachments), false);
+  assert.deepEqual(buildMessages([{ state: 'local', question: 'Команда', answer: 'Уточнение' }], 'Новый вопрос'),
+    [{ role: 'user', content: 'Новый вопрос' }]);
 });
 
 test('drafts, messages and attachments belong to their own conversations', () => {
   const first = newConversation();
-  const second = newConversation();
+  const second = newConversation('rpg');
   first.draft = 'черновик';
   first.attachments.push({ url: 'local' });
   first.exchanges.push({ state: 'complete' });
-  assert.deepEqual(second, newConversation());
+  assert.notEqual(first.id, second.id);
+  assert.match(second.id, /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/);
+  const { id, ...empty } = second;
+  assert.deepEqual(empty, { mode: 'rpg', exchanges: [], draft: '', attachments: [], notice: '' });
 });
 
-test('recognizes only complete, explicit reply rating phrases', () => {
-  assert.equal(phraseVote(' Мне приятно!  '), 'warm');
-  assert.equal(phraseVote('чуть сдержаннее…'), 'less');
-  assert.equal(phraseVote('Мне приятно, что ты спросила.'), undefined);
+test('local greetings require consent and respect the current situation and boundaries', () => {
+  const profile = { id: 'nika', level: 4, romance: true, tone: 'balanced' };
+  assert.match(greeting(profile, 'chat', false), /смущаешь/);
+  assert.doesNotMatch(greeting(profile, 'work', false), /смущаешь/);
+  assert.doesNotMatch(greeting({ ...profile, romance: false }, 'chat', false), /смущаешь/);
+  assert.equal(greeting(profile, 'chat', true), 'Привет. Чем помочь?');
+  assert.equal(greeting(profile, 'defeat', false), 'Привет. Чем помочь?');
 });
 
 test('pixel coordinates use actual image size and clamp to its bounds', () => {

@@ -478,6 +478,19 @@ try {
   if (captureKind) await verifyCapture(panel, captureKind, launcher.pid);
 
   if (stub) {
+    const snapshot = await invoke(panel, 'get_persona', { character: 'mira' });
+    assert.equal(snapshot.persona.id, 'mira');
+    const draft = { ...snapshot.persona, persona: 'Держись спокойно. Проверяй цифры. Учитывай интересы отряда.' };
+    const raw = JSON.stringify(draft);
+    const preview = await invoke(panel, 'preview_persona', { character: 'mira', mode: 'work', raw });
+    assert.ok(preview.system.includes(draft.persona));
+    assert.equal((await invoke(panel, 'get_persona', { character: 'mira' })).revision, snapshot.revision);
+    const saved = await invoke(panel, 'save_persona', { character: 'mira', revision: snapshot.revision, raw });
+    assert.ok(saved.revision > snapshot.revision);
+    await assert.rejects(() => invoke(panel, 'save_persona', { character: 'mira', revision: snapshot.revision, raw }));
+    const reset = await invoke(panel, 'reset_persona', { character: 'mira', revision: saved.revision });
+    assert.equal(reset.persona.persona, snapshot.persona.persona);
+    console.log('PASS Persona Studio IPC, preview without writes, revision conflict and reset');
     await waitFor(panel, 'fixture model', "document.querySelector('.model-controls select')?.value === 'fixture-vision'");
     await attachCard(panel, 'card-a.png', 1);
     await attachCard(panel, 'card-b.png', 2);
@@ -490,12 +503,15 @@ try {
       { width: 400, height: 192, control_frame: false }, { width: 400, height: 192, control_frame: false },
     ]);
     await button(panel, '.reactions button', 'Мне приятно');
-    await waitFor(panel, 'feedback applied', "document.querySelector('.bond progress')?.value === 15");
+    await waitFor(panel, 'feedback acknowledged without score change', `(() => {
+      const like = [...document.querySelectorAll('.reactions button')].find((item) => item.textContent.trim() === 'Мне приятно');
+      return like?.getAttribute('aria-pressed') === 'true' && document.querySelector('.bond progress')?.value === 10;
+    })()`);
     await button(panel, '.cast button', 'Рин');
     await waitFor(panel, 'fresh Rin chat', has('.empty-chat'));
     await button(panel, '.cast button', 'Мира');
     await waitFor(panel, 'Mira chat restored', has('.reactions'));
-    console.log('PASS two UI-confirmed crops, Cyrillic streaming, feedback, separate conversations');
+    console.log('PASS two UI-confirmed crops, Cyrillic streaming, score-neutral feedback, separate conversations');
   }
 
   if (option === '--performance') {

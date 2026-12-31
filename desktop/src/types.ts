@@ -4,8 +4,29 @@ export type CharacterId = 'nika' | 'rin' | 'mira' | 'yoruichi' | 'blair';
 export type View = '2d' | '3d';
 export type Mood = 'idle' | 'thinking' | 'talking' | 'happy' | 'warm' | 'wave' | 'point';
 export type Mode = 'panel' | 'observe' | 'hidden';
-export type Vote = 'warm' | 'less' | 'none';
+export type Feedback = 'like' | 'cooler' | 'undo' | 'resume_tone';
+export type ChatMode = 'chat' | 'work' | 'game' | 'rpg' | 'defeat';
 export type Vision = 'unknown' | 'supported' | 'unsupported';
+
+export type PositiveValue = 'precision' | 'courage' | 'care' | 'independence' | 'creativity' | 'banter';
+export type PersonaValue = PositiveValue | 'recklessness' | 'contempt';
+export interface PersonaPolicy {
+  initiative: 'off' | 'rare' | 'event';
+  touch: 'off' | 'reserved' | 'friendly' | 'playful';
+  waiting: 'still' | 'calm' | 'expressive';
+}
+export interface Persona extends PersonaPolicy {
+  schema: 1;
+  id: CharacterId;
+  label: string;
+  persona: string;
+  example: string;
+  modes: Record<ChatMode, string>;
+  values: Record<PersonaValue, number>;
+  arc: { motive: string; echo: string; keys: PositiveValue[] }[];
+}
+export interface PersonaRecord { persona: Persona; revision: number; policy?: PersonaPolicy; cooler_left?: number }
+export interface PersonaPreview { system: string; policy: PersonaPolicy }
 
 export interface CharacterLook {
   id: string;
@@ -47,7 +68,13 @@ export interface Profile extends AvatarSettings {
   stage: string;
   auto: boolean;
   romance: boolean;
+  show_score: boolean;
+  cooler_left?: number;
+  policy?: PersonaPolicy;
 }
+
+export type ProfilePatch = Partial<Pick<Profile,
+  'name' | 'address' | 'tone' | 'detail' | 'notes' | 'look' | 'motion' | 'auto' | 'romance' | 'show_score'>>;
 
 export interface Settings {
   character: CharacterId;
@@ -106,6 +133,11 @@ export interface ChatRequest {
   model: string;
   messages: Message[];
   images: string[];
+  thread_id: string;
+  mode: ChatMode;
+  related_answer_id?: string;
+  send_as_is?: boolean;
+  compare_shortcut?: boolean;
 }
 
 export interface ChatEvent {
@@ -114,4 +146,9 @@ export interface ChatEvent {
   done?: boolean;
   cancelled?: boolean;
   error?: string;
+  local?: boolean;
+  notice?: string;
+  policy?: PersonaPolicy;
+  cooler_left?: number;
+  can_reply_to_advice?: boolean;
 }

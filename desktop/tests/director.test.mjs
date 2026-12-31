@@ -11,13 +11,13 @@ function start() {
 
 test('waiting switches at thresholds and cues leave the current clip serial alone', () => {
   const { director } = start();
-  const initial = director.sample(349);
+  const initial = director.sample(3999);
   assert.equal(initial.clip, 'idle');
-  assert.equal(initial.nextAt, 350);
-  const thinking = director.sample(350);
+  assert.equal(initial.nextAt, 4000);
+  const thinking = director.sample(4000);
   assert.equal(thinking.clip, 'think');
-  assert.equal(thinking.nextAt, 4000);
-  const dots = director.sample(4000);
+  assert.equal(thinking.nextAt, 5100);
+  const dots = director.sample(4050);
   assert.equal(dots.cue, 'dots');
   assert.equal(dots.changed, false);
   assert.equal(dots.serial, thinking.serial);
@@ -28,10 +28,27 @@ test('waiting switches at thresholds and cues leave the current clip serial alon
   assert.equal(director.sample(14000).nextAt, undefined);
 });
 
+test('a still waiting preference freezes only waiting while calm omits attention cues', () => {
+  const { director, epoch } = start();
+  director.display({ wait: 'still' });
+  const still = director.sample(14000);
+  assert.deepEqual([still.clip, still.cue, still.nextAt], ['still', 'none', undefined]);
+  assert.ok(director.data(epoch, 'request-a', 14500, 'Публичный текст'));
+  assert.equal(director.sample(14500).clip, 'talk');
+  director.end(epoch, 'request-a');
+  director.display({ wait: 'calm' });
+  director.begin(epoch, 'request-b', 15000);
+  assert.equal(director.sample(18999).clip, 'idle');
+  for (const time of [19000, 27000]) {
+    const calm = director.sample(time);
+    assert.deepEqual([calm.clip, calm.cue, calm.nextAt], ['think', 'none', undefined]);
+  }
+});
+
 test('public text keeps one speaking clip, points once and resumes after pauses', () => {
   const { director, epoch } = start();
   assert.equal(director.data(epoch, 'request-a', 110, ' '), false);
-  assert.equal(director.sample(500).clip, 'think');
+  assert.equal(director.sample(500).clip, 'idle');
   director.data(epoch, 'request-a', 700, 'Привет');
   const first = director.sample(700);
   assert.equal(first.clip, 'talk');
@@ -54,7 +71,7 @@ test('touch expires, cooldown blocks repeats and cancel rejects late data', () =
   assert.ok(director.touch(epoch, 600, 'wave', 1655));
   assert.equal(director.sample(700).clip, 'wave');
   assert.equal(director.touch(epoch, 730, 'wave', 1655), false);
-  assert.equal(director.sample(2300).clip, 'think');
+  assert.equal(director.sample(2300).clip, 'idle');
   assert.ok(director.end(epoch, 'request-a'));
   assert.ok(director.begin(epoch, 'request-b', 2350));
   assert.equal(director.data(epoch, 'request-a', 2400, 'поздно'), false);

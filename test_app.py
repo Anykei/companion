@@ -73,7 +73,10 @@ class BackendTests(unittest.TestCase):
         request = self.requests[0]
         self.assertEqual(request.url.path, "/v1/chat/completions")
         messages = json.loads(request.content)["messages"]
-        self.assertIn("Характер A", messages[0]["content"])
+        from persona.persona_core import defaults
+
+        personality = defaults()["nika"]["persona"].split(". ")
+        self.assertTrue(all(phrase.rstrip(".") in messages[0]["content"] for phrase in personality))
         self.assertEqual(messages[1:-1], CHAT["messages"][:-1])
         self.assertEqual(messages[-1]["content"][1]["image_url"]["url"], IMAGE)
 

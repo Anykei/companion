@@ -94,7 +94,10 @@ def build_sidecars(target):
     path.parent.mkdir(parents=True, exist_ok=True)
     run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--onefile", "--console",
         "--name", path.stem, "--distpath", build, "--workpath", build / "work", "--specpath", build,
-        "--add-data", f"{ROOT / 'characters.json'}:.", "--collect-submodules", "uvicorn", ROOT / "app.py", env=env)
+        "--add-data", f"{ROOT / 'characters.json'}:.",
+        "--add-data", f"{ROOT / 'persona' / 'rules.json'}:persona",
+        "--add-data", f"{ROOT / 'persona' / 'presets'}:persona/presets",
+        "--collect-submodules", "uvicorn", ROOT / "app.py", env=env)
     built = build / path.name
     verify_sidecar(built, arch)
     shutil.copy2(built, path)
@@ -148,21 +151,21 @@ def check_executables(directory, main, arch):
     run(sys.executable, "-m", "unittest", "-v", "tests.test_desktop", env=env)
 
 
-def appimage_file(bundle):
-    return one(bundle / "appimage", "*_amd64.AppImage")
+def appimage_file(bundle, version):
+    return one(bundle / "appimage", f"*_{version}_amd64.AppImage")
 
 
-def check_package(bundle, arch, directory, appimage):
+def check_package(bundle, arch, directory, appimage, version):
     system = platform.system()
     if system == "Windows":
-        windows_unpack(one(bundle / "nsis", "*-setup.exe"), directory)
+        windows_unpack(one(bundle / "nsis", f"*_{version}_x64-setup.exe"), directory)
         main = one(directory, "companion-lab.exe")
     elif system == "Linux":
         deb = directory / "deb"
-        run("dpkg-deb", "-x", one(bundle / "deb", "*.deb"), deb)
+        run("dpkg-deb", "-x", one(bundle / "deb", f"*_{version}_amd64.deb"), deb)
         check_executables(deb, one(deb, "companion-lab"), arch)
         if appimage:
-            run(appimage_file(bundle), "--appimage-extract", cwd=directory)
+            run(appimage_file(bundle, version), "--appimage-extract", cwd=directory)
             image = directory / "squashfs-root"
             check_executables(image, one(image, "companion-lab"), arch)
         return
@@ -190,20 +193,19 @@ def signature(path):
     return "unsigned test build"
 
 
-def collect(bundle, target, label, appimage):
-    version = json.loads((TAURI / "tauri.conf.json").read_text(encoding="utf-8"))["version"]
+def collect(bundle, target, label, appimage, version):
     prefix = f"Companion_Lab_{version}_{label}"
     output = ARTIFACTS / "release" / target
     output.mkdir(parents=True, exist_ok=True)
     system = platform.system()
     if system == "Windows":
-        artifacts = [(one(bundle / "nsis", "*-setup.exe"), output / f"{prefix}-setup.exe")]
+        artifacts = [(one(bundle / "nsis", f"*_{version}_x64-setup.exe"), output / f"{prefix}-setup.exe")]
     elif system == "Linux":
-        artifacts = [(one(bundle / "deb", "*.deb"), output / f"{prefix}.deb")]
+        artifacts = [(one(bundle / "deb", f"*_{version}_amd64.deb"), output / f"{prefix}.deb")]
         if appimage:
-            artifacts.append((appimage_file(bundle), output / f"{prefix}.AppImage"))
+            artifacts.append((appimage_file(bundle, version), output / f"{prefix}.AppImage"))
     else:
-        artifacts = [(one(bundle / "dmg", "*.dmg"), output / f"{prefix}.dmg"),
+        artifacts = [(one(bundle / "dmg", f"*_{version}_*.dmg"), output / f"{prefix}.dmg"),
                      (one(bundle / "macos", "*.app"), output / f"{prefix}.app.zip")]
     records = []
     for source, destination in artifacts:
@@ -227,13 +229,14 @@ def collect(bundle, target, label, appimage):
 
 def package(target, label, appimage):
     env, build_dir = cargo_env(target)
+    version = json.loads((TAURI / "tauri.conf.json").read_text(encoding="utf-8"))["version"]
     formats = {"Windows": "nsis", "Linux": "deb,appimage" if appimage else "deb", "Darwin": "app,dmg"}
     run(NPM, "run", "tauri", "--", "build", "--ci", "--target", target,
         "--bundles", formats[platform.system()], "--", "--locked", cwd=DESKTOP, env=env)
     bundle = build_dir / target / "release" / "bundle"
     with tempfile.TemporaryDirectory(prefix="companion-package-") as temporary:
-        check_package(bundle, target.split("-")[0], Path(temporary), appimage)
-    collect(bundle, target, label, appimage)
+        check_package(bundle, target.split("-")[0], Path(temporary), appimage, version)
+    collect(bundle, target, label, appimage, version)
 
 
 def main():

@@ -14,13 +14,17 @@ const types = {
   '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webp': 'image/webp', '.html': 'text/html',
 };
 
-function tauriMock({ people, motion, capture }) {
+function tauriMock({ people, motion, capture, modelAvailable }) {
   let serial = 0;
   let current;
   const callbacks = new Map();
   const subscriptions = new Map();
   const requests = [];
   const reactions = [];
+  const personaWrites = [];
+  const previews = [];
+  const cleared = [];
+  const relationshipResets = [];
   const captures = { sources: [], started: [], delivered: [], crops: [], cancelled: [] };
   let releaseCapture;
   const sampleImage = (width, height, type) => {
@@ -38,13 +42,27 @@ function tauriMock({ people, motion, capture }) {
       accessory: true, motion, level: 1 } };
   const profiles = people.map((person) => ({ id: person.id, look: person.id, name: person.name,
     view: person.id === 'yoruichi' ? '3d' : '2d', score: 10, level: 1,
-    stage: 'Знакомство', auto: true, romance: false, accessory: true, motion,
+    stage: 'Знакомство', auto: true, romance: false, show_score: true, cooler_left: 0, accessory: true, motion,
     tone: 'balanced', detail: 'balanced', address: '', notes: '',
     hair: '#372f40', eyes: '#aa6129', style: 'classic', outfit: '#ded9cf' }));
+  const preset = (id) => ({
+    schema: 1, id, label: 'Начальный характер', persona: 'Начинай с конкретного действия.', example: 'Проверим вместе.',
+    modes: { chat: '', work: '', game: '', rpg: '', defeat: '' },
+    values: { precision: 2, courage: 1, care: 1, independence: 1, creativity: 1, banter: 1, recklessness: -1, contempt: -2 },
+    arc: Array.from({ length: 3 }, () => ({ motive: 'Ценишь самостоятельность.', echo: 'Оставь время на решение.', keys: ['precision'] })),
+    initiative: 'off', touch: 'reserved', waiting: 'expressive',
+  });
+  const personaRecords = new Map(people.map(({ id }) => [id, { persona: preset(id), revision: 1 }]));
+  const policyFor = (persona, character, mode = 'chat') => {
+    const cooled = profiles.find(({ id }) => id === character).cooler_left > 0;
+    return { initiative: 'off', touch: cooled || mode === 'defeat' ? 'off' : persona.touch,
+      waiting: mode === 'defeat' ? 'still' : cooled && persona.waiting !== 'still' ? 'calm' : persona.waiting };
+  };
   const emit = (event, payload) => {
     for (const id of subscriptions.get(event) || []) callbacks.get(id)?.({ event, payload });
   };
   window.__companionTest = { profiles, requests, reactions, emit, overlayReady: false, overlay, captures,
+    personaWrites, previews, cleared, relationshipResets, enableModel: () => { modelAvailable = true; },
     finishCapture: () => releaseCapture?.() };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_, id) => callbacks.delete(id) };
   window.__TAURI_INTERNALS__ = {
@@ -60,6 +78,35 @@ function tauriMock({ people, motion, capture }) {
         case 'plugin:event|unlisten': return;
         case 'get_characters': return people;
         case 'get_profiles': return profiles;
+        case 'get_persona': {
+          const record = personaRecords.get(args.character);
+          const profile = profiles.find(({ id }) => id === args.character);
+          return { ...record, policy: policyFor(record.persona, args.character), cooler_left: profile.cooler_left };
+        }
+        case 'preview_persona': {
+          previews.push(args);
+          if (args.raw.includes('"schema":1,"schema":1')) throw new Error('Повтор поля JSON');
+          const persona = JSON.parse(args.raw);
+          assertEquivalentCharacter(persona.id, args.character);
+          return { system: `Ситуация ${args.mode}. ${persona.persona}`, policy: policyFor(persona, args.character, args.mode) };
+        }
+        case 'save_persona':
+        case 'reset_persona': {
+          const previous = personaRecords.get(args.character);
+          if (args.revision !== previous.revision) throw new Error('Ревизия изменилась');
+          const next = { revision: previous.revision + 1,
+            persona: command === 'save_persona' ? JSON.parse(args.raw) : preset(args.character) };
+          personaWrites.push({ command, ...args });
+          personaRecords.set(args.character, next);
+          return next;
+        }
+        case 'reset_relationship': {
+          relationshipResets.push(args.character);
+          const profile = profiles.find(({ id }) => id === args.character);
+          Object.assign(profile, { score: 10, cooler_left: 0 });
+          return profile;
+        }
+        case 'clear_conversation': cleared.push(args); return;
         case 'update_profile': {
           const index = profiles.findIndex(({ id }) => id === args.character);
           profiles[index] = { ...profiles[index], ...args.changes };
@@ -67,7 +114,7 @@ function tauriMock({ people, motion, capture }) {
         }
         case 'get_settings': return { ...settings };
         case 'update_settings': Object.assign(settings, args.changes); return { ...settings };
-        case 'get_models': return { models: ['fixture-vision'] };
+        case 'get_models': return { models: modelAvailable ? ['fixture-vision'] : [] };
         case 'get_model_capability': return { vision: 'supported' };
         case 'desktop_diagnostics': return { os: 'test', session: 'browser', mode: 'panel', click_through: true,
           capture_available: Boolean(capture), capture_window: Boolean(capture), capture_display: Boolean(capture),
@@ -99,7 +146,9 @@ function tauriMock({ people, motion, capture }) {
         case 'react_profile': {
           reactions.push(args.reaction);
           const profile = profiles.find(({ id }) => id === args.character);
-          return { ...profile, score: profile.score + 5 };
+          if (args.reaction.feedback === 'cooler') profile.cooler_left = 5;
+          if (args.reaction.feedback === 'resume_tone') profile.cooler_left = 0;
+          return { ...profile, policy: policyFor(personaRecords.get(args.character).persona, args.character) };
         }
         case 'chat_start': {
           requests.push(args.request);
@@ -108,7 +157,17 @@ function tauriMock({ people, motion, capture }) {
           let index = 0;
           const channel = (event) => callback({ index: index++, message: { request_id, ...event } });
           const question = args.request.messages.at(-1).content;
-          if (question === 'Ждать и отменить' || question === 'Прервать поток') {
+          if (question === 'говори без шуток') {
+            const profile = profiles.find(({ id }) => id === args.request.character);
+            profile.cooler_left = 5;
+            channel({ local: true, done: true, notice: 'Буду говорить сдержаннее.',
+              cooler_left: 5, policy: policyFor(personaRecords.get(profile.id).persona, profile.id, args.request.mode) });
+          } else if (!args.request.send_as_is && (args.request.compare_shortcut || question === 'вцфв')) {
+            channel({ delta: args.request.compare_shortcut ? 'Пришли обе карточки.' : 'Не разобрала. Можешь повторить?' });
+            channel({ local: true, done: true });
+          } else if (!args.request.send_as_is && question === 'фцв') {
+            channel({ local: true, notice: 'Сравнение отложено.', done: true });
+          } else if (question === 'Ждать и отменить' || question === 'Прервать поток') {
             if (question === 'Прервать поток') channel({ delta: 'Первый фрагмент' });
             await new Promise((resolve) => {
               current = () => { channel({ cancelled: true }); resolve(); };
@@ -118,7 +177,7 @@ function tauriMock({ people, motion, capture }) {
             channel({ delta: 'Защита +3' });
             await new Promise((resolve) => setTimeout(resolve, 40));
             channel({ delta: ', вес +2.' });
-            channel({ done: true });
+            channel({ done: true, can_reply_to_advice: question === 'Как самостоятельно перепроверить цифры?' });
           }
           callback({ index, end: true });
           return;
@@ -128,9 +187,12 @@ function tauriMock({ people, motion, capture }) {
       }
     },
   };
+  function assertEquivalentCharacter(actual, expected) {
+    if (actual !== expected) throw new Error('Проверь идентификатор характера');
+  }
 }
 
-async function browserFixture(t, path = '/', { motion = false, reducedMotion = 'no-preference', capture } = {}) {
+async function browserFixture(t, path = '/', { motion = false, reducedMotion = 'no-preference', capture, modelAvailable = true } = {}) {
   const server = createServer(async (req, res) => {
     const path = resolve(dist, `.${req.url === '/' ? '/index.html' : req.url}`);
     if (!path.startsWith(dist + sep)) { res.writeHead(404).end(); return; }
@@ -148,7 +210,7 @@ async function browserFixture(t, path = '/', { motion = false, reducedMotion = '
   const page = await browser.newPage({ viewport: { width: 1120, height: 780 }, reducedMotion, deviceScaleFactor: capture ? 1.5 : 1 });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error));
-  await page.addInitScript(tauriMock, { people: characters, motion, capture });
+  await page.addInitScript(tauriMock, { people: characters, motion, capture, modelAvailable });
   await page.goto(`http://127.0.0.1:${server.address().port}${path}`);
   if (path === '/') await page.getByRole('heading', { name: 'Ника', exact: true }).waitFor();
   return { page, errors };
@@ -183,6 +245,140 @@ async function crop(page, path) {
   await dialog.getByRole('img', { name: 'Фрагмент, который будет приложен к сообщению' }).waitFor();
   await dialog.getByRole('button', { name: 'Подтвердить фрагмент' }).click();
 }
+
+test('new topics, local notices and explicit retries preserve the thread boundary', { timeout: 20_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { modelAvailable: false });
+  const composer = page.getByRole('textbox', { name: 'Сообщение' });
+  await page.getByLabel('Ситуация').selectOption('rpg');
+  await page.getByRole('button', { name: 'Сравнить две карточки', exact: true }).click();
+  await composer.press('Enter');
+  await page.getByText('Пришли обе карточки.', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Мне приятно' }).count(), 0);
+  await composer.fill('вцфв');
+  await composer.press('Enter');
+  await page.getByText('Не разобрала. Можешь повторить?', { exact: true }).waitFor();
+  await composer.fill('фцв');
+  await composer.press('Enter');
+  await page.getByText('Сравнение отложено.', { exact: true }).waitFor();
+  assert.equal(await composer.inputValue(), 'фцв');
+  assert.equal(await page.locator('.user-message').filter({ hasText: /^фцв$/ }).count(), 0);
+  await page.evaluate(() => window.__companionTest.enableModel());
+  await page.getByRole('button', { name: 'Обновить список моделей' }).click();
+  await page.getByLabel('Локальная модель').locator('option[value="fixture-vision"]').waitFor({ state: 'attached' });
+  await page.getByRole('button', { name: 'Отправить как есть' }).click();
+  await page.getByText('Защита +3, вес +2.', { exact: true }).waitFor();
+  const requests = await page.evaluate(() => window.__companionTest.requests);
+  assert.match(requests[0].thread_id, /^[\da-f-]{36}$/);
+  assert.ok(requests.every(({ thread_id }) => thread_id === requests[0].thread_id));
+  assert.equal(requests[0].model, '');
+  assert.equal(requests[0].mode, 'rpg');
+  assert.equal(requests[0].compare_shortcut, true);
+  assert.equal(requests[3].send_as_is, true);
+  assert.deepEqual(requests[3].messages, [{ role: 'user', content: 'фцв' }]);
+  await page.getByRole('button', { name: 'Новая тема', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Начать новую тему', exact: true }).click();
+  await composer.fill('Как дела?');
+  await composer.press('Enter');
+  await page.getByText('Защита +3, вес +2.', { exact: true }).waitFor();
+  const { cleared, next } = await page.evaluate(() => ({ cleared: window.__companionTest.cleared, next: window.__companionTest.requests.at(-1) }));
+  assert.deepEqual(cleared, [{ character: 'nika', threadId: requests[0].thread_id }]);
+  assert.notEqual(next.thread_id, requests[0].thread_id);
+  assert.deepEqual(next.messages, [{ role: 'user', content: 'Как дела?' }]);
+  assert.deepEqual(next.images, []);
+  assert.deepEqual(errors, []);
+});
+
+test('feedback stays on its response and only server-confirmed advice offers a linked reply', { timeout: 20_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { motion: true });
+  const composer = page.getByRole('textbox', { name: 'Сообщение' });
+  await page.getByRole('button', { name: 'Как самостоятельно перепроверить цифры?', exact: true }).click();
+  await composer.press('Enter');
+  const like = page.getByRole('button', { name: 'Мне приятно', exact: true }).first();
+  await like.click();
+  assert.equal(await like.getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.getByRole('progressbar', { name: 'Уровень взаимности' }).getAttribute('value'), '10');
+  await like.click();
+  assert.equal(await like.getAttribute('aria-pressed'), 'false');
+  await page.getByRole('button', { name: 'Чуть сдержаннее', exact: true }).click();
+  const touch = page.getByRole('button', { name: 'Касания', exact: true });
+  assert.ok(await touch.isDisabled());
+  await page.getByRole('button', { name: 'Вернуть обычный тон', exact: true }).click();
+  await page.getByRole('button', { name: 'Вернуть обычный тон', exact: true }).waitFor({ state: 'detached' });
+  assert.ok(await touch.isEnabled());
+  await page.getByRole('button', { name: 'Ответить на совет', exact: true }).click();
+  await composer.fill('Я перепроверил цифры.');
+  await composer.press('Enter');
+  await page.getByRole('button', { name: 'Мне приятно', exact: true }).nth(1).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Ответить на совет', exact: true }).count(), 1);
+  const { requests, reactions } = await page.evaluate(() => ({
+    requests: window.__companionTest.requests, reactions: window.__companionTest.reactions,
+  }));
+  assert.deepEqual(reactions.map(({ feedback }) => feedback), ['like', 'undo', 'cooler', 'resume_tone']);
+  assert.ok(reactions.every(({ thread_id, message_id }) =>
+    thread_id === requests[0].thread_id && message_id === requests[0].request_id));
+  assert.equal(requests[1].related_answer_id, requests[0].request_id);
+  assert.deepEqual(requests[1].images, []);
+  await composer.fill('говори без шуток');
+  await composer.press('Enter');
+  await page.getByText('Буду говорить сдержаннее.', { exact: true }).waitFor();
+  assert.ok(await touch.isDisabled());
+  assert.equal(await page.getByRole('button', { name: 'Мне приятно', exact: true }).count(), 2);
+  assert.equal(await page.evaluate(() => window.__companionTest.reactions.length), 4);
+  assert.deepEqual(errors, []);
+});
+
+test('persona editor previews the server result and preserves revisioned data until save or confirmed reset', { timeout: 20_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t);
+  const visit = async () => {
+    await page.getByRole('button', { name: 'Общение', exact: true }).click();
+    await page.getByRole('button', { name: 'Редактор характера', exact: true }).click();
+    await page.getByRole('heading', { name: 'Характер героини', exact: true }).waitFor();
+  };
+  await page.getByRole('button', { name: 'Настроить', exact: true }).click();
+  await visit();
+  const style = page.getByLabel('Манера речи');
+  await style.fill('Сначала короткий вывод. Затем уточнение.');
+  await page.getByLabel('Режим предпросмотра').selectOption('defeat');
+  await page.getByRole('button', { name: 'Предпросмотр инструкции' }).click();
+  await page.getByText('Ситуация defeat. Сначала короткий вывод. Затем уточнение.').waitFor();
+  assert.equal(await page.evaluate(() => window.__companionTest.personaWrites.length), 0);
+  await page.locator('input[accept=".json,application/json"]').setInputFiles({
+    name: 'duplicate.json', mimeType: 'application/json', buffer: Buffer.from('{"schema":1,"schema":1}'),
+  });
+  await page.getByText('Повтор поля JSON', { exact: true }).waitFor();
+  assert.equal(await style.inputValue(), 'Сначала короткий вывод. Затем уточнение.');
+  await page.getByRole('button', { name: 'Сохранить характер', exact: true }).click();
+  await page.getByRole('heading', { name: 'Настройки героини', exact: true }).waitFor();
+  await visit();
+  await page.getByRole('button', { name: 'Вернуть шаблон', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Вернуть шаблон', exact: true }).click();
+  await style.waitFor();
+  assert.equal(await style.inputValue(), 'Начинай с конкретного действия.');
+  const writes = await page.evaluate(() => window.__companionTest.personaWrites);
+  assert.deepEqual(writes.map(({ command, revision }) => [command, revision]), [['save_persona', 1], ['reset_persona', 2]]);
+  assert.deepEqual(errors, []);
+});
+
+test('relationship settings hide the number and require confirmation to reset', { timeout: 20_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t);
+  await page.getByRole('button', { name: 'Настроить', exact: true }).click();
+  await page.getByRole('button', { name: 'Взаимность', exact: true }).click();
+  await page.getByRole('switch', { name: 'Показывать число симпатии' }).uncheck();
+  assert.equal(await page.getByRole('slider').count(), 0);
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await page.getByRole('heading', { name: 'Диалог', exact: true }).waitFor();
+  assert.equal(await page.getByRole('progressbar', { name: 'Уровень взаимности' }).count(), 0);
+  await page.getByRole('button', { name: 'Настроить', exact: true }).click();
+  await page.getByRole('button', { name: 'Взаимность', exact: true }).click();
+  await page.getByRole('button', { name: 'Сбросить отношения', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Отмена', exact: true }).click();
+  assert.equal(await page.evaluate(() => window.__companionTest.relationshipResets.length), 0);
+  await page.getByRole('button', { name: 'Сбросить отношения', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Сбросить отношения', exact: true }).click();
+  assert.deepEqual(await page.evaluate(() => window.__companionTest.relationshipResets), ['nika']);
+  assert.equal(await page.getByText('10 / 100', { exact: true }).count(), 0);
+  assert.deepEqual(errors, []);
+});
 
 test('client sends two confirmed crops with zero control-frame pixels and restores a separate draft', { timeout: 30_000 }, async (t) => {
   const { page, errors } = await browserFixture(t);
@@ -223,7 +419,8 @@ test('client sends two confirmed crops with zero control-frame pixels and restor
   assert.deepEqual(result, Array(2).fill({ width: 400, height: 192, frame: 0 }));
   const warm = page.getByRole('button', { name: 'Мне приятно' });
   await warm.click();
-  await page.getByText('15 / 100').waitFor();
+  await page.locator('.reactions button[aria-pressed="true"]').waitFor();
+  await page.getByText('10 / 100', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.__companionTest.reactions.length), 1);
   assert.deepEqual(errors, []);
 });

@@ -1,16 +1,33 @@
 @echo off
 setlocal
 set "RELEASE=%~dp0artifacts\release\x86_64-pc-windows-msvc"
+set "APP_DIR=%RELEASE%\portable-0.3.2"
+if exist "%APP_DIR%\companion-lab.exe" if exist "%APP_DIR%\companion-service.exe" goto launch
+
+set "INSTALLED_DIR=%LOCALAPPDATA%\Companion Lab"
+set "INSTALLED_VERSION="
+for /f "tokens=2,*" %%A in ('reg.exe query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Companion Lab" /v InstallLocation 2^>nul') do (
+  if /i "%%A"=="REG_SZ" set "INSTALLED_DIR=%%~B"
+)
+for /f "tokens=2,*" %%A in ('reg.exe query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Companion Lab" /v DisplayVersion 2^>nul') do (
+  if /i "%%A"=="REG_SZ" set "INSTALLED_VERSION=%%~B"
+)
+set "APP_DIR=%INSTALLED_DIR%"
+if /i "%INSTALLED_VERSION%"=="0.3.2" if exist "%APP_DIR%\companion-lab.exe" if exist "%APP_DIR%\companion-service.exe" goto launch
+
+set "INSTALLER=%RELEASE%\Companion_Lab_0.3.2_windows-x64-setup.exe"
+if exist "%INSTALLER%" (
+  start "" "%INSTALLER%"
+  exit /b
+)
+
 set "APP_DIR=%RELEASE%\portable-0.3.1-assets"
 if exist "%APP_DIR%\companion-lab.exe" if exist "%APP_DIR%\companion-service.exe" goto launch
 
 set "APP_DIR=%RELEASE%\portable-0.3.1"
 if exist "%APP_DIR%\companion-lab.exe" if exist "%APP_DIR%\companion-service.exe" goto launch
 
-set "APP_DIR=%LOCALAPPDATA%\Companion Lab"
-for /f "tokens=2,*" %%A in ('reg.exe query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Companion Lab" /v InstallLocation 2^>nul') do (
-  if /i "%%A"=="REG_SZ" set "APP_DIR=%%~B"
-)
+set "APP_DIR=%INSTALLED_DIR%"
 if exist "%APP_DIR%\companion-lab.exe" if exist "%APP_DIR%\companion-service.exe" goto launch
 
 set "INSTALLER=%RELEASE%\Companion_Lab_0.3.1_windows-x64-setup.exe"

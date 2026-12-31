@@ -43,6 +43,12 @@ nav button{flex:1;padding:8px 2px;font-weight:600;font-size:14px;gap:5px}
 nav button[aria-pressed=true]{color:var(--accent);background:var(--mist)}
 .avatar{width:30px;height:30px;object-fit:cover;object-position:center top;border-radius:50%;background:var(--mist);flex:none}
 .chat-head{padding:19px 25px;border-bottom:1px solid #eeecec}
+.chat-tools,.composer-option{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.chat-tools select{font-size:13px;min-width:0}
+.composer-option{justify-content:space-between;margin-bottom:6px;padding:4px 8px;border-radius:10px;background:var(--mist);font-size:13px}
+.composer-option button{padding:5px 8px;color:var(--accent)}
+.controls{flex-wrap:wrap;justify-content:flex-start;gap:4px}
+#send{margin-left:auto}
 h2{font-size:18px;font-weight:620;letter-spacing:-.35px}
 .clear,.attach{font-size:14px;color:var(--quiet);padding:7px}
 .clear svg{width:16px;height:16px}
@@ -57,6 +63,7 @@ h2{font-size:18px;font-weight:620;letter-spacing:-.35px}
 .suggestions button:hover:enabled{background:var(--mist)}
 .entry{font-size:15px;overflow-wrap:anywhere;line-height:1.58;max-width:95%}
 .entry.user{margin-left:auto;border-radius:17px 17px 5px 17px;background:#f2eff3;padding:11px 16px}
+.local-entry.assistant{padding:9px 13px;border-left:2px solid var(--mist)}
 .entry .who{gap:8px;color:var(--accent);font-size:14px;font-weight:600;margin-bottom:7px}
 .entry p{white-space:pre-wrap}
 .entry img,#preview img{border-radius:8px;object-fit:contain;display:block;max-width:100%}
@@ -65,6 +72,7 @@ h2{font-size:18px;font-weight:620;letter-spacing:-.35px}
 .entry.pending p:empty:after{content:'Думаю…';color:var(--quiet)}
 .entry small{color:var(--quiet)}
 #notice{font-size:13px;margin:3px 22px 12px;border-radius:11px;padding:10px 13px;background:#fff5e8;color:#8f4c1b;overflow-wrap:anywhere}
+#sendAsIs{color:var(--accent)}
 #form{margin:0 20px;border:1px solid #dedbe0;border-radius:20px;padding:14px 14px 11px;box-shadow:0 3px 12px #29182f07}
 #form:focus-within{border-color:color-mix(in srgb, var(--accent) 55%, white)}
 textarea{display:block;width:100%;height:62px;resize:none;border:none;outline:0;font-size:15px;line-height:1.45;padding:3px}

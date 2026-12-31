@@ -57,14 +57,26 @@ pub struct ChatRequest {
     model: String,
     messages: Vec<Message>,
     images: Vec<String>,
+    thread_id: Option<String>,
+    related_answer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
+    #[serde(default)]
+    send_as_is: bool,
+    #[serde(default)]
+    compare_shortcut: bool,
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 enum Feedback {
     Warm,
     Less,
     None,
+    Like,
+    Cooler,
+    Undo,
+    ResumeTone,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -72,6 +84,7 @@ enum Feedback {
 pub struct Reaction {
     message_id: String,
     feedback: Feedback,
+    thread_id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -85,6 +98,16 @@ pub struct ChatEvent {
     error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cancelled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cooler_left: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    can_reply_to_advice: Option<bool>,
 }
 
 impl ChatEvent {
@@ -95,6 +118,11 @@ impl ChatEvent {
             done: None,
             error: None,
             cancelled: None,
+            local: None,
+            notice: None,
+            cooler_left: None,
+            policy: None,
+            can_reply_to_advice: None,
         }
     }
 
@@ -123,6 +151,8 @@ impl ChatEvent {
                 == 1
             && self.done != Some(false)
             && self.cancelled != Some(false)
+            && (self.done == Some(true) || (self.local.is_none() && self.notice.is_none()
+                && self.cooler_left.is_none() && self.policy.is_none() && self.can_reply_to_advice.is_none()))
     }
 }
 
@@ -237,6 +267,7 @@ pub async fn react_profile(
     reaction: Reaction,
 ) -> Result<Value, String> {
     uuid(&reaction.message_id)?;
+    if let Some(thread) = &reaction.thread_id { uuid(thread)?; }
     service
         .connection()
         .await?
@@ -247,6 +278,60 @@ pub async fn react_profile(
             Some(&json!(reaction)),
         )
         .await
+}
+
+#[tauri::command]
+pub async fn get_persona(service: State<'_, Service>, character: Character) -> Result<Value, String> {
+    get(&service, &format!("/api/personas/{}", character.id())).await
+}
+
+fn check_persona_size(raw: &str) -> Result<(), String> {
+    if raw.len() > 16_384 {
+        return Err("Профиль характера ограничен 16 КиБ.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn save_persona(service: State<'_, Service>, character: Character, revision: u64, raw: String) -> Result<Value, String> {
+    check_persona_size(&raw)?;
+    service.connection().await?.raw_json(Method::PUT, &format!("/api/personas/{}", character.id()),
+        &[("revision", &revision.to_string())], raw).await
+}
+
+#[tauri::command]
+pub async fn reset_persona(service: State<'_, Service>, character: Character, revision: u64) -> Result<Value, String> {
+    service.connection().await?.json(Method::DELETE, &format!("/api/personas/{}", character.id()),
+        &[("revision", &revision.to_string())], None).await
+}
+
+#[tauri::command]
+pub async fn preview_persona(
+    service: State<'_, Service>, character: Character, mode: String, raw: String,
+    thread_id: Option<String>,
+) -> Result<Value, String> {
+    check_persona_size(&raw)?;
+    let mut query = vec![("mode", mode.as_str())];
+    if let Some(thread) = &thread_id {
+        uuid(thread)?;
+        query.push(("thread_id", thread));
+    }
+    service.connection().await?.raw_json(Method::POST, &format!("/api/personas/{}/preview", character.id()),
+        &query, raw).await
+}
+
+#[tauri::command]
+pub async fn clear_conversation(service: State<'_, Service>, character: Character, thread_id: String) -> Result<(), String> {
+    uuid(&thread_id)?;
+    service.connection().await?.request(Method::POST, &format!("/api/profiles/{}/conversation/clear", character.id()),
+        &[], Some(&json!({"thread_id": thread_id}))).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reset_relationship(service: State<'_, Service>, character: Character) -> Result<Value, String> {
+    service.connection().await?.json(Method::POST, &format!("/api/profiles/{}/relationship/reset", character.id()),
+        &[], Some(&json!({}))).await
 }
 
 #[tauri::command]
@@ -326,6 +411,9 @@ async fn forward_chat(
     request: &ChatRequest,
     on_event: &Channel<ChatEvent>,
 ) -> Result<ChatEvent, String> {
+    for id in [&request.thread_id, &request.related_answer_id].into_iter().flatten() {
+        uuid(id)?;
+    }
     if request.messages.len() > 13
         || request.images.len() > 2
         || request.images.iter().any(|url| url.len() > MAX_IMAGE_URL)

@@ -5,22 +5,22 @@ import Avatar from './Avatar.vue';
 import CaptureSourceDialog from './CaptureSourceDialog.vue';
 import ConfirmDialog from './ConfirmDialog.vue';
 import CropDialog from './CropDialog.vue';
+import PersonaEditor from './PersonaEditor.vue';
 import ProfileEditor from './ProfileEditor.vue';
 import SystemSettings from './SystemSettings.vue';
-import { avatarSettings, levels, previewLevel } from './domain';
+import { avatarSettings, chatModes } from './domain';
+import type { Exchange } from './domain';
 import { hasGestureZones } from './gesture-zones';
 import { useDesktop } from './useDesktop';
-import type { CharacterId, Profile, Vote } from './types';
+import type { CharacterId, ChatMode, Profile, ProfilePatch } from './types';
 
 const state = reactive(useDesktop());
-const page = ref<'chat' | 'profile' | 'system'>('chat');
+const page = ref<'chat' | 'profile' | 'persona' | 'system'>('chat');
 const draft = ref<Profile>();
 const visibleProfile = computed(() => draft.value ?? state.profile);
 const displayAvatar = computed(() => {
   if (!visibleProfile.value) return;
-  const settings = avatarSettings(visibleProfile.value);
-  if (draft.value) settings.level = previewLevel(draft.value.score);
-  return settings;
+  return avatarSettings(visibleProfile.value);
 });
 const hasAnimatedLook = computed(() => {
   const avatar = displayAvatar.value;
@@ -35,13 +35,20 @@ const thread = ref<HTMLElement>();
 const questionInput = ref<HTMLTextAreaElement>();
 const replacement = ref<number>();
 const busyHere = computed(() => state.active?.character === state.character?.id && state.active !== undefined);
-const attachmentBusy = computed(() => busyHere.value || state.captureBusy || state.inputBusy || state.preparing || Boolean(state.pendingCrop));
+const attachmentBusy = computed(() => busyHere.value || state.captureBusy || state.inputBusy || state.preparing
+  || state.clearing || Boolean(state.pendingCrop));
 const hasChatState = computed(() => Boolean(state.chat.exchanges.length || state.chat.draft || state.chat.attachments.length));
 const target = computed(() => state.chat.exchanges.at(-1));
+const feedbackItem = computed(() => {
+  const complete = state.chat.exchanges.filter((item) => item.state === 'complete' && !item.feedbackClosed);
+  return complete.find(({ id }) => id === state.chat.coolerSource) ?? complete.at(-1);
+});
+const adviceExamples = ['Как самостоятельно перепроверить цифры?', 'Как испытать новую сборку в тренировочном бою?'];
+const editableProfileFields = ['name', 'address', 'tone', 'detail', 'notes', 'look', 'motion', 'auto', 'romance', 'show_score'] as const;
 
 function edit() {
   if (!state.profile) return;
-  draft.value = { ...state.profile };
+  draft.value = { ...state.profile, show_score: state.profile.show_score ?? true };
   page.value = 'profile';
 }
 
@@ -53,17 +60,25 @@ function choose(id: CharacterId) { closePage(); state.choose(id); }
 async function persist() {
   const next = draft.value;
   if (!next || !state.profile || !next.name.trim()) return;
-  const { id, level: _level, stage: _stage, ...editable } = { ...next, name: next.name.trim() };
+  const editable = { ...next, name: next.name.trim() };
   const previous = state.profile;
-  const patch = Object.fromEntries(Object.entries(editable).filter(([key, value]) => previous[key as keyof Profile] !== value));
-  if (await state.saveProfile(id, patch)) closePage();
+  const patch: ProfilePatch = Object.fromEntries(editableProfileFields
+    .filter((key) => previous[key] !== editable[key]).map((key) => [key, editable[key]]));
+  if (await state.saveProfile(next.id, patch)) closePage();
 }
 
-async function reset() {
+async function resetRelationship() {
   const id = draft.value?.id;
-  if (id && await state.ask({ title: 'Вернуть исходный профиль?',
-    text: 'Внешность, манера общения и взаимность вернутся к начальным значениям.', accept: 'Вернуть профиль' }) === 'accept' &&
-    await state.saveProfile(id)) closePage();
+  if (id && await state.ask({ title: 'Сбросить отношения?',
+    text: 'Симпатия и её журнал для этой героини вернутся к начальным значениям.', accept: 'Сбросить отношения' }) === 'accept' &&
+    await state.resetRelationship(id) && draft.value?.id === id && state.profile?.id === id) {
+    const { score, stage, level } = state.profile;
+    Object.assign(draft.value, { score, stage, level });
+  }
+}
+
+async function confirmPersona(title: string, text: string, accept: string) {
+  return await state.ask({ title, text, accept }) === 'accept';
 }
 
 function openFiles(index?: number) {
@@ -93,7 +108,8 @@ function paste(event: ClipboardEvent) {
 function shortcut(event: KeyboardEvent) {
   if (event.key !== 'Escape' || event.defaultPrevented || state.pendingCrop || state.captureSources || state.prompt) return;
   event.preventDefault();
-  if (page.value !== 'chat') closePage();
+  if (page.value === 'persona') page.value = 'profile';
+  else if (page.value !== 'chat') closePage();
   else if (state.profile) void state.setMode('observe');
 }
 
@@ -105,13 +121,20 @@ function submitKey(event: KeyboardEvent) {
 
 function example(value: string) {
   state.chat.draft = value;
+  state.chat.compareDraft = undefined;
   state.point();
   questionInput.value?.focus();
 }
 
-const reactions: { kind: Vote; label: string }[] = [
-  { kind: 'warm', label: 'Мне приятно' }, { kind: 'less', label: 'Чуть сдержаннее' },
-];
+function compare() {
+  state.startCompare();
+  questionInput.value?.focus();
+}
+
+function reply(item: Exchange) {
+  state.replyTo(item);
+  questionInput.value?.focus();
+}
 
 watch(() => [state.character?.id, target.value?.id, target.value?.answer, target.value?.state], (current, previous) => {
   const node = thread.value;
@@ -152,7 +175,7 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
             <div class="stage-actions">
               <button type="button" class="quiet stage-edit" :disabled="busyHere" @click="state.greet(visibleProfile)">Поздороваться</button>
               <button v-if="canTouchLook" type="button" class="quiet stage-edit" :aria-pressed="state.gesturesEnabled"
-                :disabled="!visibleProfile.motion" @click="state.setGesturesEnabled(!state.gesturesEnabled)">Касания</button>
+                :disabled="!state.gesturesAvailable" @click="state.setGesturesEnabled(!state.gesturesEnabled)">Касания</button>
             </div>
             <button type="button" class="quiet stage-edit" :disabled="busyHere || page === 'profile'" @click="edit">Настроить</button>
           </div>
@@ -168,9 +191,11 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
           <h1>{{ visibleProfile.name || state.character.name }}</h1>
           <p class="tagline">{{ state.character.tagline }}</p>
           <button type="button" class="bond" :disabled="busyHere || page === 'profile'" @click="edit">
-            <span>{{ draft ? levels[previewLevel(draft.score) - 1] : visibleProfile.stage }}</span>
-            <span>{{ visibleProfile.score }} / 100</span>
-            <progress :value="visibleProfile.score" max="100" aria-label="Уровень взаимности"></progress>
+            <span>{{ visibleProfile.stage }}</span>
+            <template v-if="visibleProfile.show_score !== false">
+              <span>{{ visibleProfile.score }} / 100</span>
+              <progress :value="visibleProfile.score" max="100" aria-label="Уровень взаимности"></progress>
+            </template>
           </button>
         </div>
         <nav v-if="state.cast.length" class="cast" aria-label="Выбор героини">
@@ -181,8 +206,11 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
         </nav>
       </aside>
 
-      <ProfileEditor v-if="page === 'profile' && draft" v-model="draft" :busy="state.profileBusy" :looks="state.character?.looks"
-        @save="persist" @reset="reset" @close="closePage" @greet="state.greet(draft && { ...draft, level: previewLevel(draft.score) })" />
+      <PersonaEditor v-if="page === 'persona' && draft" :key="draft.id" :character="draft.id" :cast="state.cast"
+        :initial-mode="state.chat.mode" :thread-id="state.chat.id" :confirm="confirmPersona"
+        @updated="state.personaUpdated(draft.id)" @close="page = 'profile'" />
+      <ProfileEditor v-else-if="page === 'profile' && draft" v-model="draft" :busy="state.profileBusy" :looks="state.character?.looks"
+        @save="persist" @reset-relationship="resetRelationship" @close="closePage" @persona="page = 'persona'" @greet="state.greet(draft)" />
       <SystemSettings v-else-if="page === 'system'" :settings="state.settings" :diagnostics="state.diagnostics" :has-model="Boolean(state.model)"
         :vision="state.vision" @close="closePage" @scale="state.updateSettings({ overlay_scale: $event })" @move="state.position"
         @shortcut="state.configureShortcut" @refresh="state.getDiagnostics" @quit="state.quit" @verify="state.verifyVision" @vision="state.markCapability" />
@@ -197,9 +225,20 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
               <option v-for="item in state.models" :key="item" :value="item">{{ item }}</option>
             </select>
             <button class="quiet icon-button" type="button" aria-label="Обновить список моделей" title="Обновить список моделей" :disabled="state.modelBusy" @click="state.loadModels">↻</button>
-            <button class="quiet clear-button" type="button" :disabled="!hasChatState || busyHere" @click="state.clearChat">Очистить</button>
+            <button class="quiet clear-button" type="button" :disabled="!hasChatState || attachmentBusy" @click="state.clearChat()">Очистить</button>
           </div>
         </header>
+        <div class="chat-context">
+          <label>Ситуация
+            <select aria-label="Ситуация" :value="state.chat.mode" :disabled="Boolean(state.active) || state.preparing || state.clearing"
+              @change="state.setChatMode(($event.target as HTMLSelectElement).value as ChatMode)">
+              <option v-for="(label, name) in chatModes" :key="name" :value="name">{{ label }}</option>
+            </select>
+          </label>
+          <button type="button" class="quiet" :disabled="attachmentBusy" @click="state.clearChat(true)">Новая тема</button>
+          <button v-if="state.cooler && feedbackItem" type="button" class="quiet" :disabled="state.profileBusy || Boolean(state.active)"
+            @click="state.giveFeedback(feedbackItem, 'resume_tone')">Вернуть обычный тон</button>
+        </div>
 
         <div ref="thread" class="workspace-body thread" role="log" aria-label="Диалог с героиней">
           <div v-if="!state.chat.exchanges.length" class="empty-chat">
@@ -207,6 +246,10 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
             <h3>{{ state.character ? 'Что обсуждаем?' : 'Выбери героиню' }}</h3>
             <p v-if="state.character">Напиши вопрос или приложи до двух фрагментов, чтобы сравнить снаряжение.</p>
             <button v-if="state.character" class="example" type="button" @click="example(state.character.example)">{{ state.character.example }} <span aria-hidden="true">↗</span></button>
+            <div v-if="state.character" class="topic-shortcuts">
+              <button class="quiet" type="button" @click="compare">Сравнить две карточки</button>
+              <button v-for="suggestion in adviceExamples" :key="suggestion" class="quiet" type="button" @click="example(suggestion)">{{ suggestion }}</button>
+            </div>
           </div>
           <article v-for="item in state.chat.exchanges" :key="item.id" class="exchange">
             <p class="user-message">{{ item.question }} <small v-if="item.attachmentCount">Фрагменты · {{ item.attachmentCount }}</small></p>
@@ -216,16 +259,24 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
               <p v-else class="subtle">Ожидаю первый фрагмент…</p>
               <small v-if="item.timing" class="subtle">{{ item.timing }}</small>
               <small v-if="item.state === 'cancelled' || item.state === 'error'" class="subtle">Ответ прерван</small>
-              <div v-if="item.state === 'complete' && state.profile?.auto" class="reactions" role="group" aria-label="Оценить ответ">
-                <button v-for="vote in reactions" :key="vote.kind" class="quiet" type="button" :aria-pressed="item.feedback === vote.kind"
-                  :disabled="state.profileBusy || Boolean(state.active)" @click="state.character && state.react(state.character.id, item, vote.kind)">{{ vote.label }}</button>
+              <div v-if="item.state === 'complete' && !item.feedbackClosed" class="reactions" role="group" aria-label="Отклик на ответ">
+                <button class="quiet" type="button" :aria-pressed="Boolean(item.liked)" :disabled="state.profileBusy || Boolean(state.active)"
+                  @click="state.giveFeedback(item, item.liked ? 'undo' : 'like')">Мне приятно</button>
+                <button class="quiet" type="button" :disabled="state.profileBusy || Boolean(state.active)"
+                  @click="state.giveFeedback(item, 'cooler')">Чуть сдержаннее</button>
+                <button v-if="item.canReplyToAdvice" class="quiet" type="button" :disabled="Boolean(state.active)"
+                  @click="reply(item)">Ответить на совет</button>
               </div>
             </div>
           </article>
         </div>
 
         <p v-if="state.chat.notice || state.modelError" class="notice chat-notice" role="status">{{ state.chat.notice || state.modelError }}</p>
-        <form class="composer" @submit.prevent="state.submit">
+        <form class="composer" @submit.prevent="state.submit()">
+          <div v-if="state.chat.relatedAnswerId" class="chat-link">
+            <span>Ответ на совет</span>
+            <button type="button" class="quiet" aria-label="Снять привязку к совету" @click="state.chat.relatedAnswerId = undefined">×</button>
+          </div>
           <div v-if="state.chat.attachments.length" class="attachments" aria-label="Подтверждённые фрагменты">
             <div v-for="(attachment, index) in state.chat.attachments" :key="`${index}-${attachment.label}`" class="attachment">
               <img :src="attachment.url" :alt="`Фрагмент ${index + 1}`" />
@@ -240,7 +291,7 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
             </div>
           </div>
           <textarea ref="questionInput" v-model="state.chat.draft" aria-label="Сообщение" rows="2" maxlength="4000"
-            :disabled="!state.profile || busyHere || state.preparing" placeholder="Задай вопрос героине…" @keydown="submitKey"></textarea>
+            :disabled="!state.profile || busyHere || state.preparing || state.clearing" placeholder="Задай вопрос героине…" @keydown="submitKey"></textarea>
           <div class="composer-actions">
             <input ref="fileInput" type="file" accept="image/png,image/jpeg,image/webp" hidden @change="fileChange" />
             <button class="quiet" type="button" :disabled="!state.profile || attachmentBusy || state.chat.attachments.length >= 2" @click="openFiles()">Добавить файл</button>
@@ -253,7 +304,10 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
             </template>
             <span class="capacity" :title="'Можно вставить снимок из буфера обмена'">{{ state.chat.attachments.length }} / 2</span>
             <button v-if="state.active" class="primary stop" :disabled="state.active.stopping" type="button" @click="state.stop">{{ state.active.stopping ? 'Остановка…' : 'Остановить' }}</button>
-            <button v-else class="primary" type="submit" :disabled="!state.model || !state.chat.draft.trim() || state.preparing || attachmentBusy || state.profileBusy || Boolean(state.serviceError)">
+            <button v-if="!state.active && state.chat.bypass" class="quiet" type="button"
+              :disabled="!state.chat.draft.trim() || attachmentBusy || state.profileBusy || Boolean(state.serviceError)"
+              @click="state.submit(true)">Отправить как есть</button>
+            <button v-if="!state.active" class="primary" type="submit" :disabled="!state.profile || !state.chat.draft.trim() || attachmentBusy || state.profileBusy || Boolean(state.serviceError)">
               {{ target && (target.state === 'error' || target.state === 'cancelled') && target.question === state.chat.draft.trim() ? 'Повторить' : 'Отправить' }} <span aria-hidden="true">↑</span>
             </button>
           </div>
