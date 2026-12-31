@@ -2,6 +2,11 @@
 // Идентификатор героини связывает диалог, образ и настройки. Имя можно менять.
 const profiles = new Map();
 const profile = (who = person) => profiles.get(who.id);
+function lookOf(p, who = person) {
+  const id = p.look ?? p.id;
+  return who.looks?.find(look => look.id === id) ?? who.looks?.[0] ??
+    {id, animated:atelierAssets.isAnimatedLook(id)};
+}
 const stages = [
   ["Знакомство", "Вежливый тон и немного дистанции. Героиня уточняет твои предпочтения."],
   ["Симпатия", "Общение становится теплее. Героиня чаще ободряет тебя."],
@@ -18,7 +23,9 @@ const palette = {
 const fields = ["style","hair","eyes","outfit","accessory","motion","alias","address","tone","detail","notes","score","auto","romance"];
 let draft = null, saving = false, toastTimer, moodTimer;
 let unavailable3d = false, avatar3d, renderVersion = 0, renderKey = "", currentMood = "idle";
-const host = $("viewer");
+let atelierAssets, portraitRequest, avatarCanvas;
+const host = $("viewer"), portrait = $("portrait");
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 function toast(text) {
   clearTimeout(toastTimer);
   $("toast").textContent = text;
@@ -46,12 +53,20 @@ const greetings = {
     "Даже в лобби с тобой уютно."],
   mira: ["Приветствую. Куда держим путь?", "Для тебя есть место в отряде.",
     "Карта у меня. Выбирай тропу!", "Можешь вести отряд. Я доверяю тебе.",
-    "Присядем у костра? Мне хорошо с тобой."]
+    "Присядем у костра? Мне хорошо с тобой."],
+  yoruichi: ["Привет. Готов попробовать новый ход?", "Какая задача на сегодня?",
+    "Давай разберёмся, где у нас преимущество.", "Ты задаёшь темп. Я подстроюсь.",
+    "Сегодня можно просто выдохнуть. Я рядом."],
+  blair: ["Привет! Чем займёмся?", "Я уже устроилась рядом. Расскажешь, что нового?",
+    "Давай придумаем что-нибудь интересное.", "Мне нравится твой ход мыслей. Продолжай.",
+    "Здесь уютно. Останемся ненадолго?"]
 };
 const affection = {
   nika:["Ты меня немного смущаешь. И мне это нравится.", "Отложим расчёты? Приглашаю тебя на свидание."],
   rin:["Вдвоём с тобой хочется задержаться в лобби.", "Может, сегодня дуо и свидание в одном?"],
-  mira:["Прогуляемся под звёздами вдвоём?", "Останешься со мной у костра? Я сберегла для нас весь вечер."]
+  mira:["Прогуляемся под звёздами вдвоём?", "Останешься со мной у костра? Я сберегла для нас весь вечер."],
+  yoruichi:["Заглянешь ко мне на чай после этой истории?", "Давай найдём тихое место, где можно побыть вдвоём."],
+  blair:["Может, устроим вечер только для нас?", "Мне хочется остаться рядом чуть подольше."]
 };
 let greetingTimer, tapTimer, pointerStart;
 function hideGreeting() {
@@ -63,7 +78,7 @@ function greet() {
   if (!person || running || saving || reading) return;
   const p = draft || profile(), level = levelOf(p.score);
   const line = p.romance && level >= 4 ? affection[p.id][level-4] : greetings[p.id][level-1];
-  mood(level >= 4 ? "warm" : level >= 2 ? "happy" : "talking", level < 2 ? 1100 : 2100);
+  mood("wave", atelierAssets.actionDuration("wave"));
   $("greeting").textContent = line;
   $("greeting").hidden = false;
   greetingTimer = setTimeout(hideGreeting, 3300);
@@ -83,28 +98,77 @@ $("stageBox").addEventListener("pointerup", e => {
   if (distance < 6) {clearTimeout(tapTimer);tapTimer = setTimeout(greet,245);}
 });
 $("stageBox").addEventListener("dblclick", hideGreeting);
-host.addEventListener("keydown", e => {
+$("stageBox").addEventListener("pointercancel", () => { pointerStart = null; });
+$("stageBox").addEventListener("keydown", e => {
+  if (!e.target.matches("#portrait, #viewer, #viewer canvas")) return;
   if (["Enter"," "].includes(e.key)) {e.preventDefault();greet();}
+});
+function drawPortrait() {
+  if (portrait.hidden || !person) return;
+  const p = draft || profile();
+  const look = lookOf(p);
+  const still = atelierAssets.stillUrl(look.id);
+  const full = atelierAssets.portraitUrl(look.id);
+  const wanted = look.animated && p.motion && !reducedMotion.matches ? atelierAssets.actionUrl(look.id, currentMood) : still;
+  if (portraitRequest?.wanted === wanted) return;
+  portraitRequest = {wanted, still, full};
+  portrait.src = wanted;
+}
+portrait.addEventListener("error", () => {
+  if (!portraitRequest || portrait.hidden) return;
+  const {wanted, still, full} = portraitRequest;
+  if (portrait.src === wanted && wanted !== still) portrait.src = still;
+  else if (portrait.src === still && still !== full) portrait.src = full;
 });
 function mood(next, duration = 0) {
   hideGreeting();
   clearTimeout(moodTimer);
   currentMood = next;
   avatar3d?.setMood(next);
+  drawPortrait();
   if (duration) moodTimer = setTimeout(() => mood("idle"), duration);
 }
 function showView(view) {
   host.hidden = view !== "3d";
-  $("portrait").hidden = !host.hidden;
+  portrait.hidden = !host.hidden;
+  if (portrait.hidden) {
+    portraitRequest = null;
+    portrait.removeAttribute("src");
+  } else drawPortrait();
   for (const v of ["2d","3d"]) $("view"+v).setAttribute("aria-pressed", String(v === view));
+  $("viewTip").textContent = lookOf(draft || profile()).animated ?
+    "В 2D используется готовый образ Atelier. Цвета можно менять в 3D." :
+    "Для этого облика доступна статичная иллюстрация.";
   $("viewTip").hidden = !host.hidden;
 }
+function destroyAvatar() {
+  avatarCanvas?.removeEventListener("webglcontextlost", lostContext);
+  avatarCanvas = null;
+  avatar3d?.destroy();
+  avatar3d = null;
+}
+function portraitFallback() {
+  ++renderVersion;
+  unavailable3d = true;
+  destroyAvatar();
+  host.replaceChildren();
+  renderKey = "";
+  showView("2d");
+  $("viewInfo").textContent = "Показываю образ в 2D. Для 3D нужен браузер с поддержкой WebGL 2.";
+  $("viewInfo").hidden = false;
+}
+function lostContext(event) {
+  event.preventDefault();
+  portraitFallback();
+}
 async function drawAvatar(p) {
-  const settings = {id:p.id, hair:p.hair, eyes:p.eyes, style:p.style, outfit:p.outfit,
-    accessory:p.accessory, motion:p.motion, level:levelOf(p.score)};
-  const key = p.view + JSON.stringify(settings);
+  const look = lookOf(p), view = look.animated ? p.view : "2d";
+  const settings = {id:look.id, hair:p.hair, eyes:p.eyes, outfit:p.outfit,
+    accessory:p.accessory, motion:p.motion && !reducedMotion.matches, level:levelOf(p.score), score:p.score};
+  if (p.id !== "yoruichi") settings.style = p.style;
+  const key = view + JSON.stringify(settings);
   if (key === renderKey) return;
-  if (p.view === "3d" && unavailable3d) {
+  if (view === "3d" && unavailable3d) {
     renderKey = "";
     showView("2d");
     $("viewInfo").hidden = false;
@@ -113,38 +177,38 @@ async function drawAvatar(p) {
   renderKey = key;
   const version = ++renderVersion;
   $("viewInfo").hidden = true;
-  showView(p.view);
-  if (p.view === "2d") {
-    avatar3d?.destroy();
-    avatar3d = null;
+  showView(view);
+  if (view === "2d") {
+    destroyAvatar();
     return;
   }
   try {
-    const {createAvatar} = await import("/avatar3d.js");
+    const {createAvatar} = await import("./atelier/avatar3d.js");
     if (version !== renderVersion) return;
     if (avatar3d) avatar3d.update(settings);
-    else avatar3d = createAvatar(host, settings);
+    else {
+      avatar3d = createAvatar(host, settings);
+      avatarCanvas = host.querySelector("canvas");
+      avatarCanvas?.addEventListener("webglcontextlost", lostContext);
+    }
     avatar3d.setMood(currentMood);
   } catch (error) {
     if (version !== renderVersion) return;
-    unavailable3d = true;
     console.warn("3D недоступно", error);
-    avatar3d?.destroy();
-    avatar3d = null;
-    host.replaceChildren();
-    renderKey = "";
-    showView("2d");
-    $("viewInfo").textContent = "Показываю портрет. Для 3D нужен браузер с поддержкой WebGL 2.";
-    $("viewInfo").hidden = false;
+    portraitFallback();
   }
 }
+reducedMotion.addEventListener("change", () => {
+  if (person) drawAvatar(draft || profile());
+});
 function paintProfile(p) {
   hideGreeting();
   const name = p.name.trim() || person.name;
   $("name").textContent = name;
   $("name").title = name;
-  $("portrait").setAttribute("aria-label", name);
-  $("companion").style.setProperty("--tint", {nika:"#ffdfca",rin:"#efdbf7",mira:"#cce8df"}[p.id]);
+  portrait.alt = name;
+  $("companion").style.setProperty("--tint",
+    {nika:"#ffdfca",rin:"#efdbf7",mira:"#cce8df",yoruichi:"#ded1f3",blair:"#eed0ee"}[p.id] ?? "#ffdfca");
   $("stageName").textContent = stages[levelOf(p.score)-1][0];
   $("scoreText").textContent = p.score + " / 100";
   $("bondButton").setAttribute("aria-label", "Взаимность, " + $("stageName").textContent + ", " + p.score + " из 100. Настроить");
@@ -182,8 +246,8 @@ async function react(row, msg, feedback) {
     row.querySelectorAll("[data-feedback]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.feedback === feedback)));
     paintProfile(p);
     if (feedback === "warm") {
-      mood("warm",2300);
-      if (p.motion) {
+      mood("warm", atelierAssets.actionDuration("warm"));
+      if (lookOf(p).animated && p.motion && !reducedMotion.matches) {
         const heart = make("span","pulse-heart","♥");
         $("stageBox").append(heart);
         setTimeout(() => heart.remove(),1350);
@@ -230,6 +294,10 @@ function edit(tab) {
   if (!draft) {
     $("toast").hidden = true;
     draft = {...profile()};
+    const looks = person.looks ?? [];
+    $("lookPicker").hidden = looks.length < 2;
+    $("look").replaceChildren(...looks.map(look => new Option(look.label, look.id)));
+    $("look").value = lookOf(draft).id;
     for (const key of fields) {
       const input = $(key);
       if (input.type === "checkbox") input.checked = draft[key];
@@ -238,7 +306,7 @@ function edit(tab) {
     $("chatPane").hidden = $("customize").hidden = true;
     $("editor").hidden = $("previewBadge").hidden = false;
     $("formError").hidden = true;
-    $("accessoryHint").textContent = {nika:"Очки в тонкой оправе",rin:"Игровые наушники",mira:"Золотые серьги"}[person.id];
+    $("accessoryHint").textContent = {nika:"Очки в тонкой оправе",rin:"Игровые наушники",mira:"Золотые серьги"}[person.id] ?? "";
     preview();
     toggle();
   }
@@ -262,6 +330,9 @@ function preview() {
     const input = $(key);
     draft[key === "alias" ? "name" : key] = input.type === "checkbox" ? input.checked : key === "score" ? input.valueAsNumber : input.value;
   }
+  if (!$("lookPicker").hidden) draft.look = $("look").value;
+  $("appearanceControls").hidden = !lookOf(draft).animated;
+  $("wardrobe").hidden = $("accessoryRow").hidden = draft.id === "yoruichi";
   for (const key of Object.keys(palette)) {
     const picker = $(key).parentElement;
     picker.style.setProperty("--paint",draft[key]);
@@ -281,6 +352,7 @@ function preview() {
   $("bondExample").textContent = example(draft);
   [...$("marks").children].forEach((button,i) => button.classList.toggle("current",i+1 === level));
   paintProfile(draft);
+  toggle();
 }
 function exitEditor() {
   if (saving) return;
@@ -291,6 +363,7 @@ function exitEditor() {
   paintProfile(profile());
   const button = $("characters").children[cast.indexOf(person)];
   button.lastChild.textContent = button.title = profile().name;
+  button.querySelector(".avatar").src = atelierAssets.portraitUrl(lookOf(profile()).id);
   render();
   if (matchMedia("(max-width:760px)").matches) $("companion").scrollIntoView({block:"start"});
 }
@@ -322,7 +395,7 @@ async function persist(reset = false) {
   toast(reset ? "Исходный профиль восстановлен" : "Настройки сохранены");
 }
 async function switchView(view) {
-  if (!person || saving || running || reading) return;
+  if (!person || saving || running || reading || !lookOf(draft || profile()).animated) return;
   if (draft) {draft.view = view;preview();return;}
   saving = true;
   toggle();
@@ -343,6 +416,7 @@ stages.forEach(([title],i) => {
   $("bar").append(span);
 });
 for (const id of fields) $(id).addEventListener("input",preview);
+$("look").addEventListener("change",preview);
 for (const tab of document.querySelectorAll("[data-tab]")) tab.onclick = () => setTab(tab.dataset.tab);
 $("customize").onclick = () => edit("look");
 $("bondButton").onclick = () => edit("bond");
@@ -355,4 +429,7 @@ $("view3d").onclick = () => {unavailable3d = false; switchView("3d");};
 document.addEventListener("keydown", e => {
   if (draft && !saving && e.key === "Escape" && !$("resetDialog").open) exitEditor();
 });
-init().catch(() => notice("Не удалось загрузить профили. Проверь запуск локального приложения."));
+import("./atelier/assets.js").then(assets => {
+  atelierAssets = assets;
+  return init();
+}).catch(() => notice("Не удалось загрузить профили и образы. Проверь запуск локального приложения."));

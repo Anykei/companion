@@ -10,7 +10,9 @@ const chats = new Map();
 const intros = {
   nika: ["Что сравним?", "Покажи две карточки или опиши варианты. Посчитаем разницу и проверим, есть ли смысл в замене."],
   rin: ["Во что играем?", "Расскажи, чего хочешь от следующей партии. Можем разобрать комплект перед игрой или обсудить прошлый матч."],
-  mira: ["Кого снаряжаем?", "Расскажи, кто в отряде, и покажи находку. Разберёмся, кому она пригодится. Сюжет оставлю в тайне."]
+  mira: ["Кого снаряжаем?", "Расскажи, кто в отряде, и покажи находку. Разберёмся, кому она пригодится. Сюжет оставлю в тайне."],
+  yoruichi: ["Какой у тебя план?", "Покажи варианты. Найдём быстрый ход и оценим, чем рискуем."],
+  blair: ["О чём поговорим?", "Расскажи, что хочешь попробовать. Подберём вариант под настроение."]
 };
 const sharedExample = "У мага 12 ловкости, у плута 18. Перчатки устанавливают ловкость на 18. Кому их отдать?";
 const state = () => chats.get(person.id);
@@ -28,8 +30,9 @@ function icon(name) {
   return svg;
 }
 function avatar(item) {
-  const a = make("span", "avatar");
-  a.style.setProperty("--pos", ["6%", "50%", "94%"][cast.indexOf(item)]);
+  const a = make("img", "avatar");
+  a.alt = "";
+  a.src = atelierAssets.portraitUrl(lookOf(profile(item), item).id);
   return a;
 }
 function toggle() {
@@ -44,7 +47,8 @@ function toggle() {
   $("send").title = running ? "Остановить" : "Отправить";
   $("send").setAttribute("aria-label", $("send").title);
   document.querySelectorAll("nav button,.suggestions button,.reactions button").forEach(el => el.disabled = locked || !!draft);
-  for (const id of ["customize","bondButton","view2d","view3d"]) $(id).disabled = locked;
+  for (const id of ["customize","bondButton","view2d"]) $(id).disabled = locked;
+  $("view3d").disabled = locked || !lookOf(draft || profile()).animated;
   $("editor").inert = saving;
 }
 function displayMessage(m) {
@@ -71,7 +75,12 @@ function render() {
     for (const prompt of [person.example, sharedExample]) {
       const button = make("button", null, prompt);
       button.append(icon("arrow"));
-      button.onclick = () => {question.value = prompt; question.focus(); toggle();};
+      button.onclick = () => {
+        question.value = prompt;
+        question.focus();
+        toggle();
+        mood("point", atelierAssets.actionDuration("point"));
+      };
       suggestions.append(button);
     }
     box.append(suggestions);
@@ -88,9 +97,7 @@ function choose(next) {
   person = next;
   mood("idle");
   for (const key of ["name", "tagline", "role"]) $(key).textContent = person[key];
-  $("portrait").setAttribute("aria-label", person.name);
   document.documentElement.style.setProperty("--accent", person.accent);
-  $("portrait").style.setProperty("--pos", ["1%", "50%", "99%"][cast.indexOf(person)]);
   [...$("characters").children].forEach((btn, i) => btn.setAttribute("aria-pressed", String(cast[i] === next)));
   paintProfile(profile());
   question.value = state().draft;
@@ -237,7 +244,7 @@ $("form").onsubmit = async e => {
     addReactions(row, answer);
     if (thread.scrollHeight - thread.scrollTop - thread.clientHeight < 100) thread.scrollTop = thread.scrollHeight;
     chat.log.push(user,answer);
-    mood("happy", 1600);
+    mood("happy", atelierAssets.actionDuration("happy"));
     const vote = phraseVote(user.content);
     if (vote && profile().auto) await react(row, answer, vote);
     row.classList.remove("pending");
@@ -263,6 +270,7 @@ async function init() {
   for (const p of await profileRequest("")) profiles.set(p.id, p);
   for (const c of cast) {
     const b = make("button");
+    b.title = profile(c).name;
     b.append(avatar(c), make("span", null, profile(c).name));
     b.onclick = () => choose(c);
     $("characters").append(b);

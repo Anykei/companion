@@ -3,6 +3,7 @@
 import json
 import os
 import sqlite3
+import tempfile
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Annotated, Literal
@@ -10,10 +11,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints
 
-LOOKS = {
+PALETTES = {
     "nika": ("#372f40", "#aa6129", "#ded9cf", "classic"),
     "rin": ("#562549", "#9f447c", "#754674", "casual"),
     "mira": ("#ebcca7", "#488273", "#287465", "fantasy"),
+    "yoruichi": ("#512856", "#ffaa2e", "#bd9ae4", "casual"),
+    "blair": ("#392849", "#d9a344", "#634274", "classic"),
 }
 STAGES = (
     ("Знакомство", "Держи уважительную дистанцию, знакомься без фамильярности."),
@@ -33,6 +36,9 @@ DETAILS = {
     "long": "Дай подробное объяснение с примерами и оговорками.",
 }
 Color = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
+ModelName = Annotated[str, StringConstraints(min_length=1, max_length=512)]
+VisionOverride = Literal["supported", "unsupported"]
+SCHEMA_VERSION = 1
 
 
 class Changes(BaseModel):
@@ -50,6 +56,7 @@ class Changes(BaseModel):
     accessory: StrictBool = True
     motion: StrictBool = True
     view: Literal["2d", "3d"] = "3d"
+    look: str = Field(default="nika", pattern=r"^[a-z][a-z0-9_]{0,31}$")
     score: StrictInt = Field(default=10, ge=0, le=100)
     auto: StrictBool = True
     romance: StrictBool = False
@@ -65,9 +72,43 @@ class Reaction(BaseModel):
     feedback: Literal["warm", "less", "none"]
 
 
+class WindowGeometry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    width: float = Field(ge=180, le=32_768, strict=True)
+    height: float = Field(ge=210, le=32_768, strict=True)
+    x: StrictInt | None = Field(default=None, ge=-131_072, le=131_072)
+    y: StrictInt | None = Field(default=None, ge=-131_072, le=131_072)
+
+
+class AppSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    character: Literal["nika", "rin", "mira", "yoruichi", "blair"] = "nika"
+    model: str = Field(default="", max_length=512)
+    overlay_scale: float = Field(default=1, ge=0.5, le=2, strict=True)
+    shortcut: str = Field(default="Ctrl+Shift+Space", max_length=120)
+    vision_overrides: dict[ModelName, VisionOverride] = Field(default_factory=dict, max_length=256)
+    window: WindowGeometry | None = None
+
+
+class InvalidLook(ValueError):
+    pass
+
+
+def _look_ids(person):
+    return {entry["id"] for entry in person.get("looks", ())} or {person["id"]}
+
+
+def _animated_profile(person):
+    return any(entry["animated"] for entry in person.get("looks", ({"animated": True},)))
+
+
 def _defaults(person):
-    hair, eyes, outfit, style = LOOKS[person["id"]]
-    return Changes(name=person["name"], hair=hair, eyes=eyes, outfit=outfit, style=style).model_dump()
+    key = person["id"]
+    hair, eyes, outfit, style = PALETTES[key]
+    return Changes(
+        name=person["name"], hair=hair, eyes=eyes, outfit=outfit, style=style,
+        look=key, view="3d" if _animated_profile(person) else "2d",
+    ).model_dump()
 
 
 def _public(key, data):
@@ -75,26 +116,88 @@ def _public(key, data):
     return dict(data, id=key, level=index + 1, stage=STAGES[index][0])
 
 
-@contextmanager
-def _connection(*, write=False):
-    directory = Path(os.getenv("COMPANION_DATA_DIR") or Path.home() / ".companion-lab")
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with closing(sqlite3.connect(directory / "profiles.sqlite3", timeout=5)) as db, db:
+def _backup(path):
+    destination = path.with_suffix(".sqlite3.v0.bak")
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".sqlite3.tmp", delete=False) as file:
+        temporary = Path(file.name)
+    try:
+        # A separate read connection can make a consistent backup while the
+        # migration holds the write lock on the original connection.
+        uri = path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as source, \
+                closing(sqlite3.connect(temporary, timeout=5)) as target:
+            source.backup(target)
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _ensure_schema(db, path):
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version == SCHEMA_VERSION:
+        return
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version == SCHEMA_VERSION:
+            return
+        if version != 0:
+            raise sqlite3.DatabaseError("Unsupported Companion Lab schema version")
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name IN ('profiles', 'ratings')").fetchone():
+            _backup(path)
         db.execute("""CREATE TABLE IF NOT EXISTS profiles (
             character TEXT PRIMARY KEY, settings TEXT NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS ratings (
             character TEXT NOT NULL, message TEXT NOT NULL, vote TEXT NOT NULL,
             applied INTEGER NOT NULL, PRIMARY KEY(character, message))""")
-        # Два окна приложения не должны одновременно прочесть и изменить старый балл.
-        db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-        yield db
+        db.execute("""CREATE TABLE app_settings (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1), settings TEXT NOT NULL)""")
+        db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+@contextmanager
+def _connection(*, write=False):
+    directory = Path(os.getenv("COMPANION_DATA_DIR") or Path.home() / ".companion-lab")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = directory / "profiles.sqlite3"
+    with closing(sqlite3.connect(path, timeout=5)) as db:
+        _ensure_schema(db, path)
+        with db:
+            # Serializes concurrent score updates and partial settings writes.
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield db
+
+
+def _app_settings(db):
+    row = db.execute("SELECT settings FROM app_settings WHERE singleton=1").fetchone()
+    return AppSettings.model_validate_json(row[0]) if row else AppSettings()
+
+
+def read_app_settings():
+    with _connection() as db:
+        return _app_settings(db)
+
+
+def update_app_settings(changes):
+    with _connection(write=True) as db:
+        saved = _app_settings(db)
+        patch = changes.model_dump(exclude_unset=True)
+        updated = AppSettings.model_validate(saved.model_dump() | patch)
+        db.execute("INSERT OR REPLACE INTO app_settings VALUES (1, ?)", (updated.model_dump_json(),))
+        return updated
 
 
 def _settings(db, person):
     row = db.execute("SELECT settings FROM profiles WHERE character=?", (person["id"],)).fetchone()
-    if row:
-        return Changes.model_validate_json(row[0]).model_dump()
-    return _defaults(person)
+    data = _defaults(person)
+    if not row:
+        return data
+    data.update(Changes.model_validate_json(row[0]).model_dump(exclude_unset=True))
+    if data["look"] not in _look_ids(person):
+        data["look"] = person["id"]
+    if not _animated_profile(person):
+        data["view"] = "2d"
+    return data
 
 
 def read(people):
@@ -110,6 +213,10 @@ def _save(db, key, data):
 def update(person, changes):
     key = person["id"]
     patch = changes.model_dump(exclude_unset=True)
+    if "look" in patch and patch["look"] not in _look_ids(person):
+        raise InvalidLook("Этот облик недоступен для выбранной героини.")
+    if "view" in patch and not _animated_profile(person):
+        patch["view"] = "2d"
     with _connection(write=True) as db:
         data = _settings(db, person)
         if patch.get("score", data["score"]) != data["score"]:

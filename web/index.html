@@ -39,7 +39,7 @@
  <aside class="card" id="companion">
    <div id="stageBox">
     <div id="halo"><span>✦</span><span>✧</span><span>✦</span></div>
-    <div id="portrait" role="img"></div>
+    <img id="portrait" alt="" tabindex="0" draggable="false" hidden>
     <div id="viewer" hidden aria-label="Объёмная фигурка. Перетащи мышью, чтобы повернуть"></div>
     <div class="top-tools">
       <div class="switchviews" role="group" aria-label="Вид героини">
@@ -85,15 +85,23 @@
    </div>
    <div id="fields">
     <section id="lookPage" class="page">
-     <div class="fieldTitle"><h3>Гардероб</h3><span>Клик для приветствия, перетаскивание для поворота</span></div>
-     <select id="style" aria-label="Стиль одежды">
-       <option value="classic">Классика</option><option value="casual">Повседневный</option><option value="fantasy">Фэнтези</option>
-     </select>
-     <h3>Палитра</h3>
-     <div id="palettes"></div>
-     <label class="toggleRow"><span><strong>Аксессуары</strong><small id="accessoryHint"></small></span><input id="accessory" type="checkbox" role="switch"></label>
-     <label class="toggleRow"><span><strong>Анимация</strong><small>Дыхание, моргание и мимика</small></span><input id="motion" type="checkbox" role="switch"></label>
-     <p id="viewTip" hidden>В 2D используется исходная иллюстрация. Чтобы увидеть изменения, переключись на 3D.</p>
+     <div id="lookPicker" hidden>
+      <label class="lookLabel" for="look">Облик</label>
+      <select id="look"></select>
+     </div>
+     <div id="appearanceControls">
+      <div id="wardrobe">
+       <div class="fieldTitle"><h3>Гардероб</h3><span>Клик для приветствия, перетаскивание для поворота</span></div>
+       <select id="style" aria-label="Стиль одежды">
+         <option value="classic">Классика</option><option value="casual">Повседневный</option><option value="fantasy">Фэнтези</option>
+       </select>
+      </div>
+      <h3>Палитра</h3>
+      <div id="palettes"></div>
+      <label id="accessoryRow" class="toggleRow"><span><strong>Аксессуары</strong><small id="accessoryHint"></small></span><input id="accessory" type="checkbox" role="switch"></label>
+      <label class="toggleRow"><span><strong>Анимация</strong><small>Дыхание, моргание и мимика</small></span><input id="motion" type="checkbox" role="switch"></label>
+     </div>
+     <p id="viewTip" hidden>В 2D используется готовый образ Atelier. Цвета и фасон можно менять в 3D.</p>
     </section>
     <section id="voicePage" class="page" hidden>
       <div class="duo">

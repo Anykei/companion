@@ -13,7 +13,10 @@ from fastapi.testclient import TestClient
 import app
 
 BASE = "http://127.0.0.1:8765"
-IMAGE = "data:image/png;base64,iVBORw0KGgo="
+IMAGE = (
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAKCAIAAAAy3EnLAAAAGklE"
+    "QVR4nGM8sW8BAymAiSTVDKMaiAO0D1YALeICOpK3kFAAAAAASUVORK5CYII="
+)
 CHAT = {"character": "nika", "model": "demo", "images": [IMAGE],
         "messages": [{"role": "user", "content": "Привет"},
                      {"role": "assistant", "content": "Привет!"},
@@ -77,6 +80,8 @@ class BackendTests(unittest.TestCase):
     def test_invalid_input(self):
         for changes in ({"character": "x"}, {"images": [IMAGE] * 3},
                         {"images": ["https://elsewhere.invalid"]},
+                        {"images": ["data:image/png;base64,iVBORw0KGgo="]},
+                        {"images": [IMAGE.replace("image/png", "image/jpeg")]},
                         {"messages": CHAT["messages"][:-1]},
                         {"messages": [{"role": "system", "content": "test"}]}):
             self.assertEqual(self.client.post("/api/chat", json=CHAT | changes).status_code, 422)

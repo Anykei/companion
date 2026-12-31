@@ -32,9 +32,6 @@ main{display:grid;grid-template-columns:36% minmax(0,1fr);gap:20px;height:clamp(
 .card{min-height:0;border:1px solid var(--line);background:#fff;border-radius:26px;box-shadow:0 6px 20px #21162705;overflow:hidden}
 aside,.chat{display:flex;flex-direction:column}
 aside{position:relative;background:var(--wash);isolation:isolate}
-#portrait,.avatar{background-image:url("cast.png");background-repeat:no-repeat;background-size:var(--size,319%) auto;background-position:var(--pos,0%) 18%}
-#portrait{position:absolute;inset:0 0 174px;z-index:-1;background-color:#fdf5ec;background-position:var(--pos,0%) 28%}
-#portrait:after{content:"";position:absolute;inset:0;background:linear-gradient(transparent 62%,var(--wash) 96%)}
 .bio{margin-top:auto;padding:0 26px 26px}
 .idline{gap:13px}
 h1,h2,p{margin:0}
@@ -44,7 +41,7 @@ h1{font-size:36px;font-weight:650;letter-spacing:-1.3px;line-height:1.2}
 nav{gap:6px;border-radius:19px;background:#fff;padding:6px;border:1px solid var(--line)}
 nav button{flex:1;padding:8px 2px;font-weight:600;font-size:14px;gap:5px}
 nav button[aria-pressed=true]{color:var(--accent);background:var(--mist)}
-.avatar{width:30px;height:30px;background-size:410%;background-position:var(--pos) 23%;border-radius:50%;flex:none}
+.avatar{width:30px;height:30px;object-fit:cover;object-position:center top;border-radius:50%;background:var(--mist);flex:none}
 .chat-head{padding:19px 25px;border-bottom:1px solid #eeecec}
 h2{font-size:18px;font-weight:620;letter-spacing:-.35px}
 .clear,.attach{font-size:14px;color:var(--quiet);padding:7px}
@@ -64,6 +61,7 @@ h2{font-size:18px;font-weight:620;letter-spacing:-.35px}
 .entry p{white-space:pre-wrap}
 .entry img,#preview img{border-radius:8px;object-fit:contain;display:block;max-width:100%}
 .entry img{display:inline-block;height:78px;margin:3px}
+.entry .who .avatar{width:26px;height:26px;margin:0;object-fit:cover;border-radius:50%}
 .entry.pending p:empty:after{content:'Думаю…';color:var(--quiet)}
 .entry small{color:var(--quiet)}
 #notice{font-size:13px;margin:3px 22px 12px;border-radius:11px;padding:10px 13px;background:#fff5e8;color:#8f4c1b;overflow-wrap:anywhere}
@@ -85,15 +83,14 @@ dialog{border:none;border-radius:20px;padding:28px;max-width:min(410px,95vw);col
 dialog p{margin:10px 0 22px;color:var(--quiet)}
 dialog form{display:flex;justify-content:end;gap:10px}
 dialog::backdrop{background:#19102066}
-@media(min-height:910px) and (min-width:1000px){#portrait{background-position:var(--pos) 11%}}
-@media(max-width:980px) and (min-width:761px){main{grid-template-columns:37% minmax(0,1fr);gap:12px;height:min(690px,84dvh);min-height:620px}.bio{padding:18px}nav button{flex-direction:column;padding:3px}#portrait{bottom:212px;--size:328%}.idline{gap:8px}#role{font-size:12px;padding:5px 8px}#tagline{font-size:14px}.chat-head{padding:12px 14px}#thread{padding:18px}.suggestions{margin-top:16px}.intro p{font-size:14px}}
+@media(max-width:980px) and (min-width:761px){main{grid-template-columns:37% minmax(0,1fr);gap:12px;height:min(690px,84dvh);min-height:620px}.bio{padding:18px}nav button{flex-direction:column;padding:3px}.idline{gap:8px}#role{font-size:12px;padding:5px 8px}#tagline{font-size:14px}.chat-head{padding:12px 14px}#thread{padding:18px}.suggestions{margin-top:16px}.intro p{font-size:14px}}
 @media(max-width:760px){
  body{width:min(94%,610px);padding-bottom:10px}
  header{height:auto;flex-wrap:wrap;padding:16px 3px;gap:12px}
  .provider{width:100%;gap:5px}.provider select{margin-left:auto;max-width:49vw}
  main{display:flex;flex-direction:column;height:auto;gap:12px}
  .card{border-radius:20px}
- #portrait{display:none}.bio{padding:13px}#tagline{min-height:0;margin:6px 0 12px;font-size:14px}
+ .bio{padding:13px}#tagline{min-height:0;margin:6px 0 12px;font-size:14px}
  h1{font-size:25px}nav button{padding:5px 2px;font-size:13px;flex-direction:column}
  .avatar{width:42px;height:42px}
  .chat{height:max(560px,73dvh)}.chat-head{padding:9px 16px}

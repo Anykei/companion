@@ -12,6 +12,7 @@ import httpx
 from fastapi.testclient import TestClient
 
 import app
+from test_app import IMAGE
 
 BASE = "http://127.0.0.1:8765"
 URL = "/api/profiles"
@@ -37,12 +38,68 @@ class ProfileTests(unittest.TestCase):
 
     def test_defaults(self):
         records = self.client.get(URL).json()
-        self.assertEqual([p["id"] for p in records], ["nika", "rin", "mira"])
-        self.assertEqual([p["style"] for p in records], ["classic", "casual", "fantasy"])
-        self.assertEqual([p["score"] for p in records], [10, 10, 10])
+        ids = ["nika", "rin", "mira", "yoruichi", "blair"]
+        self.assertEqual([p["id"] for p in records], ids)
+        self.assertEqual([p["look"] for p in records], ids)
+        self.assertEqual([p["style"] for p in records], ["classic", "casual", "fantasy", "casual", "classic"])
+        self.assertEqual([p["score"] for p in records], [10] * len(ids))
+        self.assertEqual([p["view"] for p in records], ["3d", "3d", "3d", "3d", "2d"])
         self.assertEqual(set(records[0]), set(
             "id name address tone detail notes hair eyes outfit style accessory motion "
-            "view score level stage auto romance".split()))
+            "view look score level stage auto romance".split()))
+
+    def test_atelier_looks_belong_to_independent_profiles(self):
+        roster = self.client.get("/api/characters").json()
+        self.assertEqual(
+            {person["id"]: {look["id"]: look["animated"] for look in person["looks"]} for person in roster},
+            {
+                "nika": {"nika": True}, "rin": {"rin": True}, "mira": {"mira": True},
+                "yoruichi": {"yoruichi": True, "storm": True, "yoruichi_cat": False},
+                "blair": {"blair": False, "blair_cat": False},
+            },
+        )
+        yoruichi = URL + "/yoruichi"
+        blair = URL + "/blair"
+        reaction = str(uuid4())
+        self.assertEqual(self.vote("warm", reaction, yoruichi), 15)
+        battle = self.client.put(yoruichi, json={"look": "storm", "name": "Йоруичи дома"}).json()
+        self.assertEqual((battle["id"], battle["look"], battle["score"]), ("yoruichi", "storm", 15))
+        self.assertEqual(self.vote("warm", reaction, yoruichi), 15)
+        self.assertEqual(self.client.put(yoruichi, json={"look": "blair_cat", "score": 0}).status_code, 422)
+        cat = self.client.put(yoruichi, json={"look": "yoruichi_cat"}).json()
+        blair_cat = self.client.put(blair, json={"look": "blair_cat", "view": "3d"}).json()
+        self.assertEqual((cat["name"], cat["look"], cat["score"], cat["view"]),
+                         ("Йоруичи дома", "yoruichi_cat", 15, "3d"))
+        self.assertEqual((blair_cat["id"], blair_cat["look"], blair_cat["view"], blair_cat["score"]),
+                         ("blair", "blair_cat", "2d", 10))
+        self.assertEqual(self.vote("less", reaction, blair), 5)
+        with TestClient(app.app, base_url=BASE) as fresh:
+            saved = {profile["id"]: profile for profile in fresh.get(URL).json()}
+            self.assertEqual((saved["yoruichi"]["look"], saved["yoruichi"]["score"]), ("yoruichi_cat", 15))
+            self.assertEqual((saved["blair"]["look"], saved["blair"]["score"]), ("blair_cat", 5))
+        reset = self.client.delete(yoruichi).json()
+        self.assertEqual((reset["look"], reset["score"]), ("yoruichi", 10))
+
+    def test_atelier_chat_uses_profile_ids_and_independent_instructions(self):
+        self.client.put(URL + "/yoruichi", json={"look": "storm", "notes": "Мой запасной маршрут"})
+        self.client.put(URL + "/blair", json={"look": "blair_cat", "notes": "Мои загадки"})
+        instructions = []
+
+        def intercept(req):
+            instructions.append(json.loads(req.content)["messages"][0]["content"])
+            return httpx.Response(200, text="data: [DONE]\n\n")
+
+        with patch.object(app.provider, "llm", lambda _: httpx.AsyncClient(
+                base_url="http://local.invalid/v1/", transport=httpx.MockTransport(intercept))):
+            body = {"model": "demo", "messages": [{"role": "user", "content": "Подскажи следующий шаг"}]}
+            for persona in ("yoruichi", "blair"):
+                self.assertEqual(self.client.post("/api/chat", json=body | {"character": persona}).status_code, 200)
+            self.assertEqual(self.client.post("/api/chat", json=body | {"character": "storm"}).status_code, 422)
+        self.assertEqual(len(instructions), 2)
+        self.assertIn("Мой запасной маршрут", instructions[0])
+        self.assertNotIn("Мои загадки", instructions[0])
+        self.assertIn("Мои загадки", instructions[1])
+        self.assertNotIn("Мой запасной маршрут", instructions[1])
 
     def test_independent_persistent_profiles(self):
         original = self.client.get(URL).json()
@@ -122,7 +179,7 @@ class ProfileTests(unittest.TestCase):
                 base_url="http://local.invalid/v1/", transport=httpx.MockTransport(intercept))):
             r = self.client.post("/api/chat", json={"model": "demo", "character": "nika",
                 "messages": [{"role": "user", "content": "private text"}],
-                "images": ["data:image/png;base64,cHJpdmF0ZSBmaWxl"]})
+                "images": [IMAGE]})
             self.assertEqual(r.status_code, 200)
         instruction = out[0]["messages"][0]["content"]
         for value in ("Алиса", "Андрей", "Люблю головоломки", "Доверие",
@@ -131,7 +188,7 @@ class ProfileTests(unittest.TestCase):
         self.assertNotIn("Ты Ника", instruction)
         self.assertEqual(self.client.get(URL).json()[0]["score"], 60)
         db = (Path(self.home) / "profiles.sqlite3").read_bytes()
-        for value in (b"private text", b"private file", b"cHJpdmF0ZSBmaWxl"):
+        for value in (b"private text", IMAGE.split(",", 1)[1].encode()):
             self.assertNotIn(value, db)
 
 
