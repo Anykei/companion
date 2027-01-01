@@ -13,7 +13,7 @@ use windows::{
             CloseDesktop, DESKTOP_READOBJECTS, GetUserObjectInformationW, OpenInputDesktop,
             UOI_NAME,
         },
-        UI::WindowsAndMessaging::GetForegroundWindow,
+        UI::WindowsAndMessaging::{GA_ROOTOWNER, GetAncestor, GetForegroundWindow},
     },
     core::IInspectable,
 };
@@ -59,10 +59,22 @@ impl GameWindow {
         if unsafe { IsIconic(self.handle()) }.as_bool() {
             return Ok(Some("window_minimized"));
         }
-        if unsafe { GetForegroundWindow() } != self.handle() {
+        let foreground = unsafe { GetForegroundWindow() };
+        if foreground != self.handle() && !self.owns_foreground(foreground) {
             return Ok(Some("window_unfocused"));
         }
         Ok(None)
+    }
+
+    fn owns_foreground(&self, foreground: HWND) -> bool {
+        if foreground.0.is_null()
+            || unsafe { GetAncestor(foreground, GA_ROOTOWNER) } != self.handle()
+        {
+            return false;
+        }
+        let mut pid = 0;
+        let thread = unsafe { GetWindowThreadProcessId(foreground, Some(&mut pid)) };
+        thread != 0 && pid == self.pid
     }
 
     pub fn geometry(&self, size: SizeInt32) -> Option<GameGeometry> {

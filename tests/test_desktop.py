@@ -170,6 +170,12 @@ class DesktopServiceTests(unittest.TestCase):
         self.assertEqual(score(), initial_score)
         self.assertFalse(snapshot["episodes"])
         self.assertTrue(self.mock.generations.empty())
+        text_repeat = dict(self.chat("Мы выиграли матч", character="yoruichi"),
+                           thread_id=str(uuid4()), mode="game")
+        self.assert_terminal(self.events(api.post("/api/chat", json=text_repeat)), text_repeat, "done")
+        after_text = api.get("/api/companions/yoruichi").json()
+        self.assertEqual(after_text["match"], snapshot["match"])
+        self.assertAlmostEqual(after_text["mood"]["v"], snapshot["mood"]["v"], delta=0.01)
 
         second = api.post(match_route, json={
             "thread_id": str(uuid4()), "action": "next", "operation_id": str(uuid4()),
