@@ -14,7 +14,7 @@ const types = {
   '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webp': 'image/webp', '.html': 'text/html', '.json': 'application/json',
 };
 
-function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overlayWalk, gameSupport, gameSelectDelay }) {
+function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overlayWalk, gameSupport, gameInstalled }) {
   let serial = 0;
   let current;
   const callbacks = new Map();
@@ -32,10 +32,11 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
   let sceneResponseLost = false;
   const captures = { sources: [], started: [], delivered: [], crops: [], cancelled: [] };
   const game = {
-    status: { supported: gameSupport, phase: 'idle', revision: 0, count_results: false, profile: 'synthetic' },
-    sources: 0, zoneChecks: [], starts: [], reports: [], configured: [], gestures: [], stopped: 0,
+    status: { supported: gameSupport, phase: 'idle', revision: 0, count_results: false, profile: 'war_thunder', auto_enabled: false },
+    starts: [], reports: [], configured: [], gestures: [], stopped: 0, authorizations: 0, previewRequests: 0, reportsAttempted: 0,
+    installed: gameInstalled || sessionStorage.getItem('fixture-game-identity') === 'verified',
+    epoch: crypto.randomUUID(),
   };
-  let releaseGameSelection;
   let releaseCapture;
   let releaseFirst;
   let releaseLast;
@@ -48,7 +49,8 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
     paint.fillRect(0, 0, width, height);
     return canvas.toDataURL(type);
   };
-  const settings = { character: 'nika', model: 'fixture-vision', overlay_scale: 1, shortcut: '' };
+  const settings = { character: 'nika', model: 'fixture-vision', overlay_scale: 1, shortcut: '',
+    ...JSON.parse(sessionStorage.getItem('fixture-game-settings') ?? '{}') };
   const utterances = [];
   const dismissedUtterances = [];
   const currentMatches = new Map();
@@ -107,6 +109,14 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
     }
     return { ...game.status };
   }
+  function gameCatalog() {
+    return [{
+      id: 'war_thunder', name: 'War Thunder', installed: game.installed,
+      allowed: settings.game_allowed?.includes('war_thunder') ?? false, available: true, scene_ready: false, recording_ready: false,
+    }, {
+      id: 'dota_2', name: 'Dota 2', installed: false, allowed: false, available: false, scene_ready: false, recording_ready: false,
+    }];
+  }
   function recordScene(args) {
     const record = companionRecords.get(args.character);
     const key = args.character;
@@ -133,11 +143,14 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
   window.__companionTest = { profiles, requests, reactions, emit, overlayReady: false, overlay, captures,
     personaWrites, previews, cleared, relationshipResets, companionWrites, companionPreviews, sceneReports, acceptedScenes,
     walking, utterances, dismissedUtterances, game,
-    gameStatus, finishGameSelect: () => releaseGameSelection?.(),
-    gameSignal: (outcome) => gameStatus({
-      diagnostic: { classification: outcome, candidate: outcome, elapsed_ms: 4, contrast: 151, contrast_suitable: true },
-      candidate: game.status.count_results && game.matchId ?
-        { id: crypto.randomUUID(), match_id: game.matchId, outcome, remaining_ms: 4700 } : null,
+    gameStatus,
+    gameFocus: (scene = 'live', outcome = null) => gameStatus({
+      phase: 'watching', game_id: 'war_thunder', auto_scene: scene, reason: null, revision: game.status.revision + 1,
+      diagnostic: { classification: outcome ?? 'clear', candidate: outcome, elapsed_ms: 4 },
+    }),
+    gameBoundary: (kind, outcome = null, matchId = game.matchId ?? null) => gameStatus({
+      auto_candidate: { id: crypto.randomUUID(), game_id: 'synthetic', kind, outcome,
+        epoch: game.epoch, match_id: matchId, remaining_ms: 4700 },
     }),
     captionResult: (value) => { captionResult = value; },
     savedSettings: () => ({ ...settings }),
@@ -231,38 +244,68 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
           return profiles[index];
         }
         case 'get_settings': return { ...settings };
-        case 'update_settings': Object.assign(settings, args.changes); return { ...settings };
+        case 'update_settings':
+          Object.assign(settings, args.changes);
+          if (gameSupport) {
+            const { game_allowed, game_auto_start, game_count_results } = settings;
+            sessionStorage.setItem('fixture-game-settings', JSON.stringify({ game_allowed, game_auto_start, game_count_results }));
+          }
+          return { ...settings };
         case 'get_models': return { models: modelAvailable ? ['fixture-vision'] : [] };
         case 'get_model_capability': return { vision: 'supported' };
         case 'game_session_status': return gameStatus();
-        case 'game_session_sources':
-          game.sources += 1;
-          gameStatus({ phase: 'configuring', revision: game.status.revision + 1, source_name: null });
-          return [{ id: 'temporary-ticket', label: 'Тестовое окно' }];
-        case 'game_session_select': {
-          if (args.sourceId !== 'temporary-ticket') throw new Error('Отсутствует билет окна');
-          if (gameSelectDelay) await new Promise((resolve) => { releaseGameSelection = resolve; });
-          else gameStatus({ phase: 'configuring', revision: game.status.revision + 1, source_name: 'Тестовое окно' });
-          return { width: 600, height: 300, source_name: 'Тестовое окно', preview_data_url: sampleImage(600, 300, 'image/png') };
-        }
-        case 'game_session_probe':
-          game.zoneChecks.push(args);
-          return { classification: 'clear', contrast: 151, contrast_suitable: true, elapsed_ms: 14 };
-        case 'game_session_start':
+        case 'game_auto_catalog': return gameCatalog();
+        case 'game_auto_authorize':
+          game.authorizations += 1;
+          if (args.gameId !== 'war_thunder' || args.executablePath !== 'C:/Fixture/aces.exe') {
+            throw new Error('Игровой клиент не подтверждён.');
+          }
+          game.installed = true;
+          sessionStorage.setItem('fixture-game-identity', 'verified');
+          return gameCatalog();
+        case 'game_auto_start':
           game.starts.push(args);
-          return gameStatus({ phase: 'watching', revision: game.status.revision + 1,
-            profile: args.profile, count_results: false, candidate: null });
+          return gameStatus({ auto_enabled: true, phase: 'idle', revision: game.status.revision + 1,
+            reason: 'waiting_game', count_results: false, candidate: null });
+        case 'game_auto_preview':
+          game.previewRequests += 1;
+          if (!game.status.auto_enabled || game.status.game_id !== 'synthetic') throw new Error('Стенд не активен.');
+          return { data_url: sampleImage(300, 150, 'image/png'), width: 300, height: 150,
+            bounds: { x: 0.2, y: 0.4, width: 0.4, height: 0.2 } };
+        case 'game_match_context':
+          return { epoch: game.epoch, match: currentMatches.get('yoruichi') ?? null };
+        case 'game_auto_configure':
+          game.configured.push(args);
+          if (args.gameId !== 'synthetic' || args.countResults && args.epoch !== game.epoch) return gameStatus();
+          game.matchId = args.countResults ? args.matchId : undefined;
+          return gameStatus({ revision: game.status.revision + 1, count_results: args.countResults, auto_candidate: null });
+        case 'report_auto_game': {
+          game.reportsAttempted += 1;
+          const candidate = game.status.auto_candidate;
+          if (!candidate || candidate.id !== args.candidateId || args.revision !== game.status.revision
+              || (currentMatches.get('yoruichi')?.id ?? null) !== candidate.match_id) return null;
+          game.reports.push(candidate);
+          if (candidate.kind === 'start') {
+            const match = { id: crypto.randomUUID(), game_id: 'synthetic', outcome: null, event_id: null };
+            currentMatches.set('yoruichi', match);
+            return { state: { ...companionRecord('yoruichi'), transition_match_id: match.id }, remaining_ms: candidate.remaining_ms };
+          }
+          const state = recordScene({ character: 'yoruichi', outcome: candidate.outcome, operationId: candidate.id,
+            threadId: args.threadId, matchId: candidate.match_id });
+          return { state, remaining_ms: candidate.remaining_ms };
+        }
         case 'game_session_configure':
           game.configured.push(args);
           game.matchId = args.countResults ? args.matchId : undefined;
           return gameStatus({ revision: game.status.revision + 1, count_results: args.countResults, candidate: null });
         case 'game_session_pause':
-          return gameStatus({ phase: args.paused ? 'paused' : 'watching', revision: game.status.revision + 1,
+          return gameStatus({ phase: args.paused ? 'paused' : game.status.game_id ? 'watching' : 'idle', revision: game.status.revision + 1,
             user_paused: args.paused, reason: args.paused ? 'user_paused' : null, candidate: null });
         case 'game_session_stop':
+        case 'game_auto_stop':
           game.stopped += 1;
-          return gameStatus({ phase: 'idle', revision: game.status.revision + 1, user_paused: false,
-            source_name: null, diagnostic: null, candidate: null, count_results: false });
+          return gameStatus({ auto_enabled: false, phase: 'idle', revision: game.status.revision + 1, user_paused: false,
+            reason: null, game_id: null, auto_scene: null, diagnostic: null, candidate: null, count_results: false });
         case 'report_game_session': {
           const candidate = game.status.candidate;
           if (!candidate || candidate.id !== args.candidateId || candidate.match_id !== args.matchId
@@ -411,7 +454,7 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
 
 async function browserFixture(t, path = '/', { motion = false, reducedMotion = 'no-preference', capture,
   modelAvailable = true, stormFocus = false, overlayWalk = false, controlledClock = false, gameSupport = false,
-  gameSelectDelay = false } = {}) {
+  gameInstalled = true } = {}) {
   const server = createServer(async (req, res) => {
     const path = resolve(dist, `.${req.url === '/' ? '/index.html' : req.url}`);
     if (!path.startsWith(dist + sep)) { res.writeHead(404).end(); return; }
@@ -432,111 +475,179 @@ async function browserFixture(t, path = '/', { motion = false, reducedMotion = '
   const errors = [];
   page.on('pageerror', (error) => errors.push(error));
   const people = stormFocus ? characters : characters.map((person) => ({ ...person, selectable: true }));
-  await page.addInitScript(tauriMock, { people, motion, capture, modelAvailable, stormFocus, overlayWalk, gameSupport, gameSelectDelay });
+  await page.addInitScript(tauriMock, { people, motion, capture, modelAvailable, stormFocus, overlayWalk, gameSupport, gameInstalled });
   await page.goto(`http://127.0.0.1:${server.address().port}${path}`);
   if (path === '/') await page.getByRole('heading', { name: stormFocus ? 'Йоруичи' : 'Ника', exact: true }).waitFor();
   return { page, errors };
 }
 
-async function prepareGameZone(page) {
-  await page.getByRole('button', { name: /^Игровая сессия/ }).click();
-  await page.getByRole('button', { name: 'Выбрать окно', exact: true }).click();
-  await page.getByRole('combobox', { name: 'Источник захвата' }).selectOption('temporary-ticket');
-  await page.getByRole('button', { name: 'Снять кадр', exact: true }).click();
-}
-
-test('game session requires a checked zone and separates diagnostic capture, recording, and comments', { timeout: 30_000 }, async (t) => {
+test('automatic game observation requires permission and separates diagnostics, recording, and comments', { timeout: 30_000 }, async (t) => {
   const { page, errors } = await browserFixture(t, '/', {
     gameSupport: true, modelAvailable: false, motion: true, stormFocus: true,
   });
   page.setDefaultTimeout(6000);
-  await enableCaptions(page);
   await page.getByLabel('Ситуация', { exact: true }).selectOption('rpg');
-  await prepareGameZone(page);
-  const source = page.getByAltText('Предпросмотр выбранного окна');
-  await source.waitFor();
-  const start = page.getByRole('button', { name: 'Начать наблюдение' });
+  await page.getByRole('button', { name: /^Игровая сессия/ }).click();
+  const start = page.getByRole('switch', { name: 'Распознавать игры', exact: true });
   const count = page.getByRole('switch', { name: /^Учитывать результаты/ });
+  const comments = page.getByRole('switch', { name: 'Комментарии в игре' });
+  assert.equal(await start.isChecked(), false);
   assert.equal(await start.isDisabled(), true);
-  assert.equal(await count.isDisabled(), true);
-  const left = page.getByRole('spinbutton', { name: 'Слева' });
-  await left.fill('75');
-  await left.press('Tab');
-  await page.getByRole('button', { name: 'Проверить зону', exact: true }).click();
-  await page.getByText('Достаточный', { exact: true }).waitFor();
-  assert.equal(await page.evaluate(() => localStorage.getItem('companion-lab.game-calibration.v1')), null);
-  await page.getByRole('button', { name: 'Сохранить калибровку' }).click();
-  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('companion-lab.game-calibration.v1')));
-  assert.deepEqual(stored, { synthetic: { language: 'ru', aspect: 2, zone: { x: 0.125, y: 0.4, width: 0.6, height: 0.2 } } });
-  await start.click();
-  await source.waitFor({ state: 'detached' });
   assert.equal(await count.isChecked(), false);
-  assert.equal(await page.getByRole('switch', { name: 'Комментарии в игре' }).isChecked(), false);
-  await page.evaluate(() => window.__companionTest.gameSignal('win'));
-  await page.getByText('Замечена победа', { exact: true }).waitFor();
+  await count.click();
+  await page.waitForFunction(() => window.__companionTest.savedSettings().game_count_results === true);
+  assert.equal(await comments.isChecked(), false);
+  assert.equal(await page.getByRole('switch', { name: /^Анализ сцены локальной моделью/ }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Выбрать окно', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('spinbutton').count(), 0);
+  await page.getByRole('switch', { name: 'Разрешить War Thunder' }).click();
+  assert.equal(await page.getByRole('switch', { name: 'Разрешить Dota 2' }).isDisabled(), true);
+  assert.equal(await page.evaluate(() => window.__companionTest.game.starts.length), 0);
+  await start.click();
+  await page.getByText('Ожидание окна разрешённой игры.', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.__companionTest.game.starts[0]), { allowedGames: ['war_thunder'] });
+  assert.equal(await count.isChecked(), true);
+  await page.evaluate(() => window.__companionTest.gameFocus());
+  await page.getByText('War Thunder · Идёт бой · Локально', { exact: true }).waitFor();
+  await page.evaluate(() => window.__companionTest.gameFocus('result', 'win'));
+  await page.getByText('Диагностический кандидат: победа', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.__companionTest.game.status.count_results), false);
+  await comments.click();
+  await page.waitForFunction(() => window.__companionTest.savedSettings().speech_game === true);
   assert.equal(await page.evaluate(() => window.__companionTest.sceneReports.length), 0);
 
-  await count.click();
-  await page.waitForFunction(() => window.__companionTest.game.configured.at(-1)?.matchId);
-  const binding = await page.evaluate(() => window.__companionTest.game.configured.at(-1).matchId);
-  await page.getByRole('button', { name: 'Рабочий стол', exact: true }).click();
-  await page.waitForFunction(() => window.__companionTest.windowMode === 'desktop');
-  await page.evaluate(() => {
-    const app = window.__companionTest;
-    app.game.gestures.length = 0;
-    app.gameSignal('win');
-  });
-  await page.waitForFunction(() => window.__companionTest.game.configured.at(-1)?.settled === true);
-  await page.evaluate(() => window.__companionTest.gameSignal('win'));
   assert.deepEqual(await page.evaluate(() => {
     const app = window.__companionTest;
-    return {
-      reports: app.game.reports.map(({ matchId }) => matchId), uniqueScenes: app.acceptedScenes.size,
-      captions: app.utterances.length, requests: app.requests.length, gesture: app.game.gestures.includes('wave'),
-      setting: app.savedSettings().speech_game ?? false, mode: app.windowMode,
-    };
-  }), { reports: [binding], uniqueScenes: 1, captions: 0, requests: 0, gesture: false, setting: false, mode: 'desktop' });
+    return [app.game.reportsAttempted, app.game.configured.length, app.utterances.length, app.requests.length];
+  }), [0, 0, 0, 0]);
 
-  await page.evaluate(() => window.__companionTest.emit('companion://mode', { mode: 'panel', interactive: true }));
-  await page.getByRole('button', { name: /^Игровая сессия/ }).click();
-  await page.getByText('Результат замечен, комментарии выключены.', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Пауза', exact: true }).click();
-  await page.getByText('Наблюдение на паузе', { exact: true }).waitFor();
+  await page.getByText('Распознавание на паузе', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Продолжить', exact: true }).click();
-  await page.getByText('Наблюдение включено', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Остановить наблюдение', exact: true }).click();
-  await page.getByText('Наблюдение выключено', { exact: true }).waitFor();
+  await page.getByText('War Thunder · Показан итог · Локально', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Остановить', exact: true }).click();
+  await page.getByText('Распознавание выключено', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Закрыть игровую сессию' }).click();
   assert.equal(await page.getByLabel('Ситуация', { exact: true }).inputValue(), 'rpg');
   assert.equal(await page.evaluate(() => window.__companionTest.game.stopped), 1);
   assert.deepEqual(errors, []);
 });
 
-test('game preparation discards a late preview when closed; manual chat survives unsupported capture', { timeout: 30_000 }, async (t) => {
-  const { page, errors } = await browserFixture(t, '/', { gameSupport: true, gameSelectDelay: true, stormFocus: true });
+test('verified client and explicit autostart persist; revocation stops capture and unsupported hosts keep manual chat', { timeout: 30_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { gameSupport: true, gameInstalled: false, stormFocus: true });
+  page.setDefaultTimeout(6000);
   await page.setViewportSize({ width: 550, height: 520 });
   const gamePage = page.getByRole('button', { name: /^Игровая сессия/ });
   await gamePage.click();
-  await page.getByRole('button', { name: 'Выбрать окно', exact: true }).click();
-  const source = page.getByRole('combobox', { name: 'Источник захвата' });
-  await source.focus();
-  await page.keyboard.press('Escape');
-  await source.waitFor({ state: 'detached' });
-  await page.getByRole('heading', { name: 'Игровая сессия', exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Выбрать окно', exact: true }).click();
-  await source.selectOption('temporary-ticket');
-  await page.getByRole('button', { name: 'Снять кадр', exact: true }).click();
-  await page.getByRole('button', { name: 'Закрыть игровую сессию' }).click();
-  await page.waitForFunction(() => window.__companionTest.game.stopped === 2);
-  await page.evaluate(() => window.__companionTest.finishGameSelect());
+  await page.getByRole('button', { name: 'Разрешить установленный клиент', exact: true }).click();
+  const client = page.getByRole('textbox', { name: 'Путь к исполняемому файлу' });
+  await client.fill('C:/Fixture/browser.exe');
+  await page.getByRole('button', { name: 'Проверить клиент', exact: true }).click();
+  await page.getByText('Игровой клиент не подтверждён.', { exact: true }).waitFor();
+  const allowed = page.getByRole('switch', { name: 'Разрешить War Thunder' });
+  assert.equal(await allowed.isChecked(), false);
+  await client.fill('C:/Fixture/aces.exe');
+  await page.getByRole('button', { name: 'Проверить клиент', exact: true }).click();
+  await client.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => window.__companionTest.savedSettings().game_allowed?.includes('war_thunder'));
+  const autoStart = page.getByRole('switch', { name: 'Распознавать при запуске Companion Lab' });
+  assert.equal(await autoStart.isChecked(), false);
+  await autoStart.click();
+  await page.waitForFunction(() => window.__companionTest.savedSettings().game_auto_start === true);
+  assert.deepEqual(await page.evaluate(() => {
+    const app = window.__companionTest;
+    return [app.game.authorizations, app.game.starts.length, JSON.parse(sessionStorage.getItem('fixture-game-settings'))];
+  }), [2, 0, { game_allowed: ['war_thunder'], game_auto_start: true }]);
+
+  await page.reload();
+  await page.waitForFunction(() => window.__companionTest.game.starts.length === 1);
   await gamePage.click();
-  assert.equal(await page.getByAltText('Предпросмотр выбранного окна').count(), 0);
-  assert.equal(await page.getByRole('button', { name: 'Начать наблюдение' }).isDisabled(), true);
+  await page.getByText('Ожидание окна разрешённой игры.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Проверить клиент заново', exact: true }).click();
+  await client.fill('C:/Fixture/aces.exe');
+  await page.getByRole('button', { name: 'Проверить клиент', exact: true }).click();
+  await page.waitForFunction(() => window.__companionTest.game.starts.length === 2);
+  assert.equal(await autoStart.isChecked(), true);
+  await page.getByRole('button', { name: 'Остановить', exact: true }).click();
+  await page.getByText('Распознавание выключено', { exact: true }).waitFor();
+  await page.waitForFunction(() => window.__companionTest.savedSettings().game_auto_start === false);
+  await page.reload();
+  await gamePage.click();
+  assert.equal(await autoStart.isChecked(), false);
+  assert.equal(await page.evaluate(() => window.__companionTest.game.starts.length), 0);
+  await page.getByRole('switch', { name: 'Распознавать игры', exact: true }).click();
+  await page.getByText('Ожидание окна разрешённой игры.', { exact: true }).waitFor();
+  await allowed.click();
+  await page.getByText('Распознавание выключено', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.__companionTest.game.stopped), 1);
+  assert.equal(await page.getByRole('switch', { name: 'Распознавать игры', exact: true }).isDisabled(), true);
   await page.evaluate(() => window.__companionTest.gameStatus({ supported: false }));
   await gamePage.waitFor({ state: 'detached' });
   await page.getByLabel('Ситуация', { exact: true }).selectOption('game');
   await page.getByRole('button', { name: 'Победа', exact: true }).click();
   await page.getByText('Победа отмечена', { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('isolated diagnostic thumbnail is requested explicitly and leaves the panel on stop', { timeout: 30_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { gameSupport: true, stormFocus: true });
+  page.setDefaultTimeout(6000);
+  await page.getByRole('button', { name: /^Игровая сессия/ }).click();
+  await page.getByRole('switch', { name: 'Разрешить War Thunder' }).waitFor();
+  await page.evaluate(() => window.__companionTest.gameStatus({
+    auto_enabled: true, game_id: 'synthetic', phase: 'watching', auto_scene: 'live',
+  }));
+  const preview = page.getByAltText('Диагностический кадр разрешённой игры');
+  const show = page.getByRole('button', { name: 'Показать найденную рамку' });
+  assert.equal(await preview.count(), 0);
+  assert.equal(await page.evaluate(() => window.__companionTest.game.previewRequests), 0);
+  await show.click();
+  await preview.waitFor();
+  assert.deepEqual(await page.locator('.game-diagnostic-bounds').evaluate(({ style }) => [style.left, style.top, style.width, style.height]),
+    ['20%', '40%', '40%', '20%']);
+  await page.getByRole('button', { name: 'Закрыть кадр' }).click();
+  await preview.waitFor({ state: 'detached' });
+  await show.click();
+  await preview.waitFor();
+  await page.getByRole('button', { name: 'Остановить', exact: true }).click();
+  await preview.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => window.__companionTest.game.previewRequests), 2);
+  assert.deepEqual(errors, []);
+});
+
+test('isolated automatic boundary binds the result while comments stay off in RPG', { timeout: 30_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', {
+    gameSupport: true, modelAvailable: false, motion: true, stormFocus: true,
+  });
+  page.setDefaultTimeout(6000);
+  await enableCaptions(page);
+  await page.getByLabel('Ситуация', { exact: true }).selectOption('rpg');
+  await page.getByRole('button', { name: /^Игровая сессия/ }).click();
+  await page.getByRole('switch', { name: /^Учитывать результаты/ }).click();
+  await page.waitForFunction(() => window.__companionTest.savedSettings().game_count_results === true);
+  await page.evaluate(() => window.__companionTest.gameStatus({ auto_enabled: true, game_id: 'synthetic', phase: 'watching' }));
+  await page.waitForFunction(() => window.__companionTest.game.configured.at(-1)?.matchId === null);
+  assert.equal(await page.evaluate(() => window.__companionTest.game.reports.length), 0);
+
+  await page.getByRole('button', { name: 'Рабочий стол', exact: true }).click();
+  await page.waitForFunction(() => window.__companionTest.windowMode === 'desktop');
+  await page.evaluate(() => window.__companionTest.gameBoundary('start'));
+  await page.waitForFunction(() => Boolean(window.__companionTest.game.configured.at(-1)?.matchId));
+  const matchId = await page.evaluate(() => window.__companionTest.game.configured.at(-1).matchId);
+  await page.evaluate(() => window.__companionTest.gameBoundary('result', 'loss', crypto.randomUUID()));
+  await page.evaluate(() => window.__companionTest.gameBoundary('result', 'win'));
+  await page.waitForFunction(() => window.__companionTest.acceptedScenes.size === 1);
+  await page.evaluate(() => window.__companionTest.gameBoundary('result', 'win'));
+  assert.deepEqual(await page.evaluate(() => {
+    const app = window.__companionTest;
+    return {
+      reports: app.game.reports.map(({ kind, match_id, outcome }) => [kind, match_id, outcome]),
+      attempts: app.game.reportsAttempted,
+      captions: app.utterances.length, requests: app.requests.length, gesture: app.game.gestures.includes('wave'),
+      mode: app.windowMode, score: app.profiles.find(({ id }) => id === 'yoruichi').score,
+    };
+  }), { reports: [['start', null, null], ['result', matchId, 'win']], attempts: 2,
+    captions: 0, requests: 0, gesture: false, mode: 'desktop', score: 10 });
   assert.deepEqual(errors, []);
 });
 

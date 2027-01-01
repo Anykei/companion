@@ -202,7 +202,7 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
           :disabled="!state.profile" @click="closePage(); state.setMode('desktop')">Рабочий стол</button>
         <button class="quiet" type="button" title="Показать героиню поверх окон" :disabled="!state.profile" @click="state.setMode('observe')">Наблюдение</button>
         <button v-if="canObserveGame" class="quiet" type="button" :aria-pressed="page === 'game'" @click="game">
-          Игровая сессия<span v-if="state.gameSession?.phase === 'paused'"> · пауза</span><span v-else-if="state.gameSession?.phase === 'watching'"> · включена</span>
+          Игровая сессия<span v-if="state.gameSession?.auto_enabled && state.gameSession.phase === 'paused'"> · пауза</span><span v-else-if="state.gameSession?.auto_enabled"> · включена</span>
         </button>
         <button class="quiet" type="button" title="Скрыть героиню и панель" @click="state.setMode('hidden')">Скрыть</button>
         <button class="quiet" type="button" :aria-pressed="page === 'system'" @click="system">Настройки</button>
@@ -277,11 +277,15 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
       <ProfileEditor v-else-if="page === 'profile' && draft" v-model="draft" :busy="state.profileBusy" :looks="state.character?.looks"
         @save="persist" @reset-relationship="resetRelationship" @close="closePage" @persona="page = 'persona'" @greet="state.greet(draft)" />
       <GameSession v-else-if="page === 'game' && canObserveGame && state.gameSession" :status="state.gameSession"
+        :allowed-games="state.settings.game_allowed ?? []" :auto-start="Boolean(state.settings.game_auto_start)"
+        :count-results="state.settings.game_count_results === true"
         :speech-game="Boolean(state.settings.speech_game)" :speech-quiet="Boolean(state.settings.speech_quiet)"
         :match-busy="state.sceneBusy" :match-resolution-required="state.matchResolutionRequired"
         :match-notice="state.gameMatchNotice" :set-count-results="state.setGameCountResults"
         :set-speech-game="(enabled) => state.updateSettings({ speech_game: enabled })" :next-match="state.nextMatch"
-        @close="closePage" @status="state.acceptGameSessionStatus" />
+        @close="closePage" @status="state.acceptGameSessionStatus"
+        @allowed-games="(games) => state.updateSettings({ game_allowed: games })"
+        @auto-start="(enabled) => state.updateSettings({ game_auto_start: enabled })" />
       <SystemSettings v-else-if="page === 'system'" :settings="state.settings" :diagnostics="state.diagnostics" :has-model="Boolean(state.model)"
         :vision="state.vision" @close="closePage" @scale="state.updateSettings({ overlay_scale: $event })" @move="state.position"
         @shortcut="state.configureShortcut" @refresh="state.getDiagnostics" @quit="state.quit" @verify="state.verifyVision" @vision="state.markCapability">

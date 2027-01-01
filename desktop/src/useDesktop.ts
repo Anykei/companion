@@ -10,7 +10,7 @@ import { errorText, ipc } from './ipc';
 import type { CaptureKind, CaptureSourceChoice, NativeCapture } from './ipc';
 import { createUtterancePolicy, replyCaption } from './utterance';
 import type {
-  Character, CharacterId, ChatMode, CompanionState, DesktopAction, Diagnostics, Feedback, Framing, GameSessionStatus, MatchEvent, MatchOutcome,
+  Character, CharacterId, ChatMode, CompanionState, DesktopAction, Diagnostics, Feedback, Framing, GameId, GameSessionStatus, MatchEvent, MatchOutcome,
   Mode, ModeEvent, Mood, OverlaySpace, OverlayState, PersonaPolicy, Profile, ProfilePatch, Scenario, Settings, Utterance,
   UtteranceDisposition, UtteranceSource, Vision, WalkAction,
 } from './types';
@@ -79,7 +79,10 @@ export function useDesktop() {
   const sceneBusy = ref(false);
   const gameSession = shallowRef<GameSessionStatus>();
   const gameMatchNotice = ref('');
-  const gameActive = computed(() => gameSession.value?.phase === 'watching' || gameSession.value?.phase === 'paused');
+  const gameActive = computed(() => {
+    const status = gameSession.value;
+    return (!status?.auto_enabled || Boolean(status.game_id)) && (status?.phase === 'watching' || status?.phase === 'paused');
+  });
   const clearing = ref(false);
   const preparing = ref(false);
   const inputBusy = ref(false);
@@ -125,6 +128,8 @@ export function useDesktop() {
   let gameRetry: ReturnType<typeof setTimeout> | undefined;
   let lastGameAttempt: { id: string; attempts: number; finished: boolean } | undefined;
   let boundGameMatch: { id?: string; settled: boolean } | undefined;
+  let autoBinding: { gameId: GameId; epoch: string; matchId: string | null } | undefined;
+  let consideredGameAutostart = false;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let greetingTimer: ReturnType<typeof setTimeout> | undefined;
   let animationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -483,6 +488,12 @@ export function useDesktop() {
       for (const item of existing) applyProfile(item);
       settings.value = visibleSettings(prefs);
       ready = true;
+      if (!consideredGameAutostart) {
+        consideredGameAutostart = true;
+        if (prefs.game_auto_start && prefs.game_allowed?.length && settings.value.character === 'yoruichi') {
+          void ipc.gameAutoStart(prefs.game_allowed).then(acceptGameSessionStatus).catch(() => undefined);
+        }
+      }
       void refreshPolicy(settings.value.character);
       void refreshCompanion(settings.value.character);
     } catch (error) { serviceError.value = errorText(error); }
@@ -694,11 +705,26 @@ export function useDesktop() {
       gameRetry = undefined;
     }
     if (!status.count_results) boundGameMatch = undefined;
-    void submitGameCandidate();
+    if (!status.auto_enabled || status.game_id !== autoBinding?.gameId || !status.count_results) autoBinding = undefined;
+    if (status.auto_enabled) void submitAutoCandidate();
+    else void submitGameCandidate();
   }
 
   async function setGameCountResults(enabled: boolean) {
-    if (!gameActive.value || settings.value.character !== 'yoruichi') return;
+    if (settings.value.character !== 'yoruichi') return;
+    const status = gameSession.value;
+    if (status?.auto_enabled || !gameActive.value) {
+      const saved = updateSettings({ game_count_results: enabled });
+      if (!enabled) {
+        autoBinding = undefined;
+        if (status?.count_results && status.game_id) {
+          acceptGameSessionStatus(await ipc.gameAutoConfigure(false, status.game_id));
+        }
+      }
+      await saved;
+      if (enabled) await syncAutoPermission();
+      return;
+    }
     if (!enabled) {
       acceptGameSessionStatus(await ipc.gameSessionConfigure(false));
       return;
@@ -721,8 +747,34 @@ export function useDesktop() {
     } finally { sceneBusy.value = false; }
   }
 
+  async function syncAutoPermission() {
+    const status = gameSession.value;
+    if (disposed || sceneBusy.value || !settings.value.game_count_results || settings.value.character !== 'yoruichi'
+        || !status?.auto_enabled || status.phase !== 'watching' || status.game_id !== 'synthetic'
+        || status.count_results && autoBinding) return;
+    sceneBusy.value = true;
+    try {
+      const current = await ipc.gameMatchContext();
+      if (disposed || !settings.value.game_count_results || gameSession.value?.revision !== status.revision
+          || settings.value.character !== 'yoruichi') return;
+      if (current.match_resolution_required) {
+        gameMatchNotice.value = 'Разреши текущий матч перед началом автоматического учёта.';
+        return;
+      }
+      const binding = { gameId: status.game_id, epoch: current.epoch, matchId: current.match?.id ?? null };
+      const configured = await ipc.gameAutoConfigure(true, binding.gameId, binding.epoch, binding.matchId);
+      if (configured.count_results && configured.game_id === binding.gameId && settings.value.game_count_results) {
+        autoBinding = binding;
+      }
+      acceptGameSessionStatus(configured);
+    } catch (error) {
+      if (gameSession.value?.revision === status.revision) gameMatchNotice.value = errorText(error);
+    } finally { sceneBusy.value = false; }
+  }
+
   async function syncGameMatch() {
-    if (!gameSession.value?.count_results || settings.value.character !== 'yoruichi' || !match.value?.id) return;
+    if (!gameSession.value?.count_results || gameSession.value.auto_enabled
+        || settings.value.character !== 'yoruichi' || !match.value?.id) return;
     const binding = { id: match.value.id, settled: Boolean(match.value.outcome) };
     if (boundGameMatch?.id === binding.id && boundGameMatch.settled === binding.settled) return;
     boundGameMatch = binding;
@@ -775,6 +827,63 @@ export function useDesktop() {
     } finally { sceneBusy.value = false; }
   }
 
+  async function submitAutoCandidate() {
+    const status = gameSession.value;
+    const candidate = status?.auto_candidate;
+    const binding = autoBinding;
+    if (disposed || sceneBusy.value || !status?.auto_enabled || !status.count_results || status.phase !== 'watching'
+        || !candidate || !binding || settings.value.character !== 'yoruichi' || candidate.remaining_ms <= 0
+        || status.game_id !== candidate.game_id || binding.gameId !== candidate.game_id
+        || binding.epoch !== candidate.epoch || binding.matchId !== (candidate.match_id ?? null)
+        || candidate.kind === 'result' && match.value?.id === binding.matchId && match.value?.outcome) return;
+    if (lastGameAttempt?.id !== candidate.id) {
+      clearTimeout(gameRetry);
+      gameRetry = undefined;
+      lastGameAttempt = { id: candidate.id, attempts: 0, finished: false };
+    }
+    const attempt = lastGameAttempt;
+    if (attempt.finished || attempt.attempts >= 2 || gameRetry) return;
+    attempt.attempts++;
+    sceneBusy.value = true;
+    const received = sceneNow();
+    try {
+      const report = await ipc.reportAutoGame(chat.value.id, status.revision, candidate.id);
+      attempt.finished = true;
+      if (!report || disposed || settings.value.character !== 'yoruichi') return;
+      if (gameSession.value?.revision !== status.revision || autoBinding !== binding) {
+        void refreshCompanion('yoruichi');
+        return;
+      }
+      applyCompanion('yoruichi', report.state);
+      if (candidate.kind === 'start') {
+        const started = report.state.match;
+        if (started?.game_id === binding.gameId && report.state.transition_match_id === started.id
+            && (report.remaining_ms ?? 0) > 0) {
+          autoBinding = { ...binding, matchId: started.id };
+          acceptGameSessionStatus(await ipc.gameAutoConfigure(true, binding.gameId, binding.epoch, started.id, candidate.id));
+          gameMatchNotice.value = 'Начало боя подтверждено.';
+        }
+        return;
+      }
+      const event = report.state.match_event;
+      if (event?.status !== 'recorded' || event.match_id !== binding.matchId) return;
+      gameMatchNotice.value = settings.value.speech_game ? 'Результат замечен.' : 'Результат замечен, комментарии выключены.';
+      const remaining = (report.remaining_ms ?? 0) - (sceneNow() - received);
+      if (remaining > 0) matchReaction(event, sceneNow() - (5000 - Math.min(5000, remaining)), true);
+    } catch {
+      if (disposed || gameSession.value?.revision !== status.revision || !gameSession.value.count_results) return;
+      if (attempt.attempts < 2) {
+        gameRetry = setTimeout(() => {
+          gameRetry = undefined;
+          void submitAutoCandidate();
+        }, 400);
+      } else {
+        attempt.finished = true;
+        gameMatchNotice.value = 'Не удалось подтвердить игровое событие.';
+      }
+    } finally { sceneBusy.value = false; }
+  }
+
   async function nextMatch() {
     const conversation = chat.value;
     const characterId = settings.value.character;
@@ -783,11 +892,19 @@ export function useDesktop() {
     const operationId = nextMatchOperations.get(characterId) ?? newId();
     nextMatchOperations.set(characterId, operationId);
     try {
-      const state = await ipc.companionMatch(characterId, conversation.id, 'next', operationId);
+      const state = await ipc.companionMatch(characterId, conversation.id, 'next', operationId, match.value?.id, true);
       applyCompanion(characterId, state);
+      if (state.transition_status === 'stale' && settings.value.character === characterId) {
+        announce('Текущий матч уже сменился.');
+      }
       if (characterId === 'yoruichi') {
         gameMatchNotice.value = '';
-        await syncGameMatch();
+        if (autoBinding && gameSession.value?.count_results && state.match?.game_id === autoBinding.gameId) {
+          autoBinding = { ...autoBinding, matchId: state.match.id };
+          acceptGameSessionStatus(await ipc.gameAutoConfigure(true, autoBinding.gameId, autoBinding.epoch, autoBinding.matchId));
+        } else {
+          await syncGameMatch();
+        }
       }
       matchOperations.delete(characterId);
       nextMatchOperations.delete(characterId);
@@ -808,6 +925,7 @@ export function useDesktop() {
     }
     else if (action === 'stop_answer') void stop();
     else if (action === 'open_reply') openAnswer();
+    else if (action === 'game_auto_stopped' && settings.value.game_auto_start) void updateSettings({ game_auto_start: false });
   }
 
   function startCompare() {
@@ -1286,7 +1404,14 @@ export function useDesktop() {
     }
   });
   watch([() => match.value?.id, () => match.value?.outcome], () => void syncGameMatch());
-  watch(sceneBusy, (busy) => { if (!busy) void submitGameCandidate(); });
+  watch([() => gameSession.value?.auto_enabled, () => gameSession.value?.phase, () => gameSession.value?.game_id,
+    () => gameSession.value?.count_results, () => settings.value.game_count_results, () => match.value?.id],
+  () => void syncAutoPermission());
+  watch(sceneBusy, (busy) => {
+    if (busy) return;
+    if (gameSession.value?.auto_enabled) void submitAutoCandidate();
+    else void submitGameCandidate();
+  });
   watch([() => chat.value.id, mode], invalidateImages, { flush: 'sync' });
   watch([() => chat.value.id, () => settings.value.character], () => { answerReady.value = undefined; }, { flush: 'sync' });
   watch([sceneLook, () => settings.value.character], async ([look, owner], _, onCleanup) => {

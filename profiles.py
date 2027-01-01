@@ -109,6 +109,10 @@ class WindowGeometry(BaseModel):
     y: StrictInt | None = Field(default=None, ge=-131_072, le=131_072)
 
 
+GameId = Literal["war_thunder", "baldurs_gate_3", "divinity_original_sin", "dota_2", "league_of_legends"]
+GameProfileId = GameId | Literal["synthetic"]
+
+
 class AppSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     character: Literal["nika", "rin", "mira", "yoruichi", "blair"] = "yoruichi"
@@ -120,6 +124,9 @@ class AppSettings(BaseModel):
     speech_quiet: StrictBool = False
     speech_thoughts: StrictBool = True
     speech_corner: Literal["top_left", "top_right", "bottom_left", "bottom_right"] = "top_left"
+    game_allowed: list[GameId] = Field(default_factory=list, max_length=5)
+    game_auto_start: StrictBool = False
+    game_count_results: StrictBool = False
     vision_overrides: dict[ModelName, VisionOverride] = Field(default_factory=dict, max_length=256)
     window: WindowGeometry | None = None
 
@@ -543,8 +550,15 @@ def companion_scene(person, expected, source):
         return _current_version(current, expected) and profile_storage.remember_scene(db, key, current.epoch, source)
 
 
-def companion_match(person, expected, thread, action, operation=None, match_id=None, outcome=None):
-    if not isinstance(thread, UUID) or action not in {"current", "next", "record"}:
+def game_match_context(person):
+    with _connection() as db:
+        snapshot = _relationship_snapshot(db, person)
+        return {"epoch": snapshot.epoch, **profile_storage.match_state(db, person["id"], snapshot.epoch)}
+
+
+def companion_match(person, expected, thread, action, operation=None, match_id=None, outcome=None, *,
+                    game_id=None, expected_epoch=None, check_previous=False):
+    if not isinstance(thread, UUID) or action not in {"current", "next", "auto_next", "record"}:
         raise ValueError("Неверный разговор или действие с матчем.")
     if (action != "current" and not isinstance(operation, UUID)
             or match_id is not None and not isinstance(match_id, UUID)
@@ -553,9 +567,10 @@ def companion_match(person, expected, thread, action, operation=None, match_id=N
     key = person["id"]
     with _connection(write=True) as db:
         current = _relationship_snapshot(db, person)
-        if current.epoch != expected.epoch:
+        if current.epoch != expected.epoch or expected_epoch is not None and current.epoch != expected_epoch:
             raise RevisionConflict("Отношения уже изменились. Обнови состояние матча.")
-        return profile_storage.match_action(db, key, current.epoch, thread, action, operation, match_id, outcome)
+        return profile_storage.match_action(db, key, current.epoch, thread, action, operation, match_id, outcome,
+                                            game_id=game_id, check_previous=check_previous)
 
 
 def relationship_invalidate(person, expected, answer_id, *, now=None):

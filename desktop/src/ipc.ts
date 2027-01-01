@@ -4,8 +4,8 @@ import type { Attachment } from './domain';
 import type { Rectangle } from './image';
 import type {
   Character, CharacterId, ChatEvent, ChatMode, ChatRequest, CompanionPreferences, CompanionPreview,
-  CompanionPreviewOptions, CompanionState, DesktopAction, Diagnostics, Feedback, GameDiagnostic, GamePreview,
-  GameProfile, GameSessionStatus, GameZone, MatchOutcome, MemoryAction, Mode,
+  CompanionPreviewOptions, CompanionState, CurrentMatch, DesktopAction, Diagnostics, Feedback, GameAutoPreview, GameCatalogEntry,
+  GameDiagnostic, GameId, GamePreview, GameProfile, GameSessionStatus, GameZone, MatchOutcome, MemoryAction, Mode,
   ModeEvent, OverlayFrame, OverlaySpace, OverlayState, PersonaPreview, PersonaRecord, Profile, ProfilePatch, ScreenPoint, Settings, Vision,
   Utterance, UtteranceAnchor, UtteranceDisposition, WalkAction, WalkProfilePatch,
 } from './types';
@@ -40,12 +40,24 @@ export const ipc = {
     invoke<CompanionState>('update_companion_memory', { character, revision, action, episodeId }),
   reportScene: (character: CharacterId, threadId: string, operationId: string, outcome: MatchOutcome, matchId?: string) =>
     invoke<CompanionState>('report_companion_scene', { character, threadId, operationId, outcome, matchId }),
-  companionMatch: (character: CharacterId, threadId: string, action: 'current' | 'next', operationId?: string) =>
-    invoke<CompanionState>('companion_match', { character, threadId, action, operationId }),
+  companionMatch: (character: CharacterId, threadId: string, action: 'current' | 'next', operationId?: string,
+    expectedMatchId?: string, checkPrevious = false) =>
+    invoke<CompanionState>('companion_match', { character, threadId, action, operationId, expectedMatchId, checkPrevious }),
   reportGameSession: (threadId: string, revision: number, candidateId: string, matchId: string) =>
     invoke<{ state: CompanionState; remaining_ms: number | null } | null>('report_game_session',
       { threadId, revision, candidateId, matchId }),
   gameSessionStatus: () => invoke<GameSessionStatus>('game_session_status'),
+  gameAutoCatalog: () => invoke<GameCatalogEntry[]>('game_auto_catalog'),
+  gameAutoAuthorize: (gameId: GameId, executablePath: string) =>
+    invoke<GameCatalogEntry[]>('game_auto_authorize', { gameId, executablePath }),
+  gameAutoStart: (allowedGames: GameId[]) => invoke<GameSessionStatus>('game_auto_start', { allowedGames }),
+  gameAutoStop: () => invoke<GameSessionStatus>('game_auto_stop'),
+  gameAutoPreview: () => invoke<GameAutoPreview>('game_auto_preview'),
+  gameMatchContext: () => invoke<{ epoch: string; match?: CurrentMatch | null; match_resolution_required?: boolean }>('game_match_context'),
+  gameAutoConfigure: (countResults: boolean, gameId: GameId, epoch?: string, matchId?: string | null, candidateId?: string) =>
+    invoke<GameSessionStatus>('game_auto_configure', { countResults, gameId, epoch, matchId, candidateId }),
+  reportAutoGame: (threadId: string, revision: number, candidateId: string) =>
+    invoke<{ state: CompanionState; remaining_ms: number | null } | null>('report_auto_game', { threadId, revision, candidateId }),
   gameSessionSources: () => invoke<CaptureSourceChoice[]>('game_session_sources'),
   gameSessionSelect: (sourceId: string) => invoke<GamePreview>('game_session_select', { sourceId }),
   gameSessionProbe: (zone: GameZone, profile: GameProfile) =>

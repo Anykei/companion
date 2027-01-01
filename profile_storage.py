@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 INITIAL_SCORE = 10
 RULES_VERSION = 2
 EPISODE_TTL = timedelta(days=30).total_seconds()
@@ -43,7 +43,7 @@ def _ensure_schema(db, path, characters):
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == SCHEMA_VERSION:
             return
-        if version not in (0, 1, 2, 3, 4):
+        if version not in (0, 1, 2, 3, 4, 5):
             raise sqlite3.DatabaseError("Unsupported Companion Lab schema version")
         existing = db.execute(
             "SELECT 1 FROM sqlite_schema WHERE name IN ('profiles', 'ratings', 'app_settings')"
@@ -56,7 +56,10 @@ def _ensure_schema(db, path, characters):
             _migrate_companion(db)
         if version < 4:
             _migrate_matches(db)
-        _migrate_match_scope(db)
+        if version < 5:
+            _migrate_match_scope(db)
+        db.execute("ALTER TABLE companion_matches ADD COLUMN game_id TEXT")
+        db.execute("ALTER TABLE companion_matches ADD COLUMN automatic_start TEXT")
         db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -270,13 +273,15 @@ def remember_scene(db, key, epoch, source):
 def _match_state(current, unresolved):
     match = None
     if current is not None:
-        identifier, outcome, event_id = current
+        identifier, outcome, event_id, game_id = current
         match = {"id": UUID(identifier), "outcome": outcome, "event_id": UUID(event_id) if event_id else None}
+        if game_id is not None:
+            match["game_id"] = game_id
     return {"match": match, "match_resolution_required": unresolved}
 
 
 def _current_match(db, scope):
-    return db.execute("""SELECT id, outcome, event_id FROM companion_matches
+    return db.execute("""SELECT id, outcome, event_id, game_id FROM companion_matches
         WHERE character=? AND epoch=? AND current=1""", scope).fetchone()
 
 
@@ -289,43 +294,67 @@ def match_state(db, key, epoch):
     return _match_state(_current_match(db, scope), _match_unresolved(db, scope))
 
 
-def match_action(db, key, epoch, thread, action, operation, match_id, outcome):
+def match_action(db, key, epoch, thread, action, operation, match_id, outcome, *,
+                 game_id=None, check_previous=False):
     scope = (key, str(epoch))
     thread, operation, match_id = (str(value) if value is not None else None
                                    for value in (thread, operation, match_id))
 
-    def create_match():
+    def create_match(game=None, automatic_start=None):
         identifier = str(uuid4())
-        db.execute("INSERT INTO companion_matches VALUES (?, ?, ?, ?, 1, NULL, NULL)",
-                   (*scope, thread, identifier))
-        return identifier, None, None
+        db.execute("""INSERT INTO companion_matches
+            (character, epoch, thread, id, current, outcome, event_id, game_id, automatic_start)
+            VALUES (?, ?, ?, ?, 1, NULL, NULL, ?, ?)""",
+                   (*scope, thread, identifier, game, automatic_start))
+        return identifier, None, None, game
 
     current = _current_match(db, scope)
     unresolved = _match_unresolved(db, scope)
-    if current is None and not unresolved and action != "next":
+    if current is None and not unresolved and (action == "current" or action == "record" and game_id is None):
         current = create_match()
 
     def result(event=None, status=None):
         value = _match_state(current, unresolved)
         if status is not None:
-            identifier, deciding, source = event or (match_id, None, None)
+            identifier, deciding, source = (event or (match_id, None, None))[:3]
             value["match_event"] = {"status": status, "match_id": UUID(identifier) if identifier else None, "outcome": deciding,
                                     "event_id": UUID(source) if source else None}
         return value
 
     if action == "current":
         return result()
-    delivered = db.execute("""SELECT o.action, m.id, m.outcome, m.event_id
+    delivered = db.execute("""SELECT o.action, m.id, m.outcome, m.event_id, m.game_id, m.automatic_start
         FROM companion_match_operations o JOIN companion_matches m
         ON (o.character, o.epoch, o.match)=(m.character, m.epoch, m.id)
         WHERE o.character=? AND o.epoch=? AND o.id=?""", (*scope, operation)).fetchone()
     old_operation = db.execute("""SELECT 1 FROM companion_scenes
           WHERE character=? AND source=?""", (key, operation)).fetchone()
+    if action == "auto_next":
+        if delivered is not None:
+            valid = delivered[0] == "next" and delivered[4] == game_id and delivered[5] == operation
+            return result() | {"transition_status": "duplicate" if valid else "stale",
+                               "transition_match_id": UUID(delivered[1]) if valid else None}
+        if unresolved or old_operation is not None or match_id != (current[0] if current else None):
+            return result() | {"transition_status": "unresolved" if unresolved else "stale"}
+        if current and current[3] == game_id and current[1] is None:
+            claimed = db.execute("""UPDATE companion_matches SET automatic_start=?
+                WHERE (character, epoch, id)=(?, ?, ?) AND automatic_start IS NULL""",
+                                 (operation, *scope, current[0])).rowcount
+            if not claimed:
+                return result() | {"transition_status": "stale"}
+        else:
+            db.execute("UPDATE companion_matches SET current=0 WHERE character=? AND epoch=? AND current=1", scope)
+            current = create_match(game_id, operation)
+        db.execute("INSERT INTO companion_match_operations VALUES (?, ?, ?, ?, 'next')", (*scope, operation, current[0]))
+        return result() | {"transition_status": "recorded", "transition_match_id": UUID(current[0])}
+
     if action == "next":
         if delivered is None and old_operation is None:
+            if check_previous and match_id != (current[0] if current else None):
+                return result() | {"transition_status": "stale"}
             db.execute("UPDATE companion_matches SET current=0 WHERE character=? AND epoch=? AND current=1", scope)
             db.execute("DELETE FROM companion_match_resolution WHERE character=? AND epoch=?", scope)
-            current = create_match()
+            current = create_match(current[3] if current else None)
             unresolved = False
             db.execute("INSERT INTO companion_match_operations VALUES (?, ?, ?, ?, 'next')",
                        (*scope, operation, current[0]))
@@ -333,13 +362,15 @@ def match_action(db, key, epoch, thread, action, operation, match_id, outcome):
 
     if delivered is not None:
         previous_action, *previous = delivered
-        if previous_action != "record":
+        if previous_action != "record" or game_id is not None and (game_id != previous[3] or match_id != previous[0]):
             return result(current, "stale")
         status = "duplicate" if previous[1] == outcome else "conflict" if previous[1] else "stale"
         return result(previous, status)
     if unresolved:
         remember_scene(db, key, epoch, operation)
         return result(status="unresolved")
+    if game_id is not None and (current is None or game_id != current[3] or match_id != current[0]):
+        return result(current, "stale")
     if old_operation is not None or match_id not in (None, current[0]):
         remember_scene(db, key, epoch, operation)
         return result(current, "stale")
@@ -350,7 +381,7 @@ def match_action(db, key, epoch, thread, action, operation, match_id, outcome):
     source = str(uuid4())
     db.execute("UPDATE companion_matches SET outcome=?, event_id=? WHERE character=? AND epoch=? AND id=?",
                (outcome, source, *scope, current[0]))
-    current = current[0], outcome, source
+    current = current[0], outcome, source, current[3]
     return result(current, "recorded")
 
 

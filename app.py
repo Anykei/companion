@@ -198,14 +198,20 @@ class CompanionScene(BaseModel):
     operation_id: UUID
     match_id: UUID | None = None
     outcome: Outcome
-    source: Literal["manual", "window"] = "manual"
+    source: Literal["manual", "window", "auto_window"] = "manual"
+    game_id: profiles.GameProfileId | None = None
+    expected_epoch: UUID | None = None
 
 
 class CompanionMatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     thread_id: UUID
-    action: Literal["current", "next"]
+    action: Literal["current", "next", "auto_next"]
     operation_id: UUID | None = None
+    match_id: UUID | None = None
+    expected_epoch: UUID | None = None
+    game_id: profiles.GameProfileId | None = None
+    check_previous: bool = Field(default=False, strict=True)
 
 
 class CompanionPreview(BaseModel):
@@ -313,17 +319,31 @@ async def update_companion_memory(request: Request, key: str, data: CompanionMem
 
 @common_routes.post("/api/companions/{key}/scene")
 async def report_companion_scene(request: Request, key: str, data: CompanionScene):
-    if data.source == "window" and (key != "yoruichi" or data.match_id is None):
+    if data.source != "manual" and (key != "yoruichi" or data.match_id is None):
         raise HTTPException(422, "Для наблюдения нужен подтверждённый матч Йоруичи.")
+    if data.source == "auto_window" and (data.game_id is None or data.expected_epoch is None):
+        raise HTTPException(422, "Автоматическому исходу нужны игра и эпоха матча.")
     return await request.app.state.personas.report_scene(
-        character(key), data.thread_id, data.operation_id, data.outcome, data.match_id)
+        character(key), data.thread_id, data.operation_id, data.outcome, data.match_id,
+        game_id=data.game_id if data.source == "auto_window" else None,
+        expected_epoch=data.expected_epoch if data.source == "auto_window" else None)
+
+
+@common_routes.get("/api/companions/{key}/game-context")
+def game_match_context(key: str):
+    return profiles.game_match_context(character(key))
 
 
 @common_routes.post("/api/companions/{key}/match")
 async def manage_companion_match(request: Request, key: str, data: CompanionMatch):
-    if data.action == "next" and data.operation_id is None:
+    if data.action in {"next", "auto_next"} and data.operation_id is None:
         raise HTTPException(422, "Требуется идентификатор перехода к следующему матчу.")
-    return await request.app.state.personas.manage_match(character(key), data.thread_id, data.action, data.operation_id)
+    if data.action == "auto_next" and (key != "yoruichi" or data.game_id is None or data.expected_epoch is None):
+        raise HTTPException(422, "Автоматическому началу нужны игра и эпоха Йоруичи.")
+    return await request.app.state.personas.manage_match(
+        character(key), data.thread_id, data.action, data.operation_id, data.match_id,
+        game_id=data.game_id if data.action == "auto_next" else None,
+        expected_epoch=data.expected_epoch, check_previous=data.check_previous)
 
 
 @common_routes.post("/api/companions/{key}/preview")

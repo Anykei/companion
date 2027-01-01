@@ -32,6 +32,16 @@ export interface PersonaPreview { system: string; policy: PersonaPolicy }
 export type Scenario = 'compare' | 'try' | 'rescue' | 'choose' | 'improvise' | 'joke';
 export type MatchOutcome = 'win' | 'loss';
 export type GameProfile = 'synthetic' | 'war_thunder';
+export type GameId = GameProfile | 'baldurs_gate_3' | 'divinity_original_sin' | 'dota_2' | 'league_of_legends';
+export type GameAutoScene = 'menu' | 'start' | 'live' | 'result' | 'replay' | 'unknown';
+export interface GameSceneAdvisor {
+  describe(input: { game: GameId; scene: GameAutoScene; confirmedCrops: readonly Blob[] },
+    signal: AbortSignal): Promise<{ description: string; visibleEvidence: string[]; uncertain: boolean }>;
+}
+export interface GameCatalogEntry {
+  id: GameId; name: string; installed: boolean; allowed: boolean; scene_ready: boolean;
+  recording_ready: boolean; available: boolean; reason?: string | null;
+}
 export interface GameZone { x: number; y: number; width: number; height: number }
 export interface GameDiagnostic {
   classification: 'clear' | 'win' | 'loss' | 'unknown';
@@ -42,7 +52,12 @@ export interface GameDiagnostic {
   candidate?: MatchOutcome | null;
 }
 export interface GamePreview { source_name: string; width: number; height: number; preview_data_url: string }
+export interface GameAutoPreview { width: number; height: number; data_url: string; bounds?: GameZone | null }
 export interface GameCandidate { id: string; match_id: string; outcome: MatchOutcome; remaining_ms: number }
+export interface AutoGameCandidate {
+  id: string; game_id: GameId; kind: 'start' | 'result'; epoch: string;
+  match_id?: string | null; outcome?: MatchOutcome | null; remaining_ms: number;
+}
 export interface GameSessionStatus {
   supported: boolean;
   phase: 'idle' | 'configuring' | 'watching' | 'paused';
@@ -54,6 +69,11 @@ export interface GameSessionStatus {
   revision: number;
   diagnostic?: GameDiagnostic | null;
   candidate?: GameCandidate | null;
+  auto_enabled?: boolean;
+  game_id?: GameId | null;
+  auto_scene?: GameAutoScene | null;
+  auto_bounds?: GameZone | null;
+  auto_candidate?: AutoGameCandidate | null;
 }
 export type CompanionMoodName = 'steady' | 'joy' | 'warm' | 'focus' | 'low';
 export type EpisodeEmotion = 'relief' | 'joy' | 'interest' | 'respect';
@@ -95,9 +115,11 @@ export interface CompanionState {
   match?: CurrentMatch | null;
   match_resolution_required?: boolean;
   match_event?: MatchEvent;
+  transition_status?: 'recorded' | 'duplicate' | 'stale' | 'unresolved';
+  transition_match_id?: string | null;
 }
 
-export interface CurrentMatch { id: string; outcome: MatchOutcome | null; event_id: string | null }
+export interface CurrentMatch { id: string; outcome: MatchOutcome | null; event_id: string | null; game_id?: GameId }
 export interface MatchEvent {
   status: 'recorded' | 'duplicate' | 'conflict' | 'stale' | 'unresolved';
   match_id: string | null;
@@ -241,6 +263,9 @@ export interface Settings {
   shortcut: string;
   speech_mode?: 'gesture' | 'speech';
   speech_game?: boolean;
+  game_allowed?: GameId[];
+  game_auto_start?: boolean;
+  game_count_results?: boolean;
   speech_quiet?: boolean;
   speech_thoughts?: boolean;
   speech_corner?: SpeechCorner;
@@ -248,7 +273,7 @@ export interface Settings {
 }
 
 export type SpeechCorner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right';
-export type DesktopAction = 'victory' | 'defeat' | 'next_match' | 'quiet' | 'stop_utterance' | 'stop_answer' | 'open_reply';
+export type DesktopAction = 'victory' | 'defeat' | 'next_match' | 'quiet' | 'stop_utterance' | 'stop_answer' | 'open_reply' | 'game_auto_stopped';
 export type UtteranceSource = { kind: 'match' | 'preview'; eventId: string } | { kind: 'reply' | 'thought'; requestId: string };
 export interface Utterance {
   utteranceId: string;

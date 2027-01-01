@@ -2,6 +2,7 @@
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import errno
 import json
 from io import BytesIO
@@ -184,6 +185,58 @@ class DesktopServiceTests(unittest.TestCase):
             stale = api.post(scene_route, json=data).json()
             self.assertEqual(stale["match_event"]["status"], status)
             self.assertEqual(stale["match"], second)
+
+    def test_auto_round_binds_its_game_and_epoch_with_atomic_expected_match(self):
+        api = self.start_service()
+        root = "/api/companions/yoruichi"
+        context = api.get(root + "/game-context").json()
+        self.assertIsNone(context["match"])
+        self.assertIsNone(api.get(root + "/game-context").json()["match"])
+        thread = str(uuid4())
+        first = {"thread_id": thread, "operation_id": str(uuid4()), "action": "auto_next",
+                 "game_id": "synthetic", "expected_epoch": context["epoch"], "match_id": None}
+        opened = api.post(root + "/match", json=first).json()
+        self.assertEqual(opened["transition_status"], "recorded")
+        self.assertEqual(opened["match"]["game_id"], "synthetic")
+        replay = api.post(root + "/match", json=first).json()
+        self.assertEqual(replay["transition_status"], "duplicate")
+        self.assertEqual(replay["transition_match_id"], opened["match"]["id"])
+
+        outcome = {"thread_id": thread, "operation_id": str(uuid4()), "outcome": "win",
+                   "source": "auto_window", "expected_epoch": context["epoch"], "match_id": opened["match"]["id"]}
+        self.assertEqual(api.post(root + "/scene", json=outcome).status_code, 422)
+        wrong = api.post(root + "/scene", json=dict(outcome, game_id="war_thunder")).json()
+        self.assertEqual(wrong["match_event"]["status"], "stale")
+        self.assertIsNone(wrong["match"]["outcome"])
+        self.assertEqual(api.post(root + "/scene", json=dict(outcome, game_id="synthetic", expected_epoch=str(uuid4()))).status_code, 409)
+        recorded = api.post(root + "/scene", json=dict(outcome, game_id="synthetic")).json()
+        self.assertEqual(recorded["match_event"]["status"], "recorded")
+        manual = {"thread_id": thread, "operation_id": str(uuid4()), "action": "next",
+                  "match_id": opened["match"]["id"], "check_previous": True}
+        following = dict(first, operation_id=str(uuid4()), match_id=opened["match"]["id"])
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            results = list(workers.map(lambda data: api.post(root + "/match", json=data).json(), [manual, following]))
+        self.assertEqual(len({result["match"]["id"] for result in results}), 1)
+        self.assertEqual([result.get("transition_status") for result in results].count("stale"), 1)
+        self.assertIsNone(results[0]["match"]["outcome"])
+        self.assertTrue(self.mock.generations.empty())
+
+    def test_auto_migration_keeps_an_unclassified_match_in_the_version_five_backup(self):
+        api = self.start_service()
+        match = api.post("/api/companions/yoruichi/match", json={
+            "thread_id": str(uuid4()), "action": "current",
+        }).json()["match"]
+        path = self.sidecar.data / "profiles.sqlite3"
+        self.assertEqual(self.sidecar.stop(), 0)
+        with closing(sqlite3.connect(path)) as old, old:
+            old.execute("ALTER TABLE companion_matches DROP COLUMN automatic_start")
+            old.execute("ALTER TABLE companion_matches DROP COLUMN game_id")
+            old.execute("PRAGMA user_version=5")
+        restored = self.start_service().get("/api/companions/yoruichi/game-context").json()
+        self.assertEqual(restored["match"], match)
+        with closing(sqlite3.connect(path.with_suffix(".sqlite3.v5.bak"))) as backup:
+            self.assertEqual(backup.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(backup.execute("SELECT id FROM companion_matches WHERE current=1").fetchone()[0], match["id"])
 
     def test_completed_chat_feedback_retry_and_private_data(self):
         api = self.start_service()
@@ -368,7 +421,7 @@ class DesktopServiceTests(unittest.TestCase):
         self.assertEqual(profiles[2]["look"], "mira")
         self.assertEqual(backup.read_bytes(), snapshot)
         with sqlite3.connect(database) as upgraded:
-            self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 6)
             self.assertEqual(upgraded.execute(
                 "SELECT score, base_score FROM relationships WHERE character='mira'"
             ).fetchone(), (65, 65))

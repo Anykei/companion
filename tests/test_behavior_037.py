@@ -128,7 +128,7 @@ class Behavior037Tests(IsolatedAsyncioTestCase):
         self.assertEqual(replay["match_event"]["status"], "stale")
         self.assertIsNone(replay["match"]["outcome"])
         with closing(sqlite3.connect(database)) as upgraded:
-            self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], profile_storage.SCHEMA_VERSION)
             retained = upgraded.execute("""SELECT id, outcome, event_id FROM companion_matches
                 WHERE character='yoruichi' AND current=0""").fetchall()
         self.assertCountEqual(retained, [(str(match), outcome, str(source)) for match, outcome, source in old])

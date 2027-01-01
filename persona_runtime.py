@@ -380,32 +380,32 @@ class PersonaRuntime:
             profile, _, _ = await self._read(person, scene)
             return self._companion_state(scene, profile)
 
-    async def _match(self, person, snapshot, thread, action, operation=None, match_id=None, outcome=None):
+    async def _match(self, person, snapshot, thread, action, operation=None, match_id=None, outcome=None, **context):
         try:
             return await run_in_threadpool(profiles.companion_match, person, snapshot, thread, action,
-                                           operation, match_id, outcome)
+                                           operation, match_id, outcome, **context)
         except profiles.RevisionConflict as error:
             raise HTTPException(409, str(error)) from None
 
-    async def _outcome(self, scene, person, snapshot, thread, operation, kind, match_id):
-        result = await self._match(person, snapshot, thread, "record", operation, match_id, kind)
+    async def _outcome(self, scene, person, snapshot, thread, operation, kind, match_id, **context):
+        result = await self._match(person, snapshot, thread, "record", operation, match_id, kind, **context)
         event = result["match_event"]
         if event["status"] == "recorded":
             scene.arc.scene(event["event_id"], kind)
         return result
 
-    async def report_scene(self, person, thread, operation, kind, match_id=None):
+    async def report_scene(self, person, thread, operation, kind, match_id=None, **context):
         scene = self.scene(person["id"])
         async with scene.lock:
             profile, _, snapshot = await self._read(person, scene)
-            match = await self._outcome(scene, person, snapshot, thread, operation, kind, match_id)
+            match = await self._outcome(scene, person, snapshot, thread, operation, kind, match_id, **context)
             return self._companion_state(scene, profile) | match
 
-    async def manage_match(self, person, thread, action, operation):
+    async def manage_match(self, person, thread, action, operation, match_id=None, **context):
         scene = self.scene(person["id"])
         async with scene.lock:
             profile, _, snapshot = await self._read(person, scene)
-            match = await self._match(person, snapshot, thread, action, operation)
+            match = await self._match(person, snapshot, thread, action, operation, match_id, **context)
             return self._companion_state(scene, profile) | match
 
     async def preview_companion(self, person, options):

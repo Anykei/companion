@@ -262,7 +262,7 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(old.execute("PRAGMA user_version").fetchone()[0], 1)
             self.assertEqual(old.execute("SELECT applied FROM ratings").fetchone()[0], 5)
         with closing(sqlite3.connect(self.database)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
             self.assertNotIn("score", json.loads(db.execute("SELECT settings FROM profiles").fetchone()[0]))
             self.assertEqual(db.execute("SELECT COUNT(*) FROM relationship_journal").fetchone()[0], 0)
 
