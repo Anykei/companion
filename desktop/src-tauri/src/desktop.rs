@@ -24,6 +24,10 @@ use tokio_util::sync::CancellationToken;
 
 #[path = "capture.rs"]
 mod capture;
+#[path = "game_detector.rs"]
+mod game_detector;
+#[path = "game_session.rs"]
+pub(crate) mod game_session;
 #[path = "utterance.rs"]
 mod utterance;
 #[path = "walk.rs"]
@@ -86,6 +90,7 @@ struct Desktop {
     shortcut: Mutex<ShortcutStatus>,
     shortcut_update: tokio::sync::Mutex<()>,
     capture: capture::CaptureState,
+    game: game_session::GameState,
     shutdown: CancellationToken,
     geometry_ready: AtomicBool,
     geometry_revision: AtomicU64,
@@ -411,6 +416,11 @@ fn show_observation(app: &AppHandle, main: &WebviewWindow) -> Result<(), &'stati
 
 fn set_mode(app: &AppHandle, mode: Mode, restore: bool) -> Result<WindowMode, String> {
     let state = app.state::<Desktop>();
+    if mode == Mode::Hidden {
+        game_session::stop(app, None);
+    } else if mode != Mode::Panel {
+        game_session::discard_configuration(app);
+    }
     if !restore && !state.capture.is_running() && matches!(mode, Mode::Observe | Mode::Desktop) {
         let current = {
             let window = state.window.lock().unwrap();
@@ -844,7 +854,7 @@ fn toggle_from_system(app: &AppHandle) {
 }
 
 fn menu_action(app: &AppHandle, id: &str) {
-    if utterance::menu_action(app, id) {
+    if utterance::menu_action(app, id) || game_session::menu_action(app, id) {
         return;
     }
     let action = match id {
@@ -891,6 +901,7 @@ fn install_menu(app: &AppHandle) -> tauri::Result<()> {
         tray_menu.append(item)?;
     }
     tray_menu.append(&reply)?;
+    game_session::configure_tray(app, &tray_menu)?;
     tray_menu.append(&quit)?;
     #[cfg(target_os = "macos")]
     {
@@ -925,11 +936,12 @@ fn install_menu(app: &AppHandle) -> tauri::Result<()> {
     *app.state::<Desktop>().reply_menu.lock().unwrap() = Some(reply);
     app.on_menu_event(|app, event| menu_action(app, event.id().as_ref()));
     if let Some(icon) = app.default_window_icon().cloned() {
-        let _ = TrayIconBuilder::with_id("companion")
+        let tray = TrayIconBuilder::with_id("companion")
             .icon(icon)
             .tooltip("Companion Lab")
             .menu(&tray_menu)
             .build(app);
+        game_session::tray_installed(app, tray.is_ok());
     }
     Ok(())
 }
@@ -1087,6 +1099,7 @@ pub fn run() {
             ipc::set_companion_preferences,
             ipc::update_companion_memory,
             ipc::report_companion_scene,
+            ipc::report_game_session,
             ipc::companion_match,
             ipc::preview_companion,
             ipc::get_models,
@@ -1120,6 +1133,14 @@ pub fn run() {
             capture::capture_sources,
             capture::capture_crop,
             capture::capture_cancel,
+            game_session::game_session_status,
+            game_session::game_session_sources,
+            game_session::game_session_select,
+            game_session::game_session_probe,
+            game_session::game_session_start,
+            game_session::game_session_configure,
+            game_session::game_session_pause,
+            game_session::game_session_stop,
             configure_shortcut,
             quit_app
         ])
@@ -1215,6 +1236,7 @@ pub fn run() {
             utterance::clear(handle);
             state.shutdown.cancel();
             state.capture.invalidate();
+            game_session::stop(handle, None);
             #[cfg(target_os = "linux")]
             state.portal_shortcut.lock().unwrap().take();
             let app = handle.clone();
@@ -1230,6 +1252,9 @@ pub fn run() {
                 let desktop = app.state::<Desktop>();
                 let _ =
                     tokio::time::timeout(Duration::from_secs(7), desktop.capture.wait_until_idle())
+                        .await;
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(7), game_session::wait_until_idle(&app))
                         .await;
                 app.state::<Desktop>()
                     .ready_to_exit

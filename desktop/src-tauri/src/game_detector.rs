@@ -95,6 +95,7 @@ const MIN_SECOND_PLACE_MARGIN: f32 = 0.08;
 pub(super) struct Reading {
     pub(super) classification: Classification,
     pub(super) contrast: Option<u8>,
+    pub(super) contrast_suitable: Option<bool>,
 }
 
 struct GlyphMask {
@@ -134,11 +135,13 @@ impl GlyphMask {
 /// This profile recognises the complete heading on the supplied synthetic test stand.
 /// It performs no general OCR and is never applied to the experimental game profile.
 pub(super) fn classify_bgra(width: u32, height: u32, stride: usize, pixels: &[u8]) -> Reading {
-    let (mask, contrast) = extract_mask(width as usize, height as usize, stride, pixels, true);
+    let (mask, contrast, contrast_suitable) =
+        extract_mask(width as usize, height as usize, stride, pixels, true);
     let classification = mask.as_ref().map_or(Classification::Unknown, classify_mask);
     Reading {
         classification,
         contrast,
+        contrast_suitable,
     }
 }
 
@@ -186,7 +189,7 @@ fn extract_mask(
     stride: usize,
     pixels: &[u8],
     bgra: bool,
-) -> (Option<GlyphMask>, Option<u8>) {
+) -> (Option<GlyphMask>, Option<u8>, Option<bool>) {
     if width < 60
         || height < 18
         || height > MAX_PIXELS / width
@@ -197,7 +200,7 @@ fn extract_mask(
             .and_then(|n| n.checked_add(width * 4))
             .is_some_and(|len| len <= pixels.len())
     {
-        return (None, None);
+        return (None, None, None);
     }
 
     let mut tones = Vec::with_capacity(width * height);
@@ -216,11 +219,11 @@ fn extract_mask(
     let background = percentile(&histogram, tones.len(), 40);
     let contrast = percentile(&histogram, tones.len(), 99).saturating_sub(background);
     if background >= 85 || contrast < MIN_CONTRAST {
-        return (None, Some(contrast));
+        return (None, Some(contrast), Some(false));
     }
     let threshold = background.saturating_add((u16::from(contrast) * 55 / 100).max(44) as u8);
     let mask = normalized_text(width, height, &tones, threshold);
-    (mask, Some(contrast))
+    (mask, Some(contrast), Some(true))
 }
 
 fn normalized_text(width: usize, height: usize, tones: &[u8], threshold: u8) -> Option<GlyphMask> {
@@ -318,7 +321,7 @@ fn templates() -> &'static [(Classification, GlyphMask)] {
                 let frame =
                     image::imageops::crop_imm(&sheet, 0, entry.y, entry.width, entry.height)
                         .to_image();
-                let (mask, _) = extract_mask(
+                let (mask, ..) = extract_mask(
                     entry.width as usize,
                     entry.height as usize,
                     entry.width as usize * 4,
@@ -447,6 +450,10 @@ mod tests {
         assert_eq!(
             classify_bgra(660, 120, usize::MAX, &[0; 4096]).contrast,
             None
+        );
+        assert_eq!(
+            classify_bgra(110, 20, 440, &[0; 8800]).contrast_suitable,
+            Some(false)
         );
         let mut detector = Detector::default();
         use Classification::*;

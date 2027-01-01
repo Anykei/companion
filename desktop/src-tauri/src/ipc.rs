@@ -3,7 +3,7 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Mutex, time::Duration};
-use tauri::{State, ipc::Channel};
+use tauri::{Manager, State, WebviewWindow, ipc::Channel};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -399,6 +399,30 @@ pub async fn report_companion_scene(
     if let Some(id) = &match_id { uuid(id)?; }
     service.connection().await?.json(Method::POST, &format!("/api/companions/{}/scene", character.id()),
         &[], Some(&json!({"thread_id": thread_id, "operation_id": operation_id, "outcome": outcome, "match_id": match_id}))).await
+}
+
+#[tauri::command]
+pub async fn report_game_session(
+    window: WebviewWindow, service: State<'_, Service>, thread_id: String,
+    revision: u64, candidate_id: String, match_id: String,
+) -> Result<Option<Value>, String> {
+    if window.label() != "main" {
+        return Err("Исход игрового сеанса доступен только в панели.".into());
+    }
+    let thread_id = uuid(&thread_id)?;
+    let match_id = uuid(&match_id)?;
+    uuid(&candidate_id)?;
+    let connection = service.connection().await?;
+    let app = window.app_handle();
+    let Some(claim) = crate::desktop::game_session::claim(app, revision, &candidate_id, match_id) else {
+        return Ok(None);
+    };
+    let state: Value = connection.json(Method::POST, "/api/companions/yoruichi/scene", &[], Some(&json!({
+        "thread_id": thread_id, "operation_id": claim.operation_id,
+        "outcome": claim.outcome, "match_id": match_id, "source": "window",
+    }))).await?;
+    let remaining_ms = crate::desktop::game_session::remaining_ms(app, revision, &candidate_id, match_id);
+    Ok(Some(json!({ "state": state, "remaining_ms": remaining_ms })))
 }
 
 #[derive(Deserialize, Serialize)]

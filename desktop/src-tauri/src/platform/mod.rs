@@ -12,7 +12,7 @@ mod adapter;
 mod adapter;
 
 #[cfg(windows)]
-pub use adapter::{Candidate, list_sources};
+pub use adapter::{Candidate, GameCapture, GameGeometry, GameWindow, game_preview, list_sources};
 #[cfg(target_os = "linux")]
 pub use adapter::{PortalShortcut, bind_portal_shortcut};
 pub use adapter::{capture_info, capture_once, session_description, wayland};

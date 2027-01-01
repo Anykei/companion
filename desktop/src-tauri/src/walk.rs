@@ -1,4 +1,4 @@
-use super::{Desktop, Mode, WindowState, overlay_window, refresh_overlay_revision, set_mode, utterance};
+use super::{Desktop, Mode, WindowState, game_session, overlay_window, refresh_overlay_revision, set_mode, utterance};
 use crate::platform;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,6 +10,7 @@ const NOT_DESKTOP: &str = "Перемещение доступно в режим
 const STALE: &str = "Положение героини или текущая сцена изменились.";
 const UNSUPPORTED: &str = "В этом сеансе недоступен нативный ввод по силуэту.";
 const STALE_AFTER: Duration = Duration::from_millis(900);
+const GAME_BUSY: &str = "Прогулка доступна после остановки игровой сессии.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -502,6 +503,9 @@ pub(super) fn begin_overlay_motion(
     guard_cursor: Option<bool>,
 ) -> Result<(), String> {
     desktop_window(&window)?;
+    if kind == MotionKind::Walk && game_session::game_active(window.app_handle()) {
+        return Err(GAME_BUSY.into());
+    }
     if !valid_id(&route_id) {
         return Err("Недопустимый идентификатор маршрута.".into());
     }
@@ -826,6 +830,9 @@ pub(super) enum Action {
 }
 
 pub(super) fn dispatch(app: &AppHandle, action: Action) -> Result<(), String> {
+    if matches!(action, Action::Walk) && game_session::game_active(app) {
+        return Err(GAME_BUSY.into());
+    }
     if matches!(action, Action::Panel) {
         set_mode(app, Mode::Panel, false)?;
         return Ok(());

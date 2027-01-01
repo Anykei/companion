@@ -9,13 +9,16 @@
     "allow-get-persona", "allow-save-persona", "allow-reset-persona",
     "allow-preview-persona", "allow-clear-conversation", "allow-reset-relationship",
     "allow-get-companion-state", "allow-set-companion-preferences", "allow-update-companion-memory",
-    "allow-report-companion-scene", "allow-companion-match", "allow-preview-companion",
+    "allow-report-companion-scene", "allow-report-game-session", "allow-companion-match", "allow-preview-companion",
     "allow-get-model-capability", "allow-verify-model-capability", "allow-get-settings",
     "allow-update-settings", "allow-chat-start", "allow-chat-cancel",
     "allow-service-restart", "allow-desktop-diagnostics", "allow-set-window-mode",
     "allow-publish-overlay", "allow-publish-utterance", "allow-clear-utterance",
     "allow-move-overlay", "allow-get-overlay-space", "allow-walk-overlay-action", "allow-capture-once",
     "allow-capture-sources", "allow-capture-crop", "allow-capture-cancel",
+    "allow-game-session-status", "allow-game-session-sources", "allow-game-session-select",
+    "allow-game-session-probe", "allow-game-session-start", "allow-game-session-configure",
+    "allow-game-session-pause", "allow-game-session-stop",
     "allow-configure-shortcut", "allow-quit-app"
   ]
 }

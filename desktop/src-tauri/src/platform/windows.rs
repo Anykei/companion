@@ -39,6 +39,10 @@ use windows::{
     core::{BOOL, Interface, factory},
 };
 
+#[path = "windows_game.rs"]
+mod game;
+pub use game::{GameCapture, GameGeometry, GameWindow, game_preview};
+
 pub fn wayland() -> bool {
     false
 }
@@ -425,6 +429,9 @@ fn read_one(
             session
                 .SetIsCursorCaptureEnabled(false)
                 .map_err(|_| NO_FRAME)?;
+            if cancel.is_cancelled() {
+                return Err(CANCELLED.into());
+            }
             session.StartCapture().map_err(|_| NO_FRAME)?;
             let deadline = Instant::now() + Duration::from_secs(5);
             while Instant::now() < deadline {
