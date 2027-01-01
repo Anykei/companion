@@ -1,0 +1,38 @@
+import type { AtelierPhase } from './packages.js';
+
+export type Gesture = 'wave' | 'shy' | 'joy' | 'point' | 'think';
+export type Clip = 'off' | 'still' | 'idle' | 'talk' | Gesture;
+export type Cue = 'none' | 'dots' | 'sweat';
+export type DirectionPhase = AtelierPhase | 'sequence';
+export interface PublicTurn { first: number | null; last: number | null; pointed: boolean }
+export interface AnimationFrame {
+  epoch: number;
+  requestId: string | null;
+  serial: number;
+  clip: Clip;
+  cue: Cue;
+  action?: string | null;
+  phase?: DirectionPhase | null;
+  stampMs?: number;
+  variant?: string;
+}
+export interface Direction extends AnimationFrame {
+  action: string | null;
+  phase: DirectionPhase | null;
+  stampMs: number;
+  changed: boolean;
+  nextAt?: number;
+  pointed: boolean;
+}
+export function sceneNow(): number;
+export function createDirector(): {
+  reset(): number;
+  display(options?: { hide?: boolean; reduce?: boolean; wait?: 'still' | 'calm' | 'expressive'; quiet?: boolean; effects?: boolean }): void;
+  begin(epoch: number, id: string, time: number, restored?: PublicTurn, kind?: 'compare' | 'reflect'): boolean;
+  data(epoch: number, id: string, time: number, text: string): boolean;
+  end(epoch: number, id: string, time?: number, outcome?: 'done' | 'cancelled' | 'error'): boolean;
+  audio(epoch: number, id: string, time: number, playing: boolean): boolean;
+  touch(epoch: number, time: number, clip: Gesture, duration: number): boolean;
+  cancelTouch(): void;
+  sample(time: number): Direction;
+};

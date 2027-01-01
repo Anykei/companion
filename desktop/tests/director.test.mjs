@@ -9,23 +9,22 @@ function start() {
   return { director, epoch };
 }
 
-test('waiting switches at thresholds and cues leave the current clip serial alone', () => {
+test('waiting switches at thresholds and keeps the selected pose for a long wait', () => {
   const { director } = start();
+  assert.equal(director.sample(349).clip, 'still');
+  assert.equal(director.sample(350).action, 'attend');
   const initial = director.sample(3999);
   assert.equal(initial.clip, 'idle');
   assert.equal(initial.nextAt, 4000);
   const thinking = director.sample(4000);
   assert.equal(thinking.clip, 'think');
-  assert.equal(thinking.nextAt, 5100);
-  const dots = director.sample(4050);
-  assert.equal(dots.cue, 'dots');
-  assert.equal(dots.changed, false);
-  assert.equal(dots.serial, thinking.serial);
-  assert.equal(director.sample(5100).cue, 'none');
+  assert.equal(thinking.nextAt, 12000);
+  assert.equal(thinking.phase, 'sequence');
   assert.equal(director.sample(5100).serial, thinking.serial);
-  assert.deepEqual([director.sample(12000).clip, director.sample(12000).cue], ['idle', 'sweat']);
+  assert.deepEqual([director.sample(12000).phase, director.sample(12000).cue], ['micro', 'sweat']);
   assert.equal(director.sample(14000).cue, 'none');
   assert.equal(director.sample(14000).nextAt, undefined);
+  assert.equal(director.sample(65000).stampMs, 4000);
 });
 
 test('a still waiting preference freezes only waiting while calm omits attention cues', () => {
@@ -34,7 +33,7 @@ test('a still waiting preference freezes only waiting while calm omits attention
   const still = director.sample(14000);
   assert.deepEqual([still.clip, still.cue, still.nextAt], ['still', 'none', undefined]);
   assert.ok(director.data(epoch, 'request-a', 14500, 'Публичный текст'));
-  assert.equal(director.sample(14500).clip, 'talk');
+  assert.equal(director.sample(14500).clip, 'idle');
   director.end(epoch, 'request-a');
   director.display({ wait: 'calm' });
   director.begin(epoch, 'request-b', 15000);
@@ -45,25 +44,26 @@ test('a still waiting preference freezes only waiting while calm omits attention
   }
 });
 
-test('public text keeps one speaking clip, points once and resumes after pauses', () => {
+test('public text keeps the mouth still, accents a sentence and returns to idle in a pause', () => {
   const { director, epoch } = start();
   assert.equal(director.data(epoch, 'request-a', 110, ' '), false);
   assert.equal(director.sample(500).clip, 'idle');
   director.data(epoch, 'request-a', 700, 'Привет');
   const first = director.sample(700);
-  assert.equal(first.clip, 'talk');
+  assert.equal(first.clip, 'idle');
   for (let time = 701; time < 9650; time += 45) {
     director.data(epoch, 'request-a', time, 'текст');
     assert.equal(director.sample(time).serial, first.serial);
   }
   director.data(epoch, 'request-a', 9651, 'Пример.');
   assert.equal(director.sample(9651).clip, 'point');
-  assert.equal(director.sample(9651).nextAt, 11771);
+  assert.equal(director.sample(9651).action, 'explain');
+  assert.equal(director.sample(9651).nextAt, 11151);
   director.data(epoch, 'request-a', 12000, 'Ещё один пример.');
-  assert.equal(director.sample(12000).clip, 'talk');
+  assert.equal(director.sample(12000).clip, 'idle');
   assert.equal(director.sample(13400).clip, 'idle');
   director.data(epoch, 'request-a', 13520, 'Да');
-  assert.equal(director.sample(13520).clip, 'talk');
+  assert.equal(director.sample(13520).clip, 'idle');
 });
 
 test('touch expires, cooldown blocks repeats and cancel rejects late data', () => {
@@ -75,7 +75,7 @@ test('touch expires, cooldown blocks repeats and cancel rejects late data', () =
   assert.ok(director.end(epoch, 'request-a'));
   assert.ok(director.begin(epoch, 'request-b', 2350));
   assert.equal(director.data(epoch, 'request-a', 2400, 'поздно'), false);
-  assert.equal(director.sample(2400).clip, 'idle');
+  assert.equal(director.sample(2400).clip, 'still');
   assert.equal(director.end(epoch, 'request-a'), false);
 });
 
@@ -85,7 +85,7 @@ test('a scene epoch rejects obsolete callbacks and can restore current public pr
   assert.equal(director.data(epoch, 'request-a', 12, 'x'), false);
   assert.equal(director.touch(epoch, 15, 'joy', 1000), false);
   assert.ok(director.begin(next, 'request-b', 30, { first: 600, last: 720, pointed: true }));
-  assert.equal(director.sample(1000).clip, 'talk');
+  assert.equal(director.sample(1000).clip, 'idle');
   assert.equal(director.sample(1000).requestId, 'request-b');
   assert.equal(director.sample(1000).pointed, true);
   assert.equal(director.data(next, 'request-b', 710, 'устарело'), false);
@@ -102,10 +102,45 @@ test('hidden and reduced scenes keep public progress without future presentation
   assert.equal(director.sample(200).clip, 'still');
   assert.equal(director.sample(200).nextAt, undefined);
   director.display();
-  assert.equal(director.sample(250).clip, 'talk');
-  assert.equal(director.sample(250).nextAt, 1500);
+  assert.equal(director.sample(250).clip, 'idle');
+  assert.equal(director.sample(250).nextAt, undefined);
   director.end(epoch, 'request-a');
   assert.equal(director.sample(251).clip, 'idle');
+});
+
+test('a late first token has priority over the 12-second effect and ready stays on the same series', () => {
+  const director = createDirector();
+  const epoch = director.reset();
+  director.begin(epoch, 'comparison', 0, undefined, 'compare');
+  assert.equal(director.sample(4000).action, 'think.compare');
+  assert.ok(director.data(epoch, 'comparison', 8770, 'Проверю'));
+  const ready = director.sample(8770);
+  assert.deepEqual([ready.action, ready.phase, ready.stampMs], ['think.compare', 'ready', 8770]);
+  assert.equal(director.sample(12000).cue, 'none');
+  director.end(epoch, 'comparison', 33860);
+  assert.equal(director.sample(33860).action, 'settle');
+});
+
+test('cancellation at 11.9 seconds leaves no effect or old motion in a new request', () => {
+  const { director, epoch } = start();
+  assert.equal(director.sample(11800).action, 'think.reflect');
+  director.end(epoch, 'request-a', 11900, 'cancelled');
+  assert.equal(director.sample(11900).phase, 'out');
+  director.begin(epoch, 'request-b', 11950);
+  assert.equal(director.data(epoch, 'request-a', 12000, 'Опоздавший'), false);
+  assert.deepEqual([director.sample(12000).clip, director.sample(12000).cue], ['still', 'none']);
+});
+
+test('articulation requires explicit sound playback and stops with it', () => {
+  const { director, epoch } = start();
+  director.data(epoch, 'request-a', 200, 'Ответ');
+  assert.equal(director.sample(200).action, 'idle');
+  assert.ok(director.audio(epoch, 'request-a', 220, true));
+  assert.equal(director.sample(400).action, 'talk');
+  director.end(epoch, 'request-a', 450);
+  assert.equal(director.sample(500).action, 'talk');
+  assert.ok(director.audio(epoch, 'request-a', 550, false));
+  assert.equal(director.sample(550).action, 'idle');
 });
 
 test('playback callbacks must match epoch, request, clip serial and mount run', () => {

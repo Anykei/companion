@@ -12,6 +12,7 @@
   <script defer src="/persona.js"></script>
   <script defer src="/emotions.js"></script>
   <script defer src="/studio.js"></script>
+  <script defer src="/avatar-controller.js"></script>
 </head>
 <body>
 <svg style="display:none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -42,17 +43,25 @@
    <div id="stageBox">
     <div id="halo"><span>✦</span><span>✧</span><span>✦</span></div>
     <img id="portrait" alt="" tabindex="0" draggable="false" hidden>
+    <canvas id="portraitCanvas" role="img" aria-label="" tabindex="-1" hidden></canvas>
     <div class="top-tools">
       <button id="customize"><svg><use href="#tune"/></svg>Настроить</button>
       <span id="previewBadge" hidden>Предпросмотр</span>
+      <label class="sr" for="stageFraming">Крупность в диалоге</label>
+      <select id="stageFraming" hidden>
+        <option value="head">Лицо</option>
+        <option value="torso">По пояс</option>
+        <option value="full">Полный рост</option>
+      </select>
     </div>
     <div id="greeting" role="status" hidden></div>
-    <span id="waitCue" class="wait-cue" aria-hidden="true" hidden>…</span>
+    <img id="waitCue" class="wait-cue" alt="" aria-hidden="true" draggable="false" hidden>
    </div>
    <div class="bio">
      <div class="idline"><h1 id="name">…</h1><span id="role"></span></div>
      <p id="tagline"></p>
      <p id="companionMood" role="status" hidden></p>
+     <p id="avatarNotice" class="helper" role="status" hidden></p>
      <button id="bondButton" aria-label="Настроить уровень взаимности">
         <span class="meterTitle"><svg><use href="#heart"/></svg><b id="stageName">Знакомство</b><span id="scoreText" hidden></span><svg><use href="#chevron"/></svg></span>
         <span class="bar" id="bar"></span>
@@ -68,6 +77,7 @@
     <button class="clear" id="clear" disabled><svg><use href="#delete"/></svg>Очистить</button>
   </div></div>
   <div id="thread" role="log" aria-live="polite"></div>
+  <p id="streamStatus" role="status" hidden></p>
   <div id="notice" role="alert" hidden></div>
   <form id="form">
    <div id="preview"></div>
@@ -96,6 +106,12 @@
       <label class="lookLabel" for="look">Облик</label>
       <select id="look"></select>
      </div>
+     <label class="lookLabel" for="framing">Крупность</label>
+     <select id="framing">
+      <option value="head">Лицо</option>
+      <option value="torso">По пояс</option>
+      <option value="full">Полный рост</option>
+     </select>
      <div id="appearanceControls">
       <label class="toggleRow"><span><strong>Анимация</strong><small>Дыхание, моргание и мимика</small></span><input id="motion" type="checkbox" role="switch"></label>
      </div>
@@ -126,7 +142,7 @@
           <label>Название характера<input type="text" id="personaLabel" maxlength="48"></label>
           <label>Базовая инструкция<textarea id="personaStyle" rows="5" maxlength="800"></textarea></label>
           <label>Образец реплики<textarea id="personaExample" rows="2" maxlength="200"></textarea></label>
-          <details><summary>Взять за основу другой характер</summary><p>Параметры скопируются в черновик. Имя, специализация и отношения останутся у текущей героини.</p><div class="persona-tools"><select id="personaTemplate" aria-label="Исходный характер"></select><button type="button" id="personaCopy">Применить</button></div></details>
+          <details id="personaTemplateBox"><summary>Взять за основу другой характер</summary><p>Параметры скопируются в черновик. Имя, специализация и отношения останутся у текущей героини.</p><div class="persona-tools"><select id="personaTemplate" aria-label="Исходный характер"></select><button type="button" id="personaCopy">Применить</button></div></details>
         </div>
         <div id="personaSituations" class="persona-section" hidden>
           <label>Ситуация<select id="personaSituation"></select></label>

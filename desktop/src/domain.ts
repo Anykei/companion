@@ -78,8 +78,8 @@ export const emotionLabels: Record<EpisodeEmotion, string> = {
 export const compareExample = 'Сравни две карточки. Что изменилось в цифрах и насколько это важно?';
 
 export function avatarSettings(profile: Profile): AvatarSettings {
-  const { id, look, hair, eyes, outfit, style, accessory, motion, level } = profile;
-  return { id, look: look || id, hair, eyes, outfit, style, accessory, motion, level };
+  const { id, look, framing, hair, eyes, outfit, style, accessory, motion, level } = profile;
+  return { id, look: look || id, framing, hair, eyes, outfit, style, accessory, motion, level };
 }
 
 const greetings: Record<CharacterId, readonly string[]> = {

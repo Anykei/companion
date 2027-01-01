@@ -18,6 +18,7 @@ import os
 import socket
 import sys
 import threading
+import asyncio
 
 import app
 import httpx
@@ -28,7 +29,15 @@ class FixtureModel:
         return ["fixture-model"]
 
     async def stream(self, *, model, messages, images):
-        if messages[-1]["content"] == "Как самостоятельно перепроверить цифры?":
+        if messages[-1]["content"] == "Замер реакции":
+            await asyncio.sleep(.2)
+            yield {"delta": "Текст для замера."}
+        elif messages[-1]["content"] == "Проверка медленного потока":
+            await asyncio.sleep(5.2)
+            yield {"delta": "Первый видимый фрагмент."}
+            await asyncio.sleep(6)
+            yield {"delta": " Продолжение без повторного вступления."}
+        elif messages[-1]["content"] == "Как самостоятельно перепроверить цифры?":
             yield {"delta": "Сначала перепроверь исходные цифры."}
         else:
             yield {"delta": "Ответ тестовой модели."}
@@ -98,7 +107,7 @@ async function browserFixture(t) {
   });
   const open = async () => {
     await page.goto(base);
-    await page.getByRole('heading', {name: 'Ника', exact: true}).waitFor();
+    await page.getByRole('heading', {name: 'Йоруичи', exact: true}).waitFor();
   };
   return {page, base, errors, posts, open};
 }
@@ -116,7 +125,7 @@ test('browser local replies preserve the draft and use confirmed advice IDs with
   await page.getByLabel('Ситуация диалога').selectOption('game');
   await page.getByRole('button', {name: 'Сравнить карточки'}).click();
   await page.getByRole('button', {name: 'Отправить', exact: true}).click();
-  await page.getByText('Пришли обе карточки или напиши их характеристики.', {exact: false}).waitFor();
+  await page.getByText('Покажи оба варианта. Проверим, за что придётся заплатить при замене.', {exact: true}).waitFor();
   await page.getByRole('button', {name: 'Отправить как есть'}).waitFor();
   assert.equal(await page.getByLabel('Ситуация диалога').inputValue(), 'game');
   await send(page, 'вцфв');
@@ -141,7 +150,7 @@ test('browser local replies preserve the draft and use confirmed advice IDs with
   const advice = posts[4].body;
   assert.equal(advice.thread_id, posts[0].body.thread_id);
   const score = () => page.request.get(base + '/api/profiles').then(response => response.json())
-    .then(profiles => profiles.find(profile => profile.id === 'nika').score);
+    .then(profiles => profiles.find(profile => profile.id === 'yoruichi').score);
   const originalScore = await score();
   await page.getByRole('button', {name: 'Мне приятно'}).last().click();
   await page.getByRole('button', {name: 'Отменить оценку'}).waitFor();
@@ -161,7 +170,7 @@ test('browser local replies preserve the draft and use confirmed advice IDs with
   assert.deepEqual(posts.at(-1).body.images, []);
   await page.getByRole('button', {name: 'Очистить'}).click();
   await page.getByRole('dialog').getByRole('button', {name: 'Очистить'}).click();
-  await page.getByRole('heading', {name: 'Что сравним?'}).waitFor();
+  await page.getByRole('heading', {name: 'Какой у тебя план?'}).waitFor();
   assert.deepEqual(posts.at(-1).body, {thread_id: advice.thread_id});
   await send(page, 'Как дела?');
   await page.getByText('Ответ тестовой модели.', {exact: true}).waitFor();
@@ -172,13 +181,13 @@ test('browser local replies preserve the draft and use confirmed advice IDs with
 
 test('browser character editor previews, imports, exports and resets with server revisions', {timeout: 30_000}, async t => {
   const {page, base, errors, posts, open} = await browserFixture(t);
-  const saved = () => page.request.get(base + '/api/personas/nika').then(response => response.json());
+  const saved = () => page.request.get(base + '/api/personas/yoruichi').then(response => response.json());
   const original = await saved();
   await open();
   await page.getByRole('button', {name: 'Настроить', exact: true}).click();
   await page.locator('[data-tab="persona"]').click();
   await page.locator('#personaPrompt').waitFor();
-  assert.match(await page.locator('#personaPrompt').textContent(), /Ты любопытна/);
+  assert.match(await page.locator('#personaPrompt').textContent(), /Ты уверенная/);
   await page.getByLabel('Базовая инструкция').fill('Сначала проверь источник. Позже сравни цифры.');
   await page.getByLabel('Ситуация предпросмотра').selectOption('work');
   await page.locator('#personaPrompt').waitFor();
@@ -190,12 +199,12 @@ test('browser character editor previews, imports, exports and resets with server
   assert.equal(updated.revision, original.revision + 1);
   const downloaded = page.waitForEvent('download');
   await page.getByRole('button', {name: 'Скачать JSON'}).click();
-  assert.equal((await downloaded).suggestedFilename(), 'nika-persona.json');
+  assert.equal((await downloaded).suggestedFilename(), 'yoruichi-persona.json');
 
   const imported = {...original.persona, label: 'Пробный импорт'};
   const source = `{"label":"повтор",${JSON.stringify(imported).slice(1)}`;
   const load = async raw => {
-    await page.locator('#personaFile').setInputFiles({name: 'nika.json', mimeType: 'application/json', buffer: Buffer.from(raw)});
+    await page.locator('#personaFile').setInputFiles({name: 'yoruichi.json', mimeType: 'application/json', buffer: Buffer.from(raw)});
     await page.getByRole('dialog').getByRole('button', {name: 'Подтвердить'}).click();
   };
   await load(source);
@@ -221,16 +230,16 @@ test('browser character editor previews, imports, exports and resets with server
   await page.getByRole('button', {name: 'Сбросить отношения'}).click();
   await page.getByRole('dialog').getByRole('button', {name: 'Сбросить', exact: true}).click();
   await page.getByText('Отношения сброшены.', {exact: true}).waitFor();
-  assert.deepEqual(posts.at(-1), {path: '/api/profiles/nika/relationship/reset', body: {}});
+  assert.deepEqual(posts.at(-1), {path: '/api/profiles/yoruichi/relationship/reset', body: {}});
   assert.deepEqual(errors, []);
 });
 
 test('browser preferences, mood, memory and the simulator use isolated scenarios and server revisions', {timeout: 30_000}, async t => {
   const {page, base, errors, posts, open} = await browserFixture(t);
-  const endpoint = base + '/api/companions/nika';
+  const endpoint = base + '/api/companions/yoruichi';
   const state = () => page.request.get(endpoint).then(response => response.json());
   const score = () => page.request.get(base + '/api/profiles').then(response => response.json())
-    .then(profiles => profiles.find(profile => profile.id === 'nika').score);
+    .then(profiles => profiles.find(profile => profile.id === 'yoruichi').score);
   const confirm = () => page.getByRole('dialog').getByRole('button', {name: 'Подтвердить'}).click();
   const start = await state();
   const startingScore = await score();
@@ -249,7 +258,7 @@ test('browser preferences, mood, memory and the simulator use isolated scenarios
   const taste = page.getByLabel('Личный вкус');
   await taste.fill('Черновик этого окна.');
   const remote = await page.request.put(endpoint + '/preferences', {data: {
-    revision: start.revision, preferences: {...start.preferences, taste: 'Сохранено в другом окне.'},
+    revision: start.revision, preferences: {...start.preferences, likes: ['compare', 'choose'], taste: 'Сохранено в другом окне.'},
   }});
   assert.equal(remote.status(), 200);
   await page.getByText('Другое окно сохранило предпочтения.', {exact: false}).waitFor();
@@ -271,7 +280,7 @@ test('browser preferences, mood, memory and the simulator use isolated scenarios
   const before = await state();
   await page.getByRole('button', {name: 'Симулятор', exact: true}).click();
   const simulator = page.locator('#simulationPage');
-  await simulator.getByLabel('Тема симулятора', {exact: true}).selectOption('improvise');
+  await simulator.getByLabel('Тема симулятора', {exact: true}).selectOption('compare');
   await simulator.getByLabel('Был похожий эпизод').check();
   await simulator.getByLabel('Поступок подтверждён').check();
   await simulator.getByRole('button', {name: 'Рассчитать'}).click();
@@ -293,7 +302,7 @@ test('browser preferences, mood, memory and the simulator use isolated scenarios
   await page.getByText('Снимки · 1/2', {exact: true}).waitFor();
   await page.getByLabel('Тема задачи').selectOption('improvise');
   await confirm();
-  await page.getByRole('heading', {name: 'Что сравним?'}).waitFor();
+  await page.getByRole('heading', {name: 'Какой у тебя план?'}).waitFor();
   await send(page, 'Какой вариант выбрать?');
   await page.getByRole('button', {name: 'Мне приятно'}).waitFor();
   const second = posts.filter(item => item.path === '/api/chat').at(-1).body;
@@ -310,5 +319,130 @@ test('browser preferences, mood, memory and the simulator use isolated scenarios
   await page.getByText('Эпизод удалён.', {exact: true}).waitFor();
   assert.equal((await state()).episodes.length, 0);
   assert.equal(await score(), startingScore);
+  assert.deepEqual(errors, []);
+});
+
+test('Storm stays visible in three views and its animation never drives text or silent articulation', {timeout: 30_000}, async t => {
+  const {page, base, errors, posts, open} = await browserFixture(t);
+  const getProfiles = () => page.request.get(base + '/api/profiles').then(response => response.json());
+  const frame = page.locator('#portraitCanvas');
+  await open();
+  await frame.waitFor();
+  assert.equal(await page.getByRole('navigation', {name: 'Выбор собеседницы'}).count(), 0);
+  const profiles = await getProfiles();
+  assert.ok(profiles.some(profile => profile.id === 'nika'));
+  assert.ok(profiles.some(profile => profile.id === 'mira'));
+  assert.equal(profiles.find(profile => profile.id === 'yoruichi').look, 'storm');
+  assert.equal(await frame.getAttribute('data-framing'), 'torso');
+  const waitActions = await page.evaluate(async () => {
+    const {loadPack} = await import('/atelier/packages.js');
+    const {views} = await loadPack('storm', 'yoruichi');
+    return ['head', 'torso', 'full'].flatMap(view => ['think.reflect', 'think.compare'].map(action =>
+      avatarClip(views[view], {action, phase: 'micro', stampMs: 12000}, 12000).clip?.action));
+  });
+  assert.deepEqual(waitActions, Array(6).fill('wait_long'));
+
+  await page.getByRole('button', {name: 'Настроить', exact: true}).click();
+  for (const [framing, height] of [['head', 448], ['full', 960]]) {
+    await page.getByLabel('Крупность', {exact: true}).selectOption(framing);
+    await page.locator('#portraitCanvas[data-framing="' + framing + '"]').waitFor();
+    assert.equal(await frame.getAttribute('height'), String(height));
+  }
+  await page.getByRole('button', {name: 'Сохранить настройки'}).click();
+  await page.locator('#editor').waitFor({state: 'hidden'});
+  assert.equal((await getProfiles()).find(profile => profile.id === 'yoruichi').framing, 'full');
+  await page.emulateMedia({reducedMotion: 'reduce'});
+  await page.locator('#portraitCanvas[data-action="still"]').waitFor();
+  await page.waitForFunction(() => {
+    const canvas = document.getElementById('portraitCanvas');
+    return canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.some(
+      (channel, index) => index % 4 === 3 && channel >= 16);
+  });
+  const points = await frame.evaluate(async canvas => {
+    const {loadPack, zoneAt} = await import('/atelier/packages.js');
+    const view = (await loadPack('storm', 'yoruichi')).views.full;
+    const rgba = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    const rect = canvas.getBoundingClientRect();
+    const css = getComputedStyle(canvas);
+    const pl = parseFloat(css.paddingLeft), pr = parseFloat(css.paddingRight);
+    const pt = parseFloat(css.paddingTop), pb = parseFloat(css.paddingBottom);
+    const width = rect.width - pl - pr, height = rect.height - pt - pb;
+    const scale = Math.min(width / canvas.width, height / canvas.height);
+    const offsetX = rect.left + pl + (width - canvas.width * scale) / 2;
+    const offsetY = rect.top + pt + height - canvas.height * scale;
+    const point = (x, y) => [offsetX + x * scale, offsetY + y * scale];
+    let transparent, touch;
+    for (let y = 16; y < 300 && !(transparent && touch); y += 4) {
+      for (let x = 16; x < canvas.width; x += 4) {
+        const alpha = rgba[4 * (y * canvas.width + x) + 3];
+        if (alpha < 16 && !transparent) transparent = point(x, y);
+        const zone = zoneAt(view.zones, x, y);
+        if (alpha >= 16 && !touch && ['head', 'cheek', 'hair', 'forehead'].includes(zone)) touch = point(x, y);
+      }
+    }
+    return {transparent, touch};
+  });
+  assert.ok(points.transparent && points.touch);
+  await page.mouse.click(...points.transparent);
+  assert.equal(await page.locator('#greeting').isVisible(), false);
+  await page.mouse.click(...points.touch);
+  await page.locator('#greeting').waitFor();
+  await page.emulateMedia({reducedMotion: 'no-preference'});
+  await page.locator('#portraitCanvas[data-action="idle"]').waitFor();
+
+  await page.evaluate(() => {
+    const canvas = document.querySelector('#portraitCanvas');
+    window.stormCommands = [];
+    new MutationObserver(() => window.stormCommands.push(canvas.dataset.action))
+      .observe(canvas, {attributes: true, attributeFilter: ['data-action']});
+  });
+  await send(page, 'Проверка медленного потока');
+  await page.locator('#portraitCanvas[data-action="think.reflect"]').waitFor();
+  await page.getByLabel('Крупность в диалоге').selectOption('head');
+  await page.locator('#portraitCanvas[data-framing="head"][data-action="think.reflect"]').waitFor();
+  await page.getByText('Первый видимый фрагмент.', {exact: true}).waitFor();
+  assert.equal(await page.getByRole('button', {name: 'Остановить', exact: true}).count(), 1);
+  await page.getByText('Ожидаю продолжение', {exact: true}).waitFor();
+  await page.getByText('Первый видимый фрагмент. Продолжение без повторного вступления.', {exact: true}).waitFor();
+  await page.locator('#streamStatus').waitFor({state: 'hidden'});
+  assert.ok(!(await page.evaluate(() => window.stormCommands)).includes('talk'));
+  assert.equal(posts.filter(item => item.path === '/api/chat').length, 1);
+  assert.equal((await getProfiles()).find(profile => profile.id === 'yoruichi').framing, 'head');
+  assert.deepEqual(errors, []);
+});
+
+test('Storm publishes a matching first model fragment with and without animation', {timeout: 30_000}, async t => {
+  const {page, errors, posts, open} = await browserFixture(t);
+  await open();
+  const results = [];
+  for (const mode of ['no-preference', 'reduce', 'reduce', 'no-preference', 'no-preference', 'reduce']) {
+    await page.emulateMedia({reducedMotion: mode});
+    const action = mode === 'reduce' ? 'still' : 'idle';
+    await page.locator('#portraitCanvas[data-action="' + action + '"]').waitFor();
+    await page.evaluate(() => {
+      window.firstStormTextMs = undefined;
+      const thread = document.querySelector('#thread');
+      const previous = thread.querySelector('.entry.assistant:last-of-type p');
+      document.getElementById('form').addEventListener('submit', () => {
+        const started = performance.now();
+        const observer = new MutationObserver(() => {
+          const current = thread.querySelector('.entry.assistant:last-of-type p');
+          if (!current || current === previous || !current.textContent.trim()) return;
+          observer.disconnect();
+          requestAnimationFrame(() => { window.firstStormTextMs = performance.now() - started; });
+        });
+        observer.observe(thread, {subtree: true, childList: true, characterData: true});
+      }, {capture: true, once: true});
+    });
+    await send(page, 'Замер реакции');
+    await page.waitForFunction(() => Number.isFinite(window.firstStormTextMs));
+    await page.getByRole('button', {name: 'Отправить', exact: true}).waitFor();
+    results.push({mode, ms: await page.evaluate(() => Math.round(window.firstStormTextMs))});
+  }
+  const middle = mode => results.filter(item => item.mode === mode).map(item => item.ms).sort((a, b) => a - b)[1];
+  const animated = middle('no-preference'), staticFrame = middle('reduce');
+  console.log("Storm mock first displayed text (200 ms upstream): animated " + animated + " ms, static " + staticFrame + " ms");
+  assert.ok(animated > 0 && staticFrame > 0);
+  assert.equal(posts.filter(item => item.path === '/api/chat').length, 6);
   assert.deepEqual(errors, []);
 });

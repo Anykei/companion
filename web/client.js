@@ -44,7 +44,7 @@ function applyChatPolicy(id, policy) {
   stateOf(id).policy = policy;
   if (person?.id === id) {
     updatePortraitInput();
-    if (running) drawPortrait();
+    drawPortrait();
   }
 }
 
@@ -66,7 +66,10 @@ function applyChatPresentation(id, presentation) {
       }
     }
   }
-  if (person?.id === id) toggle();
+  if (person?.id === id) {
+    drawPortrait();
+    toggle();
+  }
 }
 
 function refreshPolicy(who) {
@@ -168,13 +171,13 @@ function selectPrompt(prompt) {
   state().sendAsIs = false;
   question.focus();
   toggle();
-  mood("point", atelierAssets.actionDuration("point"));
+  avatarGesture("point");
 }
 function choose(next) {
   if (running || reading || draft || saving) return;
   if (person) state().draft = question.value;
   person = next;
-  mood("idle");
+  resetAvatar();
   for (const key of ["name", "tagline", "role"]) $(key).textContent = person[key];
   document.documentElement.style.setProperty("--accent", person.accent);
   [...$("characters").children].forEach((btn, i) => btn.setAttribute("aria-pressed", String(cast[i] === next)));
@@ -363,10 +366,10 @@ async function submitMessage(sendAsIs = false) {
   const controller = new AbortController();
   const started = performance.now();
   let first = 0;
-  let local = false, complete = false, localNotice = "", moving = false;
+  let local = false, complete = false, localNotice = "";
   const seconds = t => ((t - started) / 1000).toFixed(2).replace(".", ",") + " с";
   running = controller;
-  beginWaiting();
+  beginAvatarTurn(requestId, chat.compare || chat.scenario === "compare");
   notice();
   if (!chat.log.length) thread.replaceChildren();
   displayMessage(user);
@@ -390,7 +393,7 @@ async function submitMessage(sendAsIs = false) {
     const stream = res.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
     const accept = line => {
-      if (!line.trim()) return;
+      if (!line.trim() || controller.signal.aborted) return;
       const event = JSON.parse(line);
       if (event.request_id && event.request_id !== requestId) return;
       if (event.error) throw new Error(event.error);
@@ -406,14 +409,12 @@ async function submitMessage(sendAsIs = false) {
       if (event.can_reply_to_advice) answer.canReply = true;
       if (event.done) complete = true;
       if (typeof event.delta === "string" && event.delta) {
-        if (!first && event.delta.trim()) {
-          first = performance.now();
-          stopWaiting();
-        }
+        if (!first && event.delta.trim()) first = performance.now();
         const pin = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 72;
         answer.content += event.delta;
         row.querySelector("p").textContent = answer.content;
         if (pin) thread.scrollTop = thread.scrollHeight;
+        if (!local) avatarText(requestId, event.delta);
       }
     };
     while (true) {
@@ -423,10 +424,6 @@ async function submitMessage(sendAsIs = false) {
       const lines = buffer.split("\n");
       buffer = lines.pop();
       lines.forEach(accept);
-      if (first && !moving && !local && !complete) {
-        moving = true;
-        mood("talking");
-      }
     }
     accept(buffer);
     if (!complete) throw new Error("Ответ прервался. Повтори запрос или выбери другую модель.");
@@ -435,7 +432,7 @@ async function submitMessage(sendAsIs = false) {
       question.value = user.content;
       chat.files = images;
       chat.sendAsIs = true;
-      mood("idle");
+      endAvatarTurn(requestId, "cancelled");
       notice(localNotice);
       render();
       question.select();
@@ -450,7 +447,7 @@ async function submitMessage(sendAsIs = false) {
     chat.log.push(user,answer);
     chat.relatedAnswerId = null;
     chat.sendAsIs = chat.compare = false;
-    mood("idle");
+    endAvatarTurn(requestId, "done");
     void refreshProfile(who.id);
     void refreshCompanion(who);
     if (profile(who).auto) {
@@ -462,7 +459,7 @@ async function submitMessage(sendAsIs = false) {
     void refreshPolicy(who);
     row.classList.remove("pending");
   } catch (error) {
-    mood("idle");
+    endAvatarTurn(requestId, controller.signal.aborted ? "cancelled" : "error");
     if (controller.signal.aborted && answer.content) {
       answer.stopped = user.stopped = true;
       chat.log.push(user,answer);
@@ -474,15 +471,22 @@ async function submitMessage(sendAsIs = false) {
     notice(controller.signal.aborted ? "Ответ остановлен." : error.message);
     render();
   } finally {
-    stopWaiting();
+    endAvatarTurn(requestId, "cancelled");
     running = null;
+    updatePortraitInput();
     toggle();
     question.focus({preventScroll:true});
   }
 }
 async function init() {
-  cast = await (await fetch("/api/characters")).json();
+  const catalog = await jsonRequest("/api/characters");
+  cast = catalog.filter(character => character.selectable !== false);
   for (const p of await profileRequest("")) profiles.set(p.id, p);
+  $("characters").hidden = cast.length < 2;
+  if (!cast.length) {
+    notice("Нет доступных героинь.");
+    return;
+  }
   for (const c of cast) {
     const b = make("button");
     b.title = profile(c).name;

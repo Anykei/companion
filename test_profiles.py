@@ -42,16 +42,18 @@ class ProfileTests(unittest.TestCase):
         records = self.client.get(URL).json()
         ids = ["nika", "rin", "mira", "yoruichi", "blair"]
         self.assertEqual([p["id"] for p in records], ids)
-        self.assertEqual([p["look"] for p in records], ids)
+        self.assertEqual([p["look"] for p in records], ["nika", "rin", "mira", "storm", "blair"])
+        self.assertEqual([p["framing"] for p in records], ["torso"] * len(ids))
         self.assertEqual([p["style"] for p in records], ["classic", "casual", "fantasy", "casual", "classic"])
         self.assertEqual([p["score"] for p in records], [10] * len(ids))
         self.assertEqual([p["view"] for p in records], ["3d", "3d", "3d", "3d", "2d"])
         self.assertEqual(set(records[0]), set(
             "id name address tone detail notes hair eyes outfit style accessory motion "
-            "view look score level stage auto romance show_score".split()))
+            "view framing look score level stage auto romance show_score".split()))
 
     def test_atelier_looks_belong_to_independent_profiles(self):
         roster = self.client.get("/api/characters").json()
+        self.assertEqual([person["id"] for person in roster if person.get("selectable", True)], ["yoruichi"])
         self.assertEqual(
             {person["id"]: {look["id"]: look["animated"] for look in person["looks"]} for person in roster},
             {
@@ -65,7 +67,8 @@ class ProfileTests(unittest.TestCase):
         battle = self.client.put(yoruichi, json={"look": "storm", "name": "Йоруичи дома"}).json()
         self.assertEqual((battle["id"], battle["look"], battle["score"]), ("yoruichi", "storm", 10))
         self.assertEqual(self.client.put(yoruichi, json={"look": "blair_cat"}).status_code, 422)
-        cat = self.client.put(yoruichi, json={"look": "yoruichi_cat"}).json()
+        cat = self.client.put(yoruichi, json={"look": "yoruichi_cat", "framing": "full"}).json()
+        self.assertEqual(self.client.put(yoruichi, json={"framing": "unknown"}).status_code, 422)
         blair_cat = self.client.put(blair, json={"look": "blair_cat", "view": "3d"}).json()
         self.assertEqual((cat["name"], cat["look"], cat["score"], cat["view"]),
                          ("Йоруичи дома", "yoruichi_cat", 10, "3d"))
@@ -74,9 +77,10 @@ class ProfileTests(unittest.TestCase):
         with TestClient(app.app, base_url=BASE) as fresh:
             saved = {profile["id"]: profile for profile in fresh.get(URL).json()}
             self.assertEqual((saved["yoruichi"]["look"], saved["yoruichi"]["score"]), ("yoruichi_cat", 10))
+            self.assertEqual(saved["yoruichi"]["framing"], "full")
             self.assertEqual((saved["blair"]["look"], saved["blair"]["score"]), ("blair_cat", 10))
         reset = self.client.delete(yoruichi).json()
-        self.assertEqual((reset["look"], reset["score"]), ("yoruichi", 10))
+        self.assertEqual((reset["look"], reset["score"]), ("storm", 10))
 
     def test_atelier_chat_uses_profile_ids_and_independent_instructions(self):
         self.client.put(URL + "/yoruichi", json={"look": "storm", "notes": "Мой запасной маршрут"})

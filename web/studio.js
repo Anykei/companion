@@ -10,10 +10,7 @@ function lookOf(p, who = person) {
 const stages = ["Знакомство", "Симпатия", "Дружба", "Доверие", "Близость"];
 const levelOf = score => Math.min(5, 1 + Math.floor(score / 20));
 const fields = ["motion","alias","address","tone","detail","notes","auto","romance","show_score"];
-let draft = null, saving = false, toastTimer, moodTimer;
-let currentMood = "idle", atelierAssets, portraitRequest;
-const portrait = $("portrait");
-const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+let draft = null, saving = false, toastTimer;
 function toast(text) {
   clearTimeout(toastTimer);
   $("toast").textContent = text;
@@ -54,111 +51,13 @@ const greetings = {
     "Давай придумаем что-нибудь интересное.", "Мне нравится твой ход мыслей. Продолжай.",
     "Здесь уютно. Останемся ненадолго?"]
 };
-let greetingTimer, tapTimer, pointerStart, thinkingTimer, cueTimer, cueEndTimer, waitingSince;
-function hideGreeting() {
-  clearTimeout(greetingTimer);
-  clearTimeout(tapTimer);
-  $("greeting").hidden = true;
-}
-function greet() {
-  if (!person || running || saving || reading || draft || state().policy?.touch === "off" || !state().policy?.touch) return;
-  const p = profile();
-  const reserved = state().policy.touch === "reserved";
-  const line = greetings[p.id][reserved ? 0 : levelOf(p.score)-1];
-  if (!reserved) mood("wave", atelierAssets.actionDuration("wave"));
-  $("greeting").textContent = line;
-  $("greeting").hidden = false;
-  greetingTimer = setTimeout(hideGreeting, 3300);
-}
-function updatePortraitInput() {
-  const enabled = !!person && !draft && !!state().policy?.touch && state().policy.touch !== "off";
-  portrait.tabIndex = enabled ? 0 : -1;
-  portrait.classList.toggle("touchable", enabled);
-}
-$("stageBox").addEventListener("pointerdown", e => {
-  pointerStart = e.isPrimary && e.button === 0 && e.target === portrait && portrait.classList.contains("touchable") ?
-    {x:e.clientX, y:e.clientY, id:e.pointerId} : null;
-});
-$("stageBox").addEventListener("pointerup", e => {
-  if (!pointerStart || pointerStart.id !== e.pointerId) return;
-  const distance = Math.hypot(e.clientX-pointerStart.x, e.clientY-pointerStart.y);
-  pointerStart = null;
-  if (distance < 6) {clearTimeout(tapTimer);tapTimer = setTimeout(greet,245);}
-});
-$("stageBox").addEventListener("dblclick", hideGreeting);
-$("stageBox").addEventListener("pointercancel", () => { pointerStart = null; });
-$("stageBox").addEventListener("keydown", e => {
-  if (e.target !== portrait) return;
-  if (["Enter"," "].includes(e.key)) {e.preventDefault();greet();}
-});
-function drawPortrait() {
-  if (!person || document.hidden) return;
-  const p = draft || profile();
-  const previewLook = simulatorLook();
-  const look = lookOf(previewLook ? {...p, look: previewLook} : p);
-  const still = atelierAssets.stillUrl(look.id);
-  const full = atelierAssets.portraitUrl(look.id);
-  const resting = waitingSince !== undefined && state().policy?.waiting === "still";
-  const wanted = look.animated && p.motion && !reducedMotion.matches && !resting ?
-    atelierAssets.actionUrl(look.id, currentMood) : still;
-  if (portraitRequest?.wanted === wanted) return;
-  portraitRequest = {wanted, still, full};
-  portrait.hidden = false;
-  portrait.src = wanted;
-}
-portrait.addEventListener("error", () => {
-  if (!portraitRequest || portrait.hidden) return;
-  const {wanted, still, full} = portraitRequest;
-  if (portrait.src === wanted && wanted !== still) portrait.src = still;
-  else if (portrait.src === still && still !== full) portrait.src = full;
-});
-function mood(next, duration = 0) {
-  hideGreeting();
-  clearTimeout(moodTimer);
-  currentMood = next;
-  drawPortrait();
-  if (duration) moodTimer = setTimeout(() => mood("idle"), duration);
-}
-function stopWaiting() {
-  clearTimeout(thinkingTimer);
-  clearTimeout(cueTimer);
-  clearTimeout(cueEndTimer);
-  waitingSince = undefined;
-  $("waitCue").hidden = true;
-}
-function beginWaiting() {
-  stopWaiting();
-  waitingSince = performance.now();
-  mood("idle");
-  thinkingTimer = setTimeout(() => {
-    if (running && !document.hidden && ["calm", "expressive"].includes(state().policy?.waiting)) mood("thinking");
-  }, 4000);
-  cueTimer = setTimeout(() => {
-    if (!running || document.hidden || !lookOf(profile()).animated || !profile().motion ||
-        reducedMotion.matches || state().policy?.waiting !== "expressive") return;
-    $("waitCue").hidden = false;
-    cueEndTimer = setTimeout(() => {$("waitCue").hidden = true;}, 1300);
-  }, 12000);
-}
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) {
-    if (waitingSince !== undefined && performance.now() - waitingSince >= 4000 &&
-        ["calm", "expressive"].includes(state().policy?.waiting)) mood("thinking");
-    else drawPortrait();
-    return;
-  }
-  $("waitCue").hidden = true;
-  portraitRequest = null;
-  portrait.hidden = true;
-  portrait.removeAttribute("src");
-});
-reducedMotion.addEventListener("change", drawPortrait);
 function paintProfile(p) {
   hideGreeting();
   const name = p.name.trim() || person.name;
   $("name").textContent = name;
   $("name").title = name;
   portrait.alt = name;
+  canvas.setAttribute("aria-label", name);
   $("companion").style.setProperty("--tint",
     {nika:"#ffdfca",rin:"#efdbf7",mira:"#cce8df",yoruichi:"#ded1f3",blair:"#eed0ee"}[p.id] ?? "#ffdfca");
   $("stageName").textContent = p.stage ?? stages[levelOf(p.score)-1];
@@ -254,6 +153,7 @@ function edit(tab) {
     $("lookPicker").hidden = looks.length < 2;
     $("look").replaceChildren(...looks.map(look => new Option(look.label, look.id)));
     $("look").value = lookOf(draft).id;
+    $("framing").value = draft.framing || "torso";
     for (const key of fields) {
       const input = $(key);
       if (input.type === "checkbox") input.checked = key === "show_score" ? draft[key] !== false : draft[key];
@@ -275,6 +175,7 @@ function preview() {
     draft[key === "alias" ? "name" : key] = input.type === "checkbox" ? input.checked : input.value;
   }
   if (!$("lookPicker").hidden) draft.look = $("look").value;
+  draft.framing = $("framing").value || "torso";
   const animated = lookOf(draft).animated;
   $("appearanceControls").hidden = !animated;
   $("staticLook").hidden = animated;
@@ -294,7 +195,7 @@ function exitEditor() {
   closeEmotionEditor();
   $("editor").hidden = $("previewBadge").hidden = true;
   $("chatPane").hidden = $("customize").hidden = false;
-  mood("idle");
+  resetAvatar();
   paintProfile(profile());
   const button = $("characters").children[cast.indexOf(person)];
   button.lastChild.textContent = button.title = profile().name;
@@ -315,7 +216,7 @@ async function persist() {
     return;
   }
   const prev = profile();
-  const keys = [...fields.map(key => key === "alias" ? "name" : key), "look"];
+  const keys = [...fields.map(key => key === "alias" ? "name" : key), "look", "framing"];
   const patch = Object.fromEntries(keys.filter(key => prev[key] !== draft[key]).map(key => [key, draft[key]]));
   saving = true;
   toggle();
@@ -357,6 +258,7 @@ stages.forEach(() => {
 });
 for (const id of fields) $(id).addEventListener("input",preview);
 $("look").addEventListener("change",preview);
+$("framing").addEventListener("change",preview);
 for (const tab of document.querySelectorAll("[data-tab]")) tab.onclick = () => setTab(tab.dataset.tab);
 $("customize").onclick = () => edit("look");
 $("bondButton").onclick = () => edit("bond");
@@ -367,7 +269,3 @@ $("resetDialog").onclose = () => {if ($("resetDialog").returnValue === "reset") 
 document.addEventListener("keydown", e => {
   if (draft && !saving && e.key === "Escape" && !$("resetDialog").open && !$("personaConfirm").open) exitEditor();
 });
-import("./atelier/assets.js").then(assets => {
-  atelierAssets = assets;
-  return init();
-}).catch(() => notice("Не удалось загрузить профили и образы. Проверь запуск локального приложения."));

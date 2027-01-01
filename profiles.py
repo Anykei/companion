@@ -47,6 +47,7 @@ class Changes(BaseModel):
     accessory: StrictBool = True
     motion: StrictBool = True
     view: Literal["2d", "3d"] = "3d"
+    framing: Literal["head", "torso", "full"] = "torso"
     look: str = Field(default="nika", pattern=r"^[a-z][a-z0-9_]{0,31}$")
     auto: StrictBool = True
     romance: StrictBool = False
@@ -74,7 +75,7 @@ class WindowGeometry(BaseModel):
 
 class AppSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    character: Literal["nika", "rin", "mira", "yoruichi", "blair"] = "nika"
+    character: Literal["nika", "rin", "mira", "yoruichi", "blair"] = "yoruichi"
     model: str = Field(default="", max_length=512)
     overlay_scale: float = Field(default=1, ge=0.5, le=2, strict=True)
     shortcut: str = Field(default="Ctrl+Shift+Space", max_length=120)
@@ -116,9 +117,10 @@ def _look_ids(person):
 def _defaults(person):
     key = person["id"]
     hair, eyes, outfit, style = PALETTES[key]
+    looks = person.get("looks", ())
     return Changes(
         name=person["name"], hair=hair, eyes=eyes, outfit=outfit, style=style,
-        look=key, view="3d" if key in LEGACY_3D_PROFILES else "2d",
+        look=looks[0]["id"] if looks else key, view="3d" if key in LEGACY_3D_PROFILES else "2d",
     ).model_dump()
 
 

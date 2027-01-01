@@ -1,16 +1,20 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { actionForMood, actionUrl, effectUrl, isAnimatedLook, portraitUrl, stillUrl } from '../../web/atelier/assets.js';
-import { classifyTouch, samePlayback, spritePoint } from './director';
-import type { AnimationFrame, Clip, Gesture, GesturePoint, PlaybackTicket } from './director';
+import { clipDuration, completeSeries, frameAt, geometryAt, loadPack, zoneAt } from '../../web/atelier/packages.js';
+import type { AtelierClip, AtelierPack, AtelierView } from '../../web/atelier/packages.js';
+import { createAtelierTimeline } from './atelier-playback';
+import { classifyTouch, samePlayback, sceneNow, spritePoint } from './director';
+import type { AnimationFrame, Clip, Gesture, GesturePoint, PlaybackTicket, Zone } from './director';
 import { gestureZone, hasGestureZones } from './gesture-zones';
-import type { AvatarSettings, Mood, View } from './types';
+import type { AvatarSettings, Framing, Mood, View } from './types';
 
 const props = withDefaults(defineProps<{
   settings: AvatarSettings;
   name: string;
   animation?: AnimationFrame;
   view?: View;
+  framing?: Framing;
   mood?: Mood;
   active?: boolean;
   interactive?: boolean;
@@ -25,21 +29,33 @@ const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
 const reducedMotion = ref(motionPreference.matches);
 const visible = ref(!document.hidden);
 const look = computed(() => props.settings.look ?? props.settings.id);
+const framing = computed(() => props.framing ?? props.settings.framing ?? 'torso');
+const pack = shallowRef<AtelierPack>();
+const view = computed(() => pack.value?.views[framing.value]);
 const animated = computed(() => isAnimatedLook(look.value));
 const motion = computed(() => props.settings.motion && !reducedMotion.value);
 const requestedClip = computed<Clip>(() => props.animation?.clip ?? actionForMood(props.mood ?? 'idle') as Clip);
+const drawable = computed(() => props.active && visible.value && requestedClip.value !== 'off');
+const legacyWaiting = computed(() => framing.value === 'torso' && animated.value && props.animation?.phase === 'sequence'
+  && !completeSeries(view.value, props.animation.action ?? ''));
+const canvasPhase = computed(() => drawable.value && motion.value && Boolean(view.value?.clips.length)
+  && requestedClip.value !== 'still' && !legacyWaiting.value);
 const restingGesturePose = computed(() => props.interactive && requestedClip.value === 'idle'
-  && (props.animation?.requestId ?? null) === null && hasGestureZones(look.value) && animated.value && motion.value);
+  && (props.animation?.requestId ?? null) === null && motion.value
+  && (Boolean(view.value?.zones.length && canvasPhase.value) || !canvasPhase.value && hasGestureZones(look.value) && animated.value));
 const displayedClip = computed<Clip>(() => {
-  if (!props.active || !visible.value || requestedClip.value === 'off') return 'off';
+  if (!drawable.value) return 'off';
+  if (view.value && framing.value !== 'torso') return 'still';
   return animated.value && motion.value && !restingGesturePose.value ? requestedClip.value : 'still';
 });
 const moodForClip = { idle: 'idle', think: 'thinking', talk: 'talking', point: 'point', wave: 'wave', joy: 'happy', shy: 'warm' } as const;
 const failedSources = ref(new Set<string>());
 const imageSrc = computed(() => {
   const clip = displayedClip.value;
-  if (clip === 'off') return;
-  const still = stillUrl(look.value);
+  if (clip === 'off' || canvasPhase.value) return;
+  const packageStill = view.value && pack.value && (!pack.value.placeholder || framing.value !== 'torso')
+    && pack.value.url(view.value.still);
+  const still = packageStill || stillUrl(look.value);
   const choices = clip === 'still'
     ? [still, portraitUrl(look.value)]
     : [actionUrl(look.value, moodForClip[clip]), still, portraitUrl(look.value)];
@@ -48,12 +64,46 @@ const imageSrc = computed(() => {
 const cue = computed(() => props.effects && motion.value && displayedClip.value !== 'off'
   ? props.animation?.cue ?? 'none'
   : 'none');
+const effect = computed(() => pack.value?.effects.find(({ id }) => id === cue.value));
+const effectSource = computed(() => {
+  const active = cue.value;
+  if (active === 'none') return;
+  const source = effect.value?.source;
+  return source?.type === 'webp' && pack.value ? pack.value.url(source.file) : effectUrl(active);
+});
+const box = shallowRef<{ width: number; height: number }>();
+const effectAnchor = shallowRef<[number, number]>();
+const effectStyle = computed(() => {
+  const data = effect.value;
+  const image = view.value;
+  const area = box.value;
+  const anchor = effectAnchor.value ?? (data && image?.anchors[data.anchor]);
+  if (!data || !image || !area || !anchor || !canvasPhase.value) return;
+  const [width, height] = image.size;
+  const scale = Math.min(area.width / width, area.height / height);
+  return {
+    left: `${(area.width - width * scale) / 2 + (anchor[0] - data.pivot[0]) * scale}px`,
+    top: `${area.height - height * scale + (anchor[1] - data.pivot[1]) * scale}px`,
+    width: `${data.size[0] * scale}px`,
+    height: `${data.size[1] * scale}px`,
+  };
+});
 
 type Playback = PlaybackTicket & { src: string };
 const playback = shallowRef<Playback>();
+const canvas = ref<HTMLCanvasElement>();
+watch(canvas, (node, _, onCleanup) => {
+  if (!node) return;
+  const observer = new ResizeObserver(([entry]) => { box.value = entry.contentRect; });
+  observer.observe(node);
+  onCleanup(() => observer.disconnect());
+});
 let run = 0;
 let alpha: { ticket: Playback; pixels: Uint8ClampedArray } | undefined;
 let trace: { ticket: Playback; points: GesturePoint[]; element: HTMLElement } | undefined;
+let canvasTicket: Playback | undefined;
+let painted: { view: AtelierView; clip?: AtelierClip; offsetMs: number } | undefined;
+let frameLoop = 0;
 
 function cancelGesture() {
   const previous = trace;
@@ -65,7 +115,15 @@ function cancelGesture() {
 }
 
 watch([() => props.retry, look], () => { failedSources.value = new Set(); });
-watch([imageSrc, look, () => props.animation?.epoch, () => props.animation?.requestId, () => props.animation?.serial], () => {
+watch([look, () => props.settings.id], async ([next, owner], _, onCleanup) => {
+  let current = true;
+  onCleanup(() => { current = false; });
+  pack.value = undefined;
+  const result = await loadPack(next, owner);
+  if (current && result) pack.value = result;
+}, { immediate: true });
+
+watch([imageSrc, look, framing, canvasPhase, () => props.animation?.epoch, () => props.animation?.requestId, () => props.animation?.serial], () => {
   cancelGesture();
   alpha = undefined;
   const src = imageSrc.value;
@@ -73,7 +131,92 @@ watch([imageSrc, look, () => props.animation?.epoch, () => props.animation?.requ
     src, run: ++run, epoch: props.animation?.epoch ?? 0,
     requestId: props.animation?.requestId ?? null, serial: props.animation?.serial ?? 0,
   } : undefined;
+  canvasTicket = canvasPhase.value ? {
+    src: '', run: ++run, epoch: props.animation?.epoch ?? 0,
+    requestId: props.animation?.requestId ?? null, serial: props.animation?.serial ?? 0,
+  } : undefined;
 }, { immediate: true, flush: 'sync' });
+
+watch([canvas, view, canvasPhase], ([element, current, running], _, onCleanup) => {
+  const currentPack = pack.value;
+  if (!element || !current || !currentPack || !running) return;
+  const ctx = element.getContext('2d', { willReadFrequently: Boolean(props.interactive) });
+  if (!ctx) return;
+  const timeline = createAtelierTimeline(current);
+  const images = new Map<string, HTMLImageElement>();
+  const failed = new Set<string>();
+  let lastImage = '';
+  const blank = () => ctx.clearRect(0, 0, current.size[0], current.size[1]);
+
+  function imageFor(path: string) {
+    if (failed.has(path)) return;
+    const url = currentPack!.url(path);
+    if (!url) return;
+    const cached = images.get(path);
+    if (cached) {
+      images.delete(path);
+      images.set(path, cached);
+      return cached;
+    }
+    const image = new Image();
+    image.decoding = 'async';
+    image.onerror = () => { failed.add(path); images.delete(path); };
+    image.src = url;
+    images.set(path, image);
+    if (images.size > 16) images.delete(images.keys().next().value!);
+    return image;
+  }
+
+  function paint() {
+    const next = timeline.draw(props.animation, sceneNow());
+    const { frame, clip, offsetMs } = next;
+    const action = clip?.action ?? 'still';
+    const phase = clip?.phase ?? '';
+    if (element!.dataset.action !== action) element!.dataset.action = action;
+    if (element!.dataset.phase !== phase) element!.dataset.phase = phase;
+    const source = imageFor(frame.path);
+    const image = source?.complete && source.naturalWidth ? source : undefined;
+    const imageKey = `${frame.path}/${frame.rect?.join(',') ?? ''}/${frame.offset?.join(',') ?? ''}`;
+    if (image && imageKey !== lastImage) {
+      blank();
+      if (frame.rect) {
+        const [x, y, width, height] = frame.rect;
+        const [dx, dy] = frame.offset ?? [0, 0];
+        ctx!.drawImage(image, x, y, width, height, dx, dy, width, height);
+      } else ctx!.drawImage(image, 0, 0);
+      lastImage = imageKey;
+      painted = { view: current!, clip, offsetMs };
+    } else if (image && painted) {
+      painted.offsetMs = offsetMs;
+    } else if (!lastImage || failed.has(frame.path)) {
+      const still = imageFor(current!.still);
+      if (still?.complete && still.naturalWidth && lastImage !== current!.still) {
+        blank();
+        ctx!.drawImage(still, 0, 0);
+        lastImage = current!.still;
+        painted = { view: current!, offsetMs: 0 };
+      }
+    }
+    if (clip) {
+      const ahead = frameAt(clip, Math.min(clipDuration(clip) - 0.001, offsetMs + 160));
+      if (ahead?.path !== frame.path && ahead) imageFor(ahead.path);
+    }
+    if (effect.value && painted) {
+      const location = geometryAt(painted.view, painted.clip, painted.offsetMs).anchors[effect.value.anchor];
+      if (location?.[0] !== effectAnchor.value?.[0] || location?.[1] !== effectAnchor.value?.[1]) effectAnchor.value = location;
+    } else effectAnchor.value = undefined;
+    frameLoop = requestAnimationFrame(paint);
+  }
+
+  frameLoop = requestAnimationFrame(paint);
+  onCleanup(() => {
+    cancelAnimationFrame(frameLoop);
+    for (const image of images.values()) image.onerror = null;
+    images.clear();
+    painted = undefined;
+    blank();
+  });
+}, { flush: 'post' });
 
 function eventPlayback(event: Event) {
   const image = event.currentTarget as HTMLImageElement;
@@ -84,7 +227,7 @@ function eventPlayback(event: Event) {
 
 function loaded(event: Event) {
   const current = eventPlayback(event);
-  if (!current || !restingGesturePose.value || current.ticket.src !== stillUrl(look.value)) return;
+  if (!current || !restingGesturePose.value) return;
   const { image, ticket } = current;
   if (image.naturalWidth !== spriteWidth || image.naturalHeight !== spriteHeight) return;
   const canvas = document.createElement('canvas');
@@ -109,18 +252,42 @@ function imageFailed(event: Event) {
   if (current && samePlayback(current.ticket, playback.value)) failedSources.value.add(current.ticket.src);
 }
 
+function currentTicket() { return canvasPhase.value ? canvasTicket : playback.value; }
+
+const zoneRoles: Record<string, Zone> = {
+  head: 'head', hair: 'head', forehead: 'head', cheek: 'cheek', ear: 'head',
+  hand: 'hand', hand_l: 'hand', hand_r: 'hand', shoulder: 'shoulder',
+  shoulder_l: 'shoulder', shoulder_r: 'shoulder', accessory: 'accessory',
+};
+
+function packageZone(px: number, py: number) {
+  if (!painted || painted.view !== view.value) return;
+  const { zones } = geometryAt(painted.view, painted.clip, painted.offsetMs);
+  const zone = zoneAt(zones, px, py);
+  if (zone) return zoneRoles[zone];
+}
+
 function hit(event: PointerEvent): GesturePoint | undefined {
-  if (!restingGesturePose.value || !alpha || !samePlayback(alpha.ticket, playback.value)) return;
+  if (!restingGesturePose.value) return;
+  const source = canvasPhase.value ? canvas.value : undefined;
+  if (!source && (!alpha || !samePlayback(alpha.ticket, playback.value))) return;
+  const width = source?.width ?? spriteWidth;
+  const height = source?.height ?? spriteHeight;
   const element = event.currentTarget as HTMLElement;
   const rect = element.getBoundingClientRect();
   const x = event.clientX - rect.left;
   const y = event.clientY - rect.top;
-  const pixel = spritePoint(x, y, rect.width, rect.height, spriteWidth, spriteHeight);
+  const pixel = spritePoint(x, y, rect.width, rect.height, width, height);
   if (!pixel) return;
   const [px, py] = pixel;
-  const zone = gestureZone(look.value, px, py);
-  if (!zone || alpha.pixels[(py * spriteWidth + px) * 4 + 3] < 128) return;
-  const scale = Math.max(0.65, Math.min(1, rect.width * 2 / spriteWidth, rect.height * 2 / spriteHeight));
+  const zone = source ? packageZone(px, py) : gestureZone(look.value, px, py);
+  if (!zone) return;
+  try {
+    const value = source ? source.getContext('2d')?.getImageData(px, py, 1, 1).data[3]
+      : alpha?.pixels[(py * width + px) * 4 + 3];
+    if ((value ?? 0) < 16) return;
+  } catch { return; }
+  const scale = Math.max(0.65, Math.min(1, rect.width * 2 / width, rect.height * 2 / height));
   return { id: event.pointerId, zone, x: x / scale, y: y / scale, t: performance.now() };
 }
 
@@ -128,7 +295,7 @@ function down(event: PointerEvent) {
   if (trace) { cancelGesture(); return; }
   if (!event.isPrimary || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const point = hit(event);
-  const ticket = playback.value;
+  const ticket = currentTicket();
   if (!point || !ticket) return;
   const element = event.currentTarget as HTMLElement;
   try { element.setPointerCapture(event.pointerId); }
@@ -149,7 +316,7 @@ function up(event: PointerEvent) {
   const finished = trace;
   const last = hit(event);
   cancelGesture();
-  if (!last || !samePlayback(finished.ticket, playback.value)) return;
+  if (!last || !samePlayback(finished.ticket, currentTicket())) return;
   const action = classifyTouch([...finished.points, last], { interactive: props.interactive });
   if (action) emit('gesture', action);
 }
@@ -170,17 +337,20 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', updateVisibility);
   document.removeEventListener('pointerdown', otherPointer, true);
   cancelGesture();
+  cancelAnimationFrame(frameLoop);
   alpha = undefined;
 });
 </script>
 
 <template>
-  <div v-if="playback" class="avatar" :class="{ 'avatar--touch': restingGesturePose }"
+  <div v-if="playback || canvasPhase" class="avatar" :class="{ 'avatar--touch': restingGesturePose }" :data-framing="framing"
     @pointerdown="down" @pointermove="move" @pointerup="up"
     @pointercancel="cancelGesture" @lostpointercapture="cancelGesture">
-    <img :key="playback.run" class="avatar__portrait" :data-playback="playback.run" :src="playback.src" :alt="name"
+    <img v-if="playback" :key="playback.run" class="avatar__portrait" :data-playback="playback.run" :src="playback.src" :alt="name"
       draggable="false" @load="loaded" @error="imageFailed">
-    <img v-if="cue !== 'none'" :key="cue" class="avatar__cue" :class="'avatar__cue--' + cue" :src="effectUrl(cue)"
+    <canvas v-else-if="view" ref="canvas" class="avatar__portrait" :width="view.size[0]" :height="view.size[1]"
+      role="img" :aria-label="name" />
+    <img v-if="cue !== 'none'" :key="cue" class="avatar__cue" :class="'avatar__cue--' + cue" :src="effectSource" :style="effectStyle"
       alt="" aria-hidden="true" draggable="false">
   </div>
 </template>

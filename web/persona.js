@@ -51,8 +51,9 @@ function showPersonaEditor() {
   const context = {id: person.id, threadId: state().threadId, mode: state().mode, phase: 0, working: false};
   personaEditor = context;
   $("personaForm").hidden = true;
-  $("personaTemplate").replaceChildren(...cast.filter(item => item.id !== person.id)
-    .map(item => new Option(profile(item).name, item.id)));
+  const templates = cast.filter(item => item.id !== person.id);
+  $("personaTemplateBox").hidden = !templates.length;
+  $("personaTemplate").replaceChildren(...templates.map(item => new Option(profile(item).name, item.id)));
   $("personaSituation").value = $("personaPreviewMode").value = context.mode;
   $("personaPhase").value = "0";
   setPersonaTab("base");

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { isAnimatedLook, stillUrl } from '../../web/atelier/assets.js';
+import { stillUrl } from '../../web/atelier/assets.js';
 import Avatar from './Avatar.vue';
 import CaptureSourceDialog from './CaptureSourceDialog.vue';
 import ConfirmDialog from './ConfirmDialog.vue';
@@ -12,7 +12,7 @@ import { avatarSettings, chatModes, moodLabels, scenarioLabels } from './domain'
 import type { Exchange } from './domain';
 import { hasGestureZones } from './gesture-zones';
 import { useDesktop } from './useDesktop';
-import type { CharacterId, ChatMode, Profile, ProfilePatch, Scenario } from './types';
+import type { CharacterId, ChatMode, Framing, Profile, ProfilePatch, Scenario } from './types';
 
 const state = reactive(useDesktop());
 const page = ref<'chat' | 'profile' | 'persona' | 'system'>('chat');
@@ -22,14 +22,12 @@ const displayAvatar = computed(() => {
   if (!visibleProfile.value) return;
   return avatarSettings(visibleProfile.value);
 });
-const hasAnimatedLook = computed(() => {
-  const avatar = displayAvatar.value;
-  return avatar !== undefined && isAnimatedLook(avatar.look ?? avatar.id);
-});
 const canTouchLook = computed(() => {
   const avatar = displayAvatar.value;
-  return avatar !== undefined && hasGestureZones(avatar.look ?? avatar.id);
+  return avatar !== undefined && (Boolean(state.packageView?.zones.length)
+    || state.effectiveFraming === 'torso' && hasGestureZones(avatar.look ?? avatar.id));
 });
+const framingLabels: Record<Framing, string> = { head: 'Голова', torso: 'По пояс', full: 'В полный рост' };
 const fileInput = ref<HTMLInputElement>();
 const thread = ref<HTMLElement>();
 const questionInput = ref<HTMLTextAreaElement>();
@@ -143,6 +141,12 @@ async function changeScenario(event: Event) {
   field.value = state.chat.scenario ?? '';
 }
 
+async function changeFraming(event: Event) {
+  const field = event.target as HTMLSelectElement;
+  await state.setFraming(field.value as Framing);
+  field.value = state.effectiveFraming;
+}
+
 watch(() => [state.character?.id, target.value?.id, target.value?.answer, target.value?.state], (current, previous) => {
   const node = thread.value;
   if (!node) return;
@@ -187,16 +191,25 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
             <button type="button" class="quiet stage-edit" :disabled="busyHere || page === 'profile'" @click="edit">Настроить</button>
           </div>
           <Avatar v-if="displayAvatar && visibleProfile" :key="state.character?.id" :settings="displayAvatar" :name="visibleProfile.name"
-            view="2d" :animation="state.animation" :interactive="canTouchLook && state.gesturesEnabled" :active="state.mode === 'panel'" effects
+            view="2d" :framing="state.effectiveFraming" :animation="state.animation"
+            :interactive="canTouchLook && state.gesturesEnabled" :active="state.mode === 'panel'" effects
             @gesture="state.gesture" />
           <p v-else class="stage-placeholder" role="status">{{ state.loading ? 'Запуск локальной службы…' : 'Героини загружаются из локальной службы.' }}</p>
           <p v-if="state.greetingText" class="stage-message" role="status">{{ state.greetingText }}</p>
-          <p v-else-if="visibleProfile && !hasAnimatedLook" class="stage-message">Этот облик доступен как иллюстрация.</p>
+          <p v-else-if="visibleProfile && state.effectiveFraming !== state.preferredFraming" class="stage-message" role="status">
+            Выбранный вид недоступен. Сейчас показан вид «{{ framingLabels[state.effectiveFraming] }}».
+          </p>
+          <p v-else-if="visibleProfile && !state.sceneAnimated" class="stage-message">Для этого вида доступна статичная иллюстрация.</p>
         </div>
         <div v-if="visibleProfile && state.character" class="character-info">
           <p class="character-role">{{ state.character.role }}</p>
           <h1>{{ visibleProfile.name || state.character.name }}</h1>
           <p class="tagline">{{ state.character.tagline }}</p>
+          <label v-if="state.availableFramings.length > 1" class="field framing-field">Крупность персонажа
+            <select aria-label="Крупность персонажа" :value="state.effectiveFraming" :disabled="state.profileBusy" @change="changeFraming">
+              <option v-for="framing in state.availableFramings" :key="framing" :value="framing">{{ framingLabels[framing] }}</option>
+            </select>
+          </label>
           <p v-if="state.companion" class="character-mood" role="status">
             <span>Настроение</span> <strong>{{ moodLabels[state.companion.mood.state] }}</strong>
           </p>
@@ -303,7 +316,7 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
           </article>
         </div>
 
-        <p v-if="state.chat.notice || state.modelError" class="notice chat-notice" role="status">{{ state.chat.notice || state.modelError }}</p>
+        <p v-if="state.chat.notice || state.streamStatus || state.modelError" class="notice chat-notice" role="status">{{ state.chat.notice || state.streamStatus || state.modelError }}</p>
         <form class="composer" @submit.prevent="state.submit()">
           <div v-if="state.chat.relatedAnswerId" class="chat-link">
             <span>Ответ на совет</span>

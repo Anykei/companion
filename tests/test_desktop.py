@@ -300,7 +300,7 @@ class DesktopServiceTests(unittest.TestCase):
             legacy.execute("INSERT INTO ratings VALUES (?,?,?,?)", ("mira", str(uuid4()), "warm", 5))
         legacy.close()
         first = self.start_service()
-        self.assertEqual(first.get("/api/settings").json()["character"], "nika")
+        self.assertEqual(first.get("/api/settings").json()["character"], "yoruichi")
         window = {"width": 219.5, "height": 320.25, "x": -1280, "y": 45}
         self.assertEqual(first.put("/api/settings", json={"character": "storm"}).status_code, 422)
         saved = first.put("/api/settings", json={"character": "blair", "model": "fixture-vision",

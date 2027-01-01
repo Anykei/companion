@@ -11,10 +11,10 @@ const dist = resolve(root, 'desktop/dist');
 const characters = JSON.parse(await readFile(resolve(root, 'characters.json'), 'utf8'));
 const fixture = (name) => resolve(root, 'tests/fixtures', name);
 const types = {
-  '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webp': 'image/webp', '.html': 'text/html',
+  '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webp': 'image/webp', '.html': 'text/html', '.json': 'application/json',
 };
 
-function tauriMock({ people, motion, capture, modelAvailable }) {
+function tauriMock({ people, motion, capture, modelAvailable, stormFocus }) {
   let serial = 0;
   let current;
   const callbacks = new Map();
@@ -32,6 +32,8 @@ function tauriMock({ people, motion, capture, modelAvailable }) {
   let sceneResponseLost = false;
   const captures = { sources: [], started: [], delivered: [], crops: [], cancelled: [] };
   let releaseCapture;
+  let releaseFirst;
+  let releaseLast;
   const sampleImage = (width, height, type) => {
     const canvas = document.createElement('canvas');
     canvas.width = width;
@@ -45,7 +47,7 @@ function tauriMock({ people, motion, capture, modelAvailable }) {
   const overlay = { name: 'Мира', view: '2d', mood: 'idle', text: 'Текст только для панели', scale: 1.25, interactive: true,
     mode: 'observe', avatar: { id: 'mira', hair: '#ebcca7', eyes: '#488273', outfit: '#287465', style: 'fantasy',
       accessory: true, motion, level: 1 } };
-  const profiles = people.map((person) => ({ id: person.id, look: person.id, name: person.name,
+  const profiles = people.map((person) => ({ id: person.id, look: stormFocus && person.id === 'yoruichi' ? 'storm' : person.id, name: person.name,
     view: person.id === 'yoruichi' ? '3d' : '2d', score: 10, level: 1,
     stage: 'Знакомство', auto: true, romance: false, show_score: true, cooler_left: 0, accessory: true, motion,
     tone: 'balanced', detail: 'balanced', address: '', notes: '',
@@ -79,6 +81,9 @@ function tauriMock({ people, motion, capture, modelAvailable }) {
   };
   window.__companionTest = { profiles, requests, reactions, emit, overlayReady: false, overlay, captures,
     personaWrites, previews, cleared, relationshipResets, companionWrites, companionPreviews, sceneReports, acceptedScenes,
+    savedSettings: () => ({ ...settings }),
+    releaseFirst: () => releaseFirst?.(),
+    releaseLast: () => releaseLast?.(),
     enableModel: () => { modelAvailable = true; },
     loseSceneResponse: () => { sceneResponseLost = true; },
     addFixtureEpisode: (character, episode) => companionRecords.get(character).episodes.push(episode),
@@ -226,6 +231,11 @@ function tauriMock({ people, motion, capture, modelAvailable }) {
             channel({ local: true, done: true });
           } else if (!args.request.send_as_is && question === 'фцв') {
             channel({ local: true, notice: 'Сравнение отложено.', done: true });
+          } else if (question === 'Проверить смену крупности') {
+            await new Promise((resolve) => { releaseFirst = resolve; });
+            channel({ delta: 'Текст пришёл во время размышления.' });
+            await new Promise((resolve) => { releaseLast = resolve; });
+            channel({ delta: ' Продолжение.', done: true });
           } else if (question === 'Ждать и отменить' || question === 'Прервать поток') {
             if (question === 'Прервать поток') channel({ delta: 'Первый фрагмент' });
             await new Promise((resolve) => {
@@ -251,7 +261,7 @@ function tauriMock({ people, motion, capture, modelAvailable }) {
   }
 }
 
-async function browserFixture(t, path = '/', { motion = false, reducedMotion = 'no-preference', capture, modelAvailable = true } = {}) {
+async function browserFixture(t, path = '/', { motion = false, reducedMotion = 'no-preference', capture, modelAvailable = true, stormFocus = false } = {}) {
   const server = createServer(async (req, res) => {
     const path = resolve(dist, `.${req.url === '/' ? '/index.html' : req.url}`);
     if (!path.startsWith(dist + sep)) { res.writeHead(404).end(); return; }
@@ -269,9 +279,10 @@ async function browserFixture(t, path = '/', { motion = false, reducedMotion = '
   const page = await browser.newPage({ viewport: { width: 1120, height: 780 }, reducedMotion, deviceScaleFactor: capture ? 1.5 : 1 });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error));
-  await page.addInitScript(tauriMock, { people: characters, motion, capture, modelAvailable });
+  const people = stormFocus ? characters : characters.map((person) => ({ ...person, selectable: true }));
+  await page.addInitScript(tauriMock, { people, motion, capture, modelAvailable, stormFocus });
   await page.goto(`http://127.0.0.1:${server.address().port}${path}`);
-  if (path === '/') await page.getByRole('heading', { name: 'Ника', exact: true }).waitFor();
+  if (path === '/') await page.getByRole('heading', { name: stormFocus ? 'Йоруичи' : 'Ника', exact: true }).waitFor();
   return { page, errors };
 }
 
@@ -635,9 +646,7 @@ test('2D Atelier avatar loads real animated assets for greetings and chat', { ti
   await page.getByRole('textbox', { name: 'Сообщение' }).fill('Ждать и отменить');
   await page.getByRole('button', { name: 'Отправить' }).click();
   await checkBundledPortrait(page, 'Ника', /\/think(?:-[^/]+)?\.webp$/, 'image/webp');
-  const cue = page.locator('.avatar__cue--dots');
-  await cue.waitFor();
-  assert.match(await cue.getAttribute('src'), /\/dots(?:-[^/]+)?\.webp$/);
+  assert.equal(await page.locator('.avatar__cue').count(), 0);
   await page.getByRole('button', { name: 'Остановить' }).click();
   await checkBundledPortrait(page, 'Ника', idle, 'image/webp');
   assert.deepEqual(errors, []);
@@ -673,7 +682,7 @@ test('Atelier looks keep their profile identity, chat and legacy settings while 
   await cast.getByRole('button', { name: 'Йоруичи', exact: true }).click();
   await checkBundledPortrait(page, 'Йоруичи', /\/yoruichi(?:-[^/]+)?\.png$/, 'image/png');
   await openLook('storm');
-  await checkBundledPortrait(page, 'Йоруичи', /\/storm(?:-[^/]+)?\.png$/, 'image/png');
+  await checkBundledPortrait(page, 'Йоруичи', /\/still(?:-[^/]+)?\.png$/, 'image/png');
   assert.equal(await page.getByRole('button', { name: '3D', exact: true }).count(), 0);
   assert.equal(await page.locator('.stage canvas').count(), 0);
   await save();
@@ -712,6 +721,75 @@ test('Atelier looks keep their profile identity, chat and legacy settings while 
     characters: ['yoruichi', 'blair'],
     looks: [{ look: 'yoruichi', view: '3d' }, { look: 'blair_cat', view: '2d' }],
   });
+  assert.deepEqual(errors, []);
+});
+
+test('Storm focus shows one heroine and changes framing in an active silent stream', { timeout: 30_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { motion: true, stormFocus: true });
+  page.setDefaultTimeout(8_000);
+  const cast = page.getByRole('navigation', { name: 'Выбор героини' });
+  assert.deepEqual((await cast.getByRole('button').allTextContents()).map((value) => value.trim()), ['Йоруичи']);
+  const framing = page.getByLabel('Крупность персонажа', { exact: true });
+  const canvas = page.locator('.stage canvas[aria-label="Йоруичи"]');
+  const publishFirst = async () => page.evaluate(() => new Promise((resolve) => {
+    const started = performance.now();
+    const observer = new MutationObserver(() => {
+      const current = document.querySelector('.exchange:last-child .assistant-message p');
+      if (current?.textContent !== 'Текст пришёл во время размышления.') return;
+      observer.disconnect();
+      resolve(performance.now() - started);
+    });
+    observer.observe(document.querySelector('.thread'), { subtree: true, childList: true, characterData: true });
+    window.__companionTest.releaseFirst();
+  }));
+  await canvas.waitFor();
+  await framing.selectOption('head');
+  await page.waitForFunction(() => {
+    const surface = document.querySelector('.stage canvas');
+    const paint = surface?.getContext('2d');
+    return surface?.width === 448 && paint?.getImageData(224, 224, 1, 1).data[3] >= 16;
+  });
+  await page.getByLabel('Тема', { exact: true }).selectOption('compare');
+  const question = page.getByRole('textbox', { name: 'Сообщение' });
+  await question.fill('Проверить смену крупности');
+  await question.press('Enter');
+  await page.waitForFunction(() => document.querySelector('.stage canvas')?.dataset.action === 'think.compare', null, { timeout: 10_000 });
+  await framing.selectOption('full');
+  await page.waitForFunction(() => {
+    const surface = document.querySelector('.stage canvas');
+    const paint = surface?.getContext('2d');
+    return surface?.width === 512 && surface.height === 960 && surface.dataset.action === 'think.compare'
+      && paint?.getImageData(256, 480, 1, 1).data[3] >= 16;
+  });
+  const animatedLatency = await publishFirst();
+  await page.getByText('Текст пришёл во время размышления.', { exact: true }).waitFor();
+  assert.notEqual(await canvas.getAttribute('data-action'), 'talk');
+  await page.evaluate(() => window.__companionTest.releaseLast());
+  await page.getByText('Текст пришёл во время размышления. Продолжение.', { exact: true }).waitFor();
+  await page.waitForFunction(() => {
+    const app = window.__companionTest;
+    const profile = app.profiles.find(({ id }) => id === 'yoruichi');
+    return profile.framing === 'full' && app.overlay.avatar.framing === 'full';
+  });
+  assert.deepEqual(await page.evaluate(() => {
+    const app = window.__companionTest;
+    const profile = app.profiles.find(({ id }) => id === 'yoruichi');
+    return { selected: app.savedSettings().character, preserved: app.profiles.length, legacy: profile.view,
+      requests: app.requests.map(({ character }) => character) };
+  }), { selected: 'nika', preserved: 5, legacy: '3d', requests: ['yoruichi'] });
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await checkBundledPortrait(page, 'Йоруичи', /\/still(?:-[^/]+)?\.png$/, 'image/png', { width: 512, height: 960 });
+  await canvas.waitFor({ state: 'detached' });
+  await question.fill('Проверить смену крупности');
+  await question.press('Enter');
+  await page.waitForFunction(() => window.__companionTest.requests.length === 2);
+  const stillLatency = await publishFirst();
+  await page.evaluate(() => window.__companionTest.releaseLast());
+  await page.waitForFunction(() => document.querySelector('.exchange:last-child .assistant-message p')?.textContent
+    === 'Текст пришёл во время размышления. Продолжение.');
+  t.diagnostic(`Mocked event to visible text: animation ${animatedLatency.toFixed(1)} ms, reduced motion ${stillLatency.toFixed(1)} ms.`);
+  assert.equal(await page.locator('.avatar__cue').count(), 0);
   assert.deepEqual(errors, []);
 });
 

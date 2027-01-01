@@ -2,6 +2,7 @@ import type { AnimationFrame } from './director';
 
 export type CharacterId = 'nika' | 'rin' | 'mira' | 'yoruichi' | 'blair';
 export type View = '2d' | '3d';
+export type Framing = 'head' | 'torso' | 'full';
 export type Mood = 'idle' | 'thinking' | 'talking' | 'happy' | 'warm' | 'wave' | 'point';
 export type Mode = 'panel' | 'observe' | 'hidden';
 export type Feedback = 'like' | 'cooler' | 'undo' | 'resume_tone';
@@ -99,12 +100,14 @@ export interface Character {
   tagline: string;
   accent: string;
   example: string;
+  selectable?: boolean;
   looks?: CharacterLook[];
 }
 
 export interface AvatarSettings {
   id: CharacterId;
   look?: string;
+  framing?: Framing;
   hair: string;
   eyes: string;
   outfit: string;
@@ -132,7 +135,7 @@ export interface Profile extends AvatarSettings {
 }
 
 export type ProfilePatch = Partial<Pick<Profile,
-  'name' | 'address' | 'tone' | 'detail' | 'notes' | 'look' | 'motion' | 'auto' | 'romance' | 'show_score'>>;
+  'name' | 'address' | 'tone' | 'detail' | 'notes' | 'look' | 'framing' | 'motion' | 'auto' | 'romance' | 'show_score'>>;
 
 export interface Settings {
   character: CharacterId;

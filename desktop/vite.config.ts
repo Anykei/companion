@@ -32,6 +32,9 @@ export default defineConfig({
   },
   build: {
     target: 'safari15',
+    // The local manifests are fetched on demand. Keep their URLs same-origin
+    // so the packaged WebView can resolve small catalogs under connect-src.
+    assetsInlineLimit: (path) => path.endsWith('.json') ? false : undefined,
     rollupOptions: { input: { main: fromHere('index.html'), overlay: fromHere('overlay.html') } },
   },
 });
