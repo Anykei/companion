@@ -38,7 +38,7 @@ export function createDirector(): {
   end(epoch: number, id: string, time?: number, outcome?: 'done' | 'cancelled' | 'error'): boolean;
   queueSpeech(ticket: SpeechTicket): boolean;
   speechPlayback(event: SpeechPlayback): boolean;
-  stopSpeech(): void;
+  stopSpeech(): boolean;
   touch(epoch: number, time: number, clip: Gesture, duration: number): boolean;
   cancelTouch(): void;
   sample(time: number): Direction;

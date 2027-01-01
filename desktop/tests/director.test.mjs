@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import test from 'node:test';
+import { createRenderer, nextTick, ref } from 'vue';
+import { createAtelierTimeline } from '../src/atelier-playback.ts';
 import { classifyTouch, createDirector, samePlayback, spritePoint } from '../src/director.ts';
 
 function start() {
@@ -182,6 +186,123 @@ test('speech outside a request cannot resume after failure, a new question, hidi
   assert.ok(director.begin(epoch, 'new-question', 145));
   assert.equal(question('resumed', 150), false);
   assert.equal(director.sample(151).clip, 'still');
+});
+
+test('all nine Atelier views drop the speech frame immediately when playback stops or pauses', () => {
+  for (const look of ['storm', 'yoruichi', 'yoruichi_cat']) {
+    const manifest = new URL(`../../web/atelier/packs/storm/looks/${look}/manifest.json`, import.meta.url);
+    const { views } = JSON.parse(readFileSync(manifest, 'utf8'));
+    for (const [framing, view] of Object.entries(views)) {
+      for (const stopAt of [1076, 1240, 1609, 1917]) {
+        for (const outcome of ['ended', 'paused', 'failed', 'cancelled', 'stop', 'hide', 'reduce']) {
+          const timeline = createAtelierTimeline(view);
+          const director = createDirector();
+          const ticket = { epoch: director.reset(), profileId: 'yoruichi', utteranceId: 'speech' };
+          const play = (state, time, change) => director.speechPlayback({ ...ticket, state, time, ...change });
+          const draw = (time) => timeline.draw(director.sample(time), time);
+          assert.ok(director.queueSpeech(ticket));
+          assert.equal(play('started', 950, { utteranceId: 'other' }), false);
+          assert.notEqual(draw(980).clip?.action, 'talk');
+          assert.ok(play('started', 1000));
+          assert.equal(draw(stopAt - 1).clip?.action, 'talk');
+          if (outcome === 'stop') assert.ok(director.stopSpeech());
+          else if (outcome === 'hide') director.display({ hide: true });
+          else if (outcome === 'reduce') director.display({ reduce: true });
+          else assert.ok(play(outcome, stopAt));
+          assert.notEqual(draw(stopAt).clip?.action, 'talk', `${look}/${framing}/${outcome}/${stopAt}`);
+          assert.notEqual(draw(stopAt + 17).clip?.action, 'talk');
+          director.display();
+          assert.equal(play('resumed', stopAt + 25), outcome === 'paused');
+          assert.equal(draw(stopAt + 25).clip?.action === 'talk', outcome === 'paused');
+          assert.equal(director.queueSpeech(ticket), false);
+        }
+      }
+    }
+  }
+});
+
+test('panel and desktop execute the same reserved touch policy, including restrained and reduced motion', async (t) => {
+  const hook = registerHooks({ resolve(specifier, context, next) {
+    if (context.parentURL?.includes('/desktop/src/') && /^\.\/[a-zA-Z-]+$/u.test(specifier)) {
+      return next(`${specifier}.ts`, context);
+    }
+    return next(specifier, context);
+  } });
+  t.after(() => hook.deregister());
+  const packRoot = new URL('../../web/atelier/packs/', import.meta.url);
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    assert.ok(url.startsWith(packRoot.href));
+    return new Response(readFileSync(new URL(url)));
+  });
+  const { useDesktop } = await import('../src/useDesktop.ts');
+  const { useOverlayWalk } = await import('../src/useOverlayWalk.ts');
+  const { ipc } = await import('../src/ipc.ts');
+  const { loadPack } = await import('../../web/atelier/packages.js');
+  for (const command of Object.keys(ipc)) t.mock.method(ipc, command, async () => undefined);
+  ipc.characters = () => new Promise(() => {});
+  ipc.overlaySpace = async () => ({ interactive: false });
+  const pack = await loadPack('storm', 'yoruichi');
+  assert.ok(pack.views.full.zones.find(({ id }) => id === 'hand_l'));
+
+  let reduced = false;
+  const noop = () => {};
+  globalThis.window = { addEventListener: noop, removeEventListener: noop, innerWidth: 1920, innerHeight: 1080,
+    devicePixelRatio: 1, matchMedia: () => ({ matches: reduced, addEventListener: noop, removeEventListener: noop }) };
+  globalThis.document = { hidden: false, addEventListener: noop, removeEventListener: noop };
+  t.after(() => { delete globalThis.window; delete globalThis.document; });
+  const { createApp } = createRenderer({ createComment: () => ({}), insert: noop, remove: noop });
+  let state;
+  ipc.publish = async (value) => { state = value; };
+  const tap = [0, 80].map((time) => ({ id: 1, zone: 'hand', x: 10, y: 10, t: time }));
+  const hand = classifyTouch(tap, { interactive: true });
+  assert.equal(hand, 'wave');
+  for (const [name, mood, policy, disallowMotion, expected] of [
+    ['neutral', 'steady', 'reserved', false, 'wave'], ['focused', 'focus', 'reserved', false, 'look'],
+    ['low', 'low', 'reserved', false, 'look'], ['off', 'steady', 'off', false, 'idle'],
+    ['reduced', 'steady', 'reserved', true, 'idle'],
+  ]) {
+    reduced = disallowMotion;
+    const profile = { id: 'yoruichi', look: 'storm', framing: 'full', motion: true, overlay_touch: true, overlay_drag: true,
+      policy: { touch: policy, waiting: 'expressive', initiative: 'off' } };
+    let panel, desktop, desktopApp;
+    const panelApp = createApp({ setup() {
+      panel = useDesktop();
+      panel.profiles.yoruichi = profile;
+      panel.settings.value.character = 'yoruichi';
+      panel.applyCompanion('yoruichi', { mood: { state: mood } });
+      panel.scenePack.value = pack;
+      return () => null;
+    } });
+    try {
+      panelApp.mount({});
+      await nextTick();
+      await nextTick();
+      panel.scenePack.value = pack;
+      panel.setGesturesEnabled(true);
+      panel.gesture(hand);
+      await nextTick();
+      await nextTick();
+      desktopApp = createApp({ setup() {
+        desktop = useOverlayWalk(ref(state), ref('desktop'), ref(true));
+        return () => null;
+      } });
+      desktopApp.mount({});
+      const pointer = { pointerId: 1, isPrimary: true, button: 0, screenX: 10, screenY: 10,
+        currentTarget: { setPointerCapture: noop, hasPointerCapture: () => true, releasePointerCapture: noop } };
+      const hit = { zone: 'hand_l', canvas: { frame: {}, layout: {} } };
+      desktop.press(pointer, hit);
+      await desktop.release(pointer);
+      assert.equal(panel.animation.value.action ?? 'idle', expected, name);
+      assert.equal(desktop.localAnimation.value?.action ?? 'idle', expected, name);
+      desktop.press(pointer, hit);
+      desktop.move({ ...pointer, screenX: 60 });
+      await desktop.release(pointer);
+      assert.equal(desktop.localAnimation.value, undefined, 'a movement did not start a touch animation');
+    } finally {
+      desktopApp?.unmount();
+      panelApp.unmount();
+    }
+  }
 });
 
 test('playback callbacks must match epoch, request, clip serial and mount run', () => {

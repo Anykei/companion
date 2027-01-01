@@ -192,6 +192,31 @@ test('Storm keeps the displayed foot planted between PNG changes across refresh 
   }
 });
 
+test('all supplied walking tracks keep continuous support at the start, repeat and end of the cycle', () => {
+  for (const look of ['storm', 'yoruichi', 'yoruichi_cat']) {
+    const source = new URL(`../../web/atelier/packs/storm/looks/${look}/manifest.json`, import.meta.url);
+    const tracks = walkingSeries(JSON.parse(readFileSync(source, 'utf8')).views.full);
+    assert.deepEqual(tracks.map(({ direction }) => direction), ['left', 'right']);
+    for (const track of tracks) {
+      const route = planWalk(settings({ series: [track], cycles: 2, startedAt: 0,
+        area: { x: 0, y: 0, width: 1920, height: 1080 }, start: [960, 810] }));
+      assert.equal(route.cycles, 2);
+      for (const part of route.parts.slice(1)) {
+        const before = sampleWalk(route, part.startsMs - 0.001);
+        const after = sampleWalk(route, part.startsMs);
+        const planted = ['left', 'right'].filter((side) => [before, after]
+          .every(({ support }) => support === 'both' || support === side));
+        assert.ok(planted.length, `${look}/${track.direction}/${part.phase}`);
+        for (const side of planted) {
+          const [oldX, oldY] = before.feet[side];
+          const [newX, newY] = after.feet[side];
+          assert.ok(Math.hypot(newX - oldX, newY - oldY) <= 2, `${look}/${track.direction}/${part.phase}/${side}`);
+        }
+      }
+    }
+  }
+});
+
 test('tracks with interpolated motion keep moving between drawing keys', () => {
   const route = planWalk(settings({ direction: 'right', cycles: 1 }));
   const hold = route.startedAt + 20;

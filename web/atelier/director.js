@@ -104,7 +104,11 @@ export function createDirector() {
     return true;
   }
 
-  function stopSpeech() { sound = undefined; }
+  function stopSpeech() {
+    const hadSpeech = Boolean(sound);
+    sound = undefined;
+    return hadSpeech;
+  }
 
   function speechPlayback({ epoch: version, profileId, utteranceId, state, time }) {
     if (version !== epoch || !sound || sound.profileId !== profileId || sound.utteranceId !== utteranceId
@@ -120,7 +124,7 @@ export function createDirector() {
   }
 
   function touch(version, time, clip, duration) {
-    if (version !== epoch || hidden || reduced || quiet || !Number.isFinite(time) || time < cooldown
+    if (version !== epoch || hidden || reduced || (quiet && clip !== "think") || !Number.isFinite(time) || time < cooldown
         || !allowedGestures.has(clip) || !Number.isFinite(duration) || duration <= 0) return false;
     gesture = { action: clip === "think" ? "look" : clip, legacy: clip, phase: "once", at: time,
       until: time + Math.min(duration, 3000) };

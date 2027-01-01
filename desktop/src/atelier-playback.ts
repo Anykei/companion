@@ -53,7 +53,9 @@ export function createAtelierTimeline(view: AtelierView) {
     const key = `${animation?.epoch}/${animation?.serial}/${action}/${phase}/${variant ?? ''}`;
     if (previous === key) return;
     previous = key;
-    const active = activeAt(stamp) ?? activeAt(now);
+    const displayed = activeAt(stamp) ?? activeAt(now);
+    // Audio state controls every speech frame. A new command cannot inherit a talk pose or its safe point.
+    const active = displayed?.clip.action === 'talk' ? undefined : displayed;
     const pose = active?.clip.to ?? neutral;
     let start = stamp;
     const next: Part[] = [];
