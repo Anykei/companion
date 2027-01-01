@@ -17,12 +17,13 @@ const intros = {
 const sharedExample = "У мага 12 ловкости, у плута 18. Перчатки устанавливают ловкость на 18. Кому их отдать?";
 const comparePrompt = "Сравни две карточки. Что изменилось в цифрах и насколько это важно?";
 const advicePrompts = ["Как самостоятельно перепроверить цифры?", "Как испытать новую сборку в тренировочном бою?"];
+const choicePrompt = "Помоги обсудить мой выбор и сравнить риски вариантов.";
 const state = () => chats.get(person.id);
 let person, cast, busy = false, reading = false, running = null;
 const thread = $("thread"), question = $("question"), model = $("models");
 const newThread = () => ({
   log: [], draft: "", files: [], threadId: crypto.randomUUID(), mode: "chat", scenario: "",
-  relatedAnswerId: null, coolerAnswerId: null, coolerLeft: 0, sendAsIs: false, compare: false,
+  relatedAnswerId: null, coolerAnswerId: null, coolerLeft: 0, sendAsIs: false, compare: false, discussChoice: false,
   policy: null, policyRequest: 0, companionRequest: 0
 });
 
@@ -55,6 +56,8 @@ function applyChatPresentation(id, presentation) {
   if (!chat) return;
   applyChatPolicy(id, presentation.policy);
   applyCompanionMood(id, presentation.mood);
+  if (presentation.match?.id) chat.match = presentation.match;
+  if (presentation.affinity_mode) chat.affinityMode = presentation.affinity_mode;
   if (Number.isInteger(presentation.cooler_left)) {
     chat.coolerLeft = presentation.cooler_left;
     if (!chat.coolerLeft && chat.coolerAnswerId) {
@@ -113,6 +116,10 @@ function toggle() {
   $("sendAsIs").hidden = !state().sendAsIs;
   $("sendAsIs").disabled = locked || !question.value.trim();
   $("compareCards").disabled = locked;
+  $("discussChoice").hidden = person.id !== "yoruichi";
+  $("discussChoice").disabled = locked || Boolean(state().relatedAnswerId);
+  $("discussChoice").setAttribute("aria-pressed", String(state().discussChoice));
+  $("matchOutcome").options[0].textContent = {win: "Победа учтена", loss: "Поражение учтено"}[state().match?.outcome] || "Исход матча";
   $("relatedAnswer").hidden = !state().relatedAnswerId;
   $("unlinkAnswer").disabled = locked;
   $("toneStatus").hidden = state().coolerLeft === 0;
@@ -167,6 +174,7 @@ function clearAnswerLinks(chat = state()) {
 function selectPrompt(prompt) {
   question.value = prompt;
   state().compare = prompt === comparePrompt;
+  state().discussChoice = false;
   state().relatedAnswerId = null;
   state().sendAsIs = false;
   question.focus();
@@ -252,6 +260,14 @@ async function add(files) {
 $("reload").onclick = loadModels;
 $("attach").onclick = () => $("files").click();
 $("compareCards").onclick = () => selectPrompt(comparePrompt);
+$("discussChoice").onclick = () => {
+  const chat = state();
+  chat.discussChoice = !chat.discussChoice;
+  chat.compare = false;
+  if (chat.discussChoice && !question.value.trim()) question.value = choicePrompt;
+  question.focus();
+  toggle();
+};
 $("files").onchange = e => {add(Array.from(e.target.files));e.target.value="";};
 document.addEventListener("paste", e => {
   if (!draft && e.clipboardData.files.length) {e.preventDefault(); add(Array.from(e.clipboardData.files));}
@@ -305,25 +321,30 @@ $("chatScenario").onchange = async event => {
   if (state() === chat) await clearConversation(scenario);
 };
 $("matchOutcome").onchange = async event => {
-  const outcome = event.target.value;
+  const action = event.target.value;
   event.target.value = "";
-  if (!outcome || saving || running) return;
-  if (!await confirmPersona(outcome === "win" ? "Отметить победу?" : "Отметить поражение?",
+  if (!action || saving || running) return;
+  const nextMatch = action === "next";
+  if (!nextMatch && !await confirmPersona(action === "win" ? "Отметить победу?" : "Отметить поражение?",
     "Исход твоего матча на время изменит настроение героини.")) return;
   const chat = state();
   const who = person;
-  if (chat.sceneAttempt?.outcome !== outcome) chat.sceneAttempt = {outcome, id: crypto.randomUUID()};
+  if (chat.sceneAttempt?.action !== action) chat.sceneAttempt = {action, id: crypto.randomUUID(), match: chat.match?.id};
   saving = true;
   chat.companionRequest++;
   toggle();
   try {
-    const next = await companionRequest(who.id, "/scene", "POST", {
-      thread_id: chat.threadId, operation_id: chat.sceneAttempt.id, outcome,
+    const operation = {thread_id: chat.threadId, operation_id: chat.sceneAttempt.id};
+    const next = await companionRequest(who.id, nextMatch ? "/match" : "/scene", "POST", {
+      ...operation, ...(nextMatch ? {action: "next"} : {outcome: action, match_id: chat.sceneAttempt.match}),
     });
     chat.sceneAttempt = undefined;
     receiveCompanionState(who.id, next);
     void refreshPolicy(who);
-    toast("Исход матча отмечен.");
+    const messages = {recorded: "Исход матча отмечен.", duplicate: "Результат этого матча уже учтён.",
+      conflict: "Для этого матча уже указан другой исход. Начни следующий матч.",
+      stale: "Этот матч уже недоступен. Обнови его состояние."};
+    toast(nextMatch ? "Начат следующий матч." : messages[next.match_event?.status]);
   } catch (error) {
     notice(error.message);
   } finally {
@@ -366,7 +387,7 @@ async function submitMessage(sendAsIs = false) {
   const controller = new AbortController();
   const started = performance.now();
   let first = 0;
-  let local = false, complete = false, localNotice = "";
+  let local = false, complete = false, localNotice = "", matchReported = false;
   const seconds = t => ((t - started) / 1000).toFixed(2).replace(".", ",") + " с";
   running = controller;
   beginAvatarTurn(requestId, chat.compare || chat.scenario === "compare");
@@ -385,6 +406,7 @@ async function submitMessage(sendAsIs = false) {
       body: JSON.stringify({
         character: who.id, model: model.value, messages, images, request_id: requestId,
         thread_id: chat.threadId, mode: chat.mode, scenario: chat.scenario || undefined, related_answer_id: chat.relatedAnswerId,
+        match_id: chat.match?.id, discuss_choice: !sendAsIs && chat.discussChoice,
         send_as_is: sendAsIs, compare_shortcut: !sendAsIs && chat.compare && user.content === comparePrompt
       }),
       signal:controller.signal
@@ -397,7 +419,7 @@ async function submitMessage(sendAsIs = false) {
       const event = JSON.parse(line);
       if (event.request_id && event.request_id !== requestId) return;
       if (event.error) throw new Error(event.error);
-      if (event.policy || event.mood || Number.isInteger(event.cooler_left)) {
+      if (event.policy || event.mood || event.match || Number.isInteger(event.cooler_left)) {
         chat.policyRequest++;
         applyChatPresentation(who.id, event);
       }
@@ -407,6 +429,7 @@ async function submitMessage(sendAsIs = false) {
         if (typeof event.notice === "string") localNotice = event.notice;
       }
       if (event.can_reply_to_advice) answer.canReply = true;
+      if (event.match_event) matchReported = true;
       if (event.done) complete = true;
       if (typeof event.delta === "string" && event.delta) {
         if (!first && event.delta.trim()) first = performance.now();
@@ -429,9 +452,9 @@ async function submitMessage(sendAsIs = false) {
     if (!complete) throw new Error("Ответ прервался. Повтори запрос или выбери другую модель.");
     if (local) {
       if (answer.content.trim()) chat.log.push({...user, local: true}, {...answer, local: true});
-      question.value = user.content;
+      question.value = matchReported ? "" : user.content;
       chat.files = images;
-      chat.sendAsIs = true;
+      chat.sendAsIs = !matchReported;
       endAvatarTurn(requestId, "cancelled");
       notice(localNotice);
       render();
@@ -446,7 +469,7 @@ async function submitMessage(sendAsIs = false) {
     if (thread.scrollHeight - thread.scrollTop - thread.clientHeight < 100) thread.scrollTop = thread.scrollHeight;
     chat.log.push(user,answer);
     chat.relatedAnswerId = null;
-    chat.sendAsIs = chat.compare = false;
+    chat.sendAsIs = chat.compare = chat.discussChoice = false;
     endAvatarTurn(requestId, "done");
     void refreshProfile(who.id);
     void refreshCompanion(who);
@@ -463,11 +486,9 @@ async function submitMessage(sendAsIs = false) {
     if (controller.signal.aborted && answer.content) {
       answer.stopped = user.stopped = true;
       chat.log.push(user,answer);
-    } else {
-      question.value = user.content;
-      chat.files = images;
     }
-    if (controller.signal.aborted) clearAnswerLinks(chat);
+    question.value = user.content;
+    chat.files = images;
     notice(controller.signal.aborted ? "Ответ остановлен." : error.message);
     render();
   } finally {

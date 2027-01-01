@@ -73,7 +73,7 @@
   <div class="chat-head"><h2>Диалог</h2><div class="chat-tools">
     <label class="sr" for="chatMode">Ситуация диалога</label><select id="chatMode" disabled></select>
     <label class="sr" for="chatScenario">Тема задачи</label><select id="chatScenario" disabled></select>
-    <label class="sr" for="matchOutcome">Исход матча</label><select id="matchOutcome" disabled><option value="">Исход матча</option><option value="win">Победа</option><option value="loss">Поражение</option></select>
+    <label class="sr" for="matchOutcome">Исход матча</label><select id="matchOutcome" disabled><option value="">Исход матча</option><option value="win">Победа</option><option value="loss">Поражение</option><option value="next">Следующий матч</option></select>
     <button class="clear" id="clear" disabled><svg><use href="#delete"/></svg>Очистить</button>
   </div></div>
   <div id="thread" role="log" aria-live="polite"></div>
@@ -88,6 +88,7 @@
     <input type="file" id="files" accept="image/png,image/jpeg,image/webp" multiple hidden>
     <button class="attach" type="button" id="attach" title="PNG, JPEG или WebP"><svg><use href="#image"/></svg><span id="count">Добавить снимок</span></button>
     <button class="attach" type="button" id="compareCards">Сравнить карточки</button>
+    <button class="attach" type="button" id="discussChoice" aria-pressed="false" hidden>Обсудить мой выбор</button>
     <button class="attach" type="button" id="sendAsIs" hidden>Отправить как есть</button>
     <button class="primary" type="submit" id="send" title="Отправить" aria-label="Отправить" disabled><svg><use href="#arrow-up"/></svg></button>
    </div>
@@ -216,7 +217,7 @@
     </section>
     <section id="bondPage" class="page" hidden>
      <div id="levelHead"><span><svg><use href="#heart"/></svg> <strong id="levelTitle"></strong></span><b id="levelNumber"></b></div>
-     <label class="toggleRow"><span><strong>Развивать симпатию по диалогу</strong><small>Учитываются подтверждённые поступки из разговора.</small></span><input id="auto" type="checkbox" role="switch"></label>
+     <label class="toggleRow"><span><strong>Оценивать поступки в диалоге</strong><small id="affinityStatus" role="status">Учитываются подтверждённые поступки из разговора.</small></span><input id="auto" type="checkbox" role="switch"></label>
      <label class="toggleRow"><span><strong>Показывать число</strong><small>Название этапа видно в любом случае.</small></span><input id="show_score" type="checkbox" role="switch"></label>
      <label class="toggleRow"><span><strong>Лёгкий флирт</strong><small id="romanceText"></small></span><input id="romance" type="checkbox" role="switch"></label>
      <p class="helper">Оценка ответа подсказывает героине, какой тон подошёл. Счёт от нажатия не меняется.</p>

@@ -39,6 +39,10 @@ class FixtureModel:
             yield {"delta": " Продолжение без повторного вступления."}
         elif messages[-1]["content"] == "Как самостоятельно перепроверить цифры?":
             yield {"delta": "Сначала перепроверь исходные цифры."}
+        elif messages[-1]["content"] == "Помоги обсудить мой выбор и сравнить риски вариантов.":
+            yield {"delta": "1. Иди напрямую, путь короче, но риск выше.\n"
+                            "2. Выбери обход, это займёт больше времени.\n"
+                            "Реши сам, какой риск тебе подходит."}
         else:
             yield {"delta": "Ответ тестовой модели."}
         yield {"done": True}
@@ -176,6 +180,34 @@ test('browser local replies preserve the draft and use confirmed advice IDs with
   await page.getByText('Ответ тестовой модели.', {exact: true}).waitFor();
   assert.notEqual(posts.at(-1).body.thread_id, advice.thread_id);
   assert.deepEqual(posts.at(-1).body.messages, [{role: 'user', content: 'Как дела?'}]);
+  assert.deepEqual(errors, []);
+});
+
+test('browser reuses the current match and opens verified choice advice', {timeout: 30_000}, async t => {
+  const {page, errors, posts, open} = await browserFixture(t);
+  await open();
+  const match = page.getByLabel('Исход матча');
+  await match.selectOption('loss');
+  await page.getByRole('dialog').getByRole('button', {name: 'Подтвердить'}).click();
+  await page.getByText('Исход матча отмечен.', {exact: true}).waitFor();
+  await send(page, 'Мы проиграли матч');
+  await page.getByText('Результат этого матча уже учтён.', {exact: true}).waitFor();
+  const first = posts.filter(item => item.path === '/api/chat').at(-1).body;
+  assert.match(first.match_id, /^[0-9a-f-]{36}$/);
+  await match.selectOption('next');
+  await page.getByText('Начат следующий матч.', {exact: true}).waitFor();
+  await send(page, 'Мы проиграли матч');
+  await page.getByText('Результат матча учтён.', {exact: true}).waitFor();
+  const second = posts.filter(item => item.path === '/api/chat').at(-1).body;
+  assert.notEqual(first.match_id, second.match_id);
+  assert.equal(first.thread_id, second.thread_id);
+
+  await page.getByRole('button', {name: 'Обсудить мой выбор', exact: true}).click();
+  await page.getByRole('button', {name: 'Отправить', exact: true}).click();
+  await page.getByRole('button', {name: 'Ответить на совет', exact: true}).waitFor();
+  const choice = posts.filter(item => item.path === '/api/chat').at(-1).body;
+  assert.equal(choice.discuss_choice, true);
+  assert.equal(choice.related_answer_id, null);
   assert.deepEqual(errors, []);
 });
 

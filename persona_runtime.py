@@ -1,10 +1,11 @@
 """Server-owned conversation context and deferred local appraisal."""
 
 import asyncio
+import logging
 import os
 import re
 import sqlite3
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -18,9 +19,9 @@ from starlette.concurrency import run_in_threadpool
 import local_chat
 import profiles
 from live_mood import LiveMood
-from persona.affinity import Affinity, Appraisal, _entry
-from persona.appraisal import assessment_request, parse_assessment
-from persona.arc import action_weights
+from persona.affinity import Affinity, Appraisal, Event, _entry
+from persona.appraisal import assessment_request, parse_assessment, potential_behavior
+from persona.arc import Moment, action_weights
 from persona.conversation import Decision, route
 from persona.emotions import Companion, TOPICS
 from persona.persona_core import parse_persona, phase_index
@@ -29,6 +30,24 @@ COMPARE = "Сравни две карточки. Что изменилось в 
 VERIFY = "Как самостоятельно перепроверить цифры?"
 TRY_BUILD = "Как испытать новую сборку в тренировочном бою?"
 GUIDED = {VERIFY: "precision", TRY_BUILD: "creativity"}
+CHOICE_INSTRUCTION = ("Помоги обсудить выбор. Дай два разных варианта отдельными строками с номерами «1.» и «2.». "
+                      "Назови цену или риск каждого там, где он известен. Оставь собеседнику выбор допустимого риска.")
+CHOICE_OPTIONS = re.compile(r"^\s*([12])[.)]\s+(\S[^\r\n]{7,})", re.M)
+CHOICE_OWNER = re.compile(r"\b(?:реши|выбери|определи) (?:сам[аи]?|для себя)\b"
+                          r"|\b(?:тебе|вам) решать\b|\b(?:сам[аи]?|самостоятельно) (?:реши|выбери)\b", re.I)
+CHOICE_COST = re.compile(r"\b(?:риск\w*|врем\w*|затрат\w*|цен\w*|теря\w*|потер\w*|безопас\w*)\b", re.I)
+TOPIC_EVIDENCE = {
+    "choose": (r"\b(?:выбрал\w*|решил\w*)\b", r"\b(?:сам[аи]?|ответственност\w*)\b"),
+    "compare": (r"\b(?:перепроверил\w*|сравнил\w*|сверил\w*)\b", r"\b(?:цифр\w*|замер\w*|показател\w*)\b"),
+    "try": (r"\b(?:испытал\w*|опробовал\w*|проверил\w*)\b", r"\b(?:тренировочн\w*|сборк\w*)\b"),
+    "rescue": (r"\bпомог\w*\b", r"\b(?:нович\w*|напарник\w*)\b"),
+    "improvise": (r"\b(?:собрал\w*|придумал\w*)\b", r"\b(?:из остатк\w*|из подручн\w*|пуст\w* ящик\w*)\b"),
+    "joke": (r"\b(?:рассмешил\w*|пошутил\w*)\b", r"\b(?:друз\w*|шутк\w*|кубик\w*)\b"),
+}
+ANALYSIS_LIMIT = 8
+ANALYSIS_ATTEMPTS = 3
+ANALYSIS_TTL = 45
+LOG = logging.getLogger(__name__)
 TONES = {"чуть сдержаннее": "cooler", "верни обычный тон": "resume_tone",
          "говори без шуток": "no_jokes", "можно шутить": "allow_jokes"}
 OUTCOMES = {"я выиграл матч": "win", "я выиграла матч": "win", "мы выиграли матч": "win",
@@ -105,6 +124,10 @@ class Turn:
     topic: str | None = None
     fictional: bool = False
     presentation: dict = field(default_factory=dict)
+    advice_task: UUID | None = None
+    style_hint: tuple[UUID, str] | None = None
+    approved_choice: Moment | None = None
+    cooler_revision: int = 0
 
 
 @dataclass(frozen=True)
@@ -112,6 +135,18 @@ class Answer:
     thread: UUID
     theme: UUID
     focus: str
+    topic: str | None
+
+
+@dataclass
+class Analysis:
+    turn: Turn = field(repr=False)
+    event: Event
+    mood: str
+    completed: datetime
+    payload: dict | None = field(repr=False)
+    deadline: float
+    attempts: int = 0
 
 
 @dataclass
@@ -127,21 +162,26 @@ class Scene:
     comparison: str = "idle"
     no_jokes: bool = False
     active: Turn | None = None
-    pending: Turn | None = None
+    pending: deque[Analysis] = field(default_factory=deque)
     job: asyncio.Task | None = None
     latest: UUID | None = None
     answers: OrderedDict = field(default_factory=OrderedDict)
     feedback: dict = field(default_factory=dict)
-    queued: list = field(default_factory=list)
+    approved: set = field(default_factory=set)
+    style_hint: tuple[UUID, str] | None = None
+    cooler_revision: int = 0
 
 
 class PersonaRuntime:
     def __init__(self):
         self.scenes = {}
         self.generating = set()
+        self.analysis_tasks = set()
+        self.closing = False
         # Calibration is neutral in the real profile. The server operator can
         # enable writing only after validating the chosen local model.
         self.apply_affinity = os.getenv("COMPANION_AFFINITY_MODE") == "active"
+        self.affinity_enabled = os.getenv("COMPANION_AFFINITY_MODE") != "off"
         self.appraisal_model = os.getenv("COMPANION_APPRAISAL_MODEL", "").strip()
         self.clock = SessionClock()
         self.live = LiveMood(self._local_pulses)
@@ -164,7 +204,23 @@ class PersonaRuntime:
         scene.latest = None
         scene.answers.clear()
         scene.feedback.clear()
-        scene.queued.clear()
+        scene.approved.clear()
+        scene.style_hint = None
+
+    @staticmethod
+    def _pause_analysis(scene):
+        if scene.job is not None:
+            scene.job.cancel()
+            scene.job = None
+
+    def _discard_analyses(self, scene, thread=None):
+        if thread is None:
+            self._pause_analysis(scene)
+            scene.pending.clear()
+        elif scene.pending:
+            if scene.pending[0].turn.thread == thread:
+                self._pause_analysis(scene)
+            scene.pending = deque(job for job in scene.pending if job.turn.thread != thread)
 
     async def _read(self, person, scene):
         profile, persona, snapshot, settings = await run_in_threadpool(
@@ -173,11 +229,12 @@ class PersonaRuntime:
         different_epoch = previous is None or previous.epoch != snapshot.epoch
         if different_epoch or previous.persona_revision != snapshot.persona_revision:
             cooler = scene.arc.state.cooler_left if scene.arc is not None and not different_epoch else 0
-            scene.arc = Companion(persona["persona"], snapshot.score, auto=snapshot.auto,
+            scene.arc = Companion(persona["persona"], snapshot.score, auto=snapshot.auto and self.affinity_enabled,
                                   epoch=snapshot.epoch, clock=self.clock,
                                   preferences=settings["preferences"], memory=settings["memory_enabled"])
             scene.arc.state.cooler_left = cooler
             self._clear(scene)
+            self._discard_analyses(scene)
         else:
             arc = scene.arc
             if arc.pref != settings["preferences"]:
@@ -187,11 +244,13 @@ class PersonaRuntime:
                 for source in settings.get("revoked", ()):
                     arc.forget(source)
                 self._clear(scene)
+                self._discard_analyses(scene)
             arc.remember(settings["memory_enabled"])
             if snapshot.score != previous.score or snapshot.auto != previous.auto:
                 self._sync_score(arc, snapshot)
             if previous.revision != snapshot.revision:
                 self._clear(scene)
+                self._discard_analyses(scene)
         scene.arc.restore_episodes(settings["episodes"])
         scene.snapshot = snapshot
         scene.settings = settings
@@ -199,21 +258,21 @@ class PersonaRuntime:
         scene.arc.share_pulses(recent, settings.get("revoked", ()))
         return profile, persona, snapshot
 
-    @staticmethod
-    def _sync_score(arc, snapshot):
-        if arc.state.score == snapshot.score and arc.state.auto == snapshot.auto:
+    def _sync_score(self, arc, snapshot):
+        automatic = snapshot.auto and self.affinity_enabled
+        if arc.state.score == snapshot.score and arc.state.auto == automatic:
             return
         old = arc.state
-        arc.state = Affinity(old.character_id, snapshot.score, auto=snapshot.auto, epoch=snapshot.epoch)
+        arc.state = Affinity(old.character_id, snapshot.score, auto=automatic, epoch=snapshot.epoch)
         arc.state.cooler_left = old.cooler_left
-        if phase_index(old.score) != phase_index(snapshot.score) or old.auto != snapshot.auto:
+        if phase_index(old.score) != phase_index(snapshot.score) or old.auto != automatic:
             arc.clear_topic()
 
     @staticmethod
-    def _view(arc, scene, profile, mode, task=None, topic=None, short=False):
+    def _view(arc, scene, profile, mode, task=None, topic=None, short=False, style_feedback=None):
         return arc.view(task or uuid4(), topic=topic, mode=mode, profile=profile,
                         quiet=scene.no_jokes, reduced=not profile["motion"], short=short,
-                        initiative_enabled=True, touch_enabled=True)
+                        initiative_enabled=True, touch_enabled=True, style_feedback=style_feedback)
 
     @staticmethod
     def _mood(view):
@@ -242,6 +301,7 @@ class PersonaRuntime:
         arc = deepcopy(scene.arc, {id(self.clock): self.clock})
         view = self._view(arc, scene, profile, scene.mode, scene.current_thread, scene.topic)
         return {
+            "affinity_mode": self._affinity_mode(profile),
             "preferences": scene.settings["preferences"], "revision": scene.settings["revision"],
             "memory_enabled": scene.settings["memory_enabled"],
             "episodes": [
@@ -251,6 +311,11 @@ class PersonaRuntime:
             ],
             "mood": self._mood(view), "policy": view["policy"],
         }
+
+    def _affinity_mode(self, profile):
+        if not profile["auto"] or not self.affinity_enabled:
+            return "off"
+        return "active" if self.apply_affinity else "shadow"
 
     async def companion_state(self, person):
         scene = self.scene(person["id"])
@@ -289,18 +354,33 @@ class PersonaRuntime:
             profile, _, _ = await self._read(person, scene)
             return self._companion_state(scene, profile)
 
-    async def _outcome(self, scene, person, snapshot, source, kind):
-        if await run_in_threadpool(profiles.companion_scene, person, snapshot, source):
-            scene.arc.scene(source, kind)
+    async def _match(self, person, snapshot, thread, action, operation=None, match_id=None, outcome=None):
+        try:
+            return await run_in_threadpool(profiles.companion_match, person, snapshot, thread, action,
+                                           operation, match_id, outcome)
+        except profiles.RevisionConflict as error:
+            raise HTTPException(409, str(error)) from None
 
-    async def report_scene(self, person, thread, source, kind):
+    async def _outcome(self, scene, person, snapshot, thread, operation, kind, match_id):
+        result = await self._match(person, snapshot, thread, "record", operation, match_id, kind)
+        event = result["match_event"]
+        if event["status"] == "recorded":
+            scene.arc.scene(event["event_id"], kind)
+        return result
+
+    async def report_scene(self, person, thread, operation, kind, match_id=None):
         scene = self.scene(person["id"])
         async with scene.lock:
             profile, _, snapshot = await self._read(person, scene)
-            if scene.active is not None and scene.active.thread != thread:
-                raise HTTPException(409, "Дождись завершения ответа в другом разговоре.")
-            await self._outcome(scene, person, snapshot, source, kind)
-            return self._companion_state(scene, profile)
+            match = await self._outcome(scene, person, snapshot, thread, operation, kind, match_id)
+            return self._companion_state(scene, profile) | match
+
+    async def manage_match(self, person, thread, action, operation):
+        scene = self.scene(person["id"])
+        async with scene.lock:
+            profile, _, snapshot = await self._read(person, scene)
+            match = await self._match(person, snapshot, thread, action, operation)
+            return self._companion_state(scene, profile) | match
 
     async def preview_companion(self, person, options):
         profile, saved, snapshot, settings = await run_in_threadpool(
@@ -316,47 +396,49 @@ class PersonaRuntime:
     async def _interrupt_analyses(self):
         for scene in tuple(self.scenes.values()):
             async with scene.lock:
-                await self._drain(scene)
-
-    async def _drain(self, scene):
-        if scene.job is not None:
-            scene.job.cancel()
-            scene.job = None
-        if scene.pending is not None:
-            await self._settle(scene, None)
+                self._pause_analysis(scene)
 
     async def prepare(self, person, request_id, body):
-        await self._interrupt_analyses()
         key = person["id"]
         scene = self.scene(key)
         async with scene.lock:
             if scene.active is not None:
                 raise HTTPException(409, "Дождись завершения текущего диалога с героиней.")
-            # An answer can finish after the shared sweep and before this lock.
-            await self._drain(scene)
             profile, _, snapshot = await self._read(person, scene)
             thread = body.thread_id or scene.thread
             topic = body.scenario
-            if scene.current_thread != thread or scene.mode != body.mode or scene.topic != topic:
+            same_context = (scene.current_thread, scene.mode, scene.topic) == (thread, body.mode, topic)
+            related = body.related_answer_id
+            prior = scene.answers.get(related) if same_context else None
+            if related is not None and (prior is None or prior.thread != thread or not prior.focus):
+                raise HTTPException(409, "Связь с советом утрачена. Можно отправить это как новый вопрос.")
+            if not same_context:
                 self._clear(scene)
             scene.current_thread, scene.mode, scene.topic = thread, body.mode, topic
-            related = body.related_answer_id
-            prior = scene.answers.get(related)
-            if related is not None and (prior is None or prior.thread != thread or not prior.focus):
-                raise HTTPException(409, "Этот совет больше не относится к текущему разговору.")
             text = body.messages[-1].content
             normalized = " ".join(text.strip().casefold().rstrip(".!?").split())
             boundary = TONES.get(normalized) if not body.images and not body.send_as_is else None
             outcome = OUTCOMES.get(normalized) if not body.images and not body.send_as_is else None
+            match = {}
+            advice_task = None
             if boundary is not None:
                 if boundary in {"no_jokes", "allow_jokes"}:
                     scene.no_jokes = boundary == "no_jokes"
                 else:
                     scene.arc.feedback(scene.arc.event(boundary, scene.latest))
+                    scene.cooler_revision += 1
+                    scene.style_hint = None
                 decision = Decision("hint", scene.comparison, "Тон изменён.")
             elif outcome is not None:
-                await self._outcome(scene, person, snapshot, request_id, outcome)
-                decision = Decision("hint", "idle", "Результат матча учтён.")
+                match = await self._outcome(scene, person, snapshot, thread, request_id, outcome, getattr(body, "match_id", None))
+                status = match["match_event"]["status"]
+                message = {"recorded": "Результат матча учтён.", "duplicate": "Результат этого матча уже учтён.",
+                           "conflict": "Для этого матча уже указан другой исход. Начни следующий матч.",
+                           "stale": "Этот матч уже недоступен. Обнови его состояние."}[status]
+                decision = Decision("hint", "idle", message)
+            elif getattr(body, "discuss_choice", False) and key == "yoruichi" and not related:
+                advice_task = uuid4()
+                decision = Decision("model", "idle")
             elif body.send_as_is:
                 decision = Decision("model", "idle")
             else:
@@ -365,23 +447,60 @@ class PersonaRuntime:
                                  attachments=len(body.images), confirmed_topic=prior is not None,
                                  has_values=bool(re.search(r"\d", text)))
             scene.comparison = decision.state
-            theme = thread if topic is not None else prior.theme if prior is not None else uuid4()
-            arc = scene.arc
+            theme = advice_task or (prior.theme if prior is not None else thread if topic is not None else uuid4())
+            response_topic = "choose" if advice_task else prior.topic if prior is not None else topic
+            style = scene.style_hint if decision.kind == "model" else None
             if decision.kind == "model":
                 if not body.model.strip():
                     raise HTTPException(409, "Выбери локальную модель для ответа.")
-                if await run_in_threadpool(profiles.relationship_seen, person, snapshot, request_id):
+                if (request_id in scene.answers or any(job.turn.id == request_id for job in scene.pending)
+                        or await run_in_threadpool(profiles.relationship_seen, person, snapshot, request_id)):
                     raise HTTPException(409, "Этот ответ уже обработан. Отправь новый запрос.")
                 self.generating.add(request_id)
-            else:
-                arc = deepcopy(arc, {id(self.clock): self.clock})
-            view = self._view(arc, scene, profile, body.mode, theme, topic, short=bool(SHORT.search(text)))
+            pending = scene.arc.pending
+            approval = pending if (pending is not None and pending.answer == related and pending.thread == theme
+                                   and pending.phase == phase_index(snapshot.score) and scene.arc.turn < pending.expires
+                                   and not scene.arc.state.cooler_left) else None
+            arc = deepcopy(scene.arc, {id(self.clock): self.clock})
+            if style is None:
+                arc.tone_hint = None
+            view = self._view(arc, scene, profile, body.mode, theme, response_topic, short=bool(SHORT.search(text)),
+                              style_feedback=style[1] if style else None)
             presentation = {"policy": view["policy"], "cooler_left": scene.arc.state.cooler_left,
-                            "mood": self._mood(view)}
+                            "mood": self._mood(view), **match}
+            instruction = view["system"] + ("\n" + CHOICE_INSTRUCTION if advice_task else "")
             turn = Turn(request_id, thread, theme, person, body.model, body.mode, text, related, snapshot,
-                        view["system"], decision, topic, bool(FICTION.search(text)), presentation)
+                        instruction, decision, response_topic, bool(FICTION.search(text)), presentation,
+                        advice_task, style, approval, scene.cooler_revision)
             scene.active = turn
-            return turn
+        if decision.kind == "model":
+            try:
+                await self._interrupt_analyses()
+            except asyncio.CancelledError:
+                await self.release(turn, "cancelled", "")
+                raise
+        return turn
+
+    @staticmethod
+    def _advice(turn, reply):
+        if turn.advice_task is not None:
+            options = CHOICE_OPTIONS.findall(reply)
+            if (len(options) == 2 and [number for number, _ in options] == ["1", "2"]
+                    and options[0][1].casefold() != options[1][1].casefold()
+                    and CHOICE_OWNER.search(reply) and CHOICE_COST.search(reply)):
+                return "independence"
+            return ""
+        advice = GUIDED.get(turn.text.strip(), "")
+        if advice == "precision" and not re.search(r"\b(?:пере)?проверь|\bсверь", reply.casefold()):
+            return ""
+        if advice == "creativity" and not re.search(r"\bиспытай|\bпопробуй|\bпротестируй", reply.casefold()):
+            return ""
+        return "courage" if advice == "creativity" and turn.topic == "try" else advice
+
+    @staticmethod
+    def _consistent_scope(first, second):
+        return (first.epoch, first.persona_revision, first.memory_revision, first.auto) == (
+            second.epoch, second.persona_revision, second.memory_revision, second.auto)
 
     async def release(self, turn, outcome, reply):
         scene = self.scene(turn.person["id"])
@@ -390,96 +509,126 @@ class PersonaRuntime:
             if scene.active is not turn:
                 return
             scene.active = None
-            if outcome != "done":
-                scene.arc.finish(scene.arc.event("cancelled", turn.id), thread=turn.theme)
-                self._clear(scene)
-                return
-            if turn.decision.kind != "model" or not reply.strip():
-                return
-            advice = GUIDED.get(turn.text.strip(), "")
-            if advice == "precision" and not re.search(r"\b(?:пере)?проверь|\bсверь", reply.casefold()):
-                advice = ""
-            if advice == "creativity" and not re.search(r"\bиспыта[й]|\bпопробуй|\bпротестируй", reply.casefold()):
-                advice = ""
-            if advice == "creativity" and turn.topic == "try":
-                advice = "courage"
-            # Keep only verified answer metadata, no retained text of either side.
-            scene.answers[turn.id] = Answer(turn.thread, turn.theme, advice)
-            if len(scene.answers) > 64:
-                old_id, _ = scene.answers.popitem(last=False)
-                scene.feedback.pop(old_id, None)
-            scene.latest = turn.id
-            scene.pending = turn
-            return bool(advice)
+            advice = ""
+            if (outcome == "done" and turn.decision.kind == "model" and reply.strip()
+                    and self._consistent_scope(turn.snapshot, scene.snapshot)):
+                advice = self._finish_turn(scene, turn, reply)
+        if outcome != "done" or turn.decision.kind != "model":
+            await self.launch_analysis(turn)
+        return bool(advice)
 
-    async def launch_analysis(self, turn):
-        scene = self.scene(turn.person["id"])
-        async with scene.lock:
-            if scene.pending is not turn:
-                return
-            payload = None if self.generating or not turn.snapshot.auto or turn.fictional else assessment_request(
-                scene.arc.p, turn.text, self.appraisal_model or turn.model, score=turn.snapshot.score)
-            if payload is None:
-                await self._settle(scene, None)
-            else:
-                scene.job = asyncio.create_task(self._analyse(scene, turn, payload))
-
-    async def _analyse(self, scene, turn, payload):
-        result = None
-        try:
-            async with asyncio.timeout(8):
-                async with local_chat.llm(8) as client:
-                    response = await client.post("chat/completions", json=payload)
-                    raw = response.raise_for_status().json()["choices"][0]["message"]["content"]
-                    result = parse_assessment(raw, turn.text)
-        except (httpx.HTTPError, TimeoutError, ValueError, IndexError, KeyError, TypeError, RecursionError):
-            pass
-        async with scene.lock:
-            if scene.pending is turn:
-                scene.job = None
-                await self._settle(scene, result)
-
-    async def _settle(self, scene, appraisal):
-        turn = scene.pending
-        scene.pending = None
-        queued, scene.queued = scene.queued, []
-        answer = scene.answers.get(turn.id)
-        if answer is None:
-            return
+    def _finish_turn(self, scene, turn, reply):
+        advice = self._advice(turn, reply)
+        # Keep only verified answer metadata, no retained model text.
+        scene.answers[turn.id] = Answer(turn.thread, turn.theme, advice, turn.topic)
+        if len(scene.answers) > 64:
+            old_id, _ = scene.answers.popitem(last=False)
+            scene.feedback.pop(old_id, None)
+            scene.approved.discard(old_id)
+        scene.latest = turn.id
+        if scene.style_hint == turn.style_hint:
+            scene.style_hint = None
         now = self.clock()
         event = scene.arc.event("done", turn.id, text=turn.text, day=now.date())
-        memory = scene.arc.pending
-        qualified = (memory is not None and memory.thread == turn.theme and memory.answer == turn.related
-                     and memory.phase == phase_index(turn.snapshot.score) and scene.arc.turn < memory.expires
-                     and not scene.arc.state.cooler_left)
-        weights = action_weights(scene.arc.p, turn.snapshot.score, memory.focus if qualified else None)
-        if turn.mode in {"game", "rpg", "defeat"}:
-            if appraisal is not None and appraisal.tag in {"contempt", "recklessness"}:
-                appraisal = None
-        candidate = _entry(event, appraisal, weights) if turn.snapshot.auto and not turn.fictional else None
+        remaining = scene.arc.state.cooler_left
+        scene.arc.finish(event, thread=turn.theme, reply_focus=advice, related_answer_id=turn.related,
+                         topic=turn.topic, mode=turn.mode, fictional=turn.fictional)
+        if turn.cooler_revision != scene.cooler_revision or not turn.presentation["cooler_left"]:
+            scene.arc.state.cooler_left = remaining
+        turn.presentation["cooler_left"] = scene.arc.state.cooler_left
+        if len(scene.pending) < ANALYSIS_LIMIT:
+            payload = None if not self.affinity_enabled or not turn.snapshot.auto or turn.fictional else assessment_request(
+                scene.arc.p, turn.text, self.appraisal_model or turn.model, score=turn.snapshot.score)
+            scene.pending.append(Analysis(turn, event, scene.arc.mood()[0], now, payload,
+                                          monotonic() + ANALYSIS_TTL))
+        else:
+            LOG.info("Companion appraisal skipped: queue full")
+        return advice
+
+    async def launch_analysis(self, turn):
+        if self.generating:
+            return
+        for scene in tuple(self.scenes.values()):
+            async with scene.lock:
+                self._start_analysis(scene)
+
+    def _start_analysis(self, scene):
+        if not self.closing and not self.generating and scene.job is None and scene.pending:
+            analysis = scene.pending[0]
+            analysis.attempts += 1
+            task = asyncio.create_task(self._analyse(scene, analysis))
+            self.analysis_tasks.add(task)
+            task.add_done_callback(self.analysis_tasks.discard)
+            scene.job = task
+
+    async def _analyse(self, scene, analysis):
+        result = None
+        remaining = analysis.deadline - monotonic()
+        if analysis.payload is not None:
+            if remaining > 0 and analysis.attempts <= ANALYSIS_ATTEMPTS:
+                try:
+                    timeout = min(8, remaining)
+                    async with asyncio.timeout(timeout):
+                        async with local_chat.llm(timeout) as client:
+                            response = await client.post("chat/completions", json=analysis.payload)
+                            raw = response.raise_for_status().json()["choices"][0]["message"]["content"]
+                            result = parse_assessment(raw, analysis.turn.text)
+                except (httpx.HTTPError, TimeoutError, ValueError, IndexError, KeyError, TypeError, RecursionError):
+                    LOG.info("Companion appraisal skipped: unavailable result")
+            else:
+                LOG.info("Companion appraisal skipped: expired retry budget")
+        async with scene.lock:
+            if scene.job is asyncio.current_task():
+                scene.job = None
+                if self.generating:
+                    return
+                scene.pending.popleft()
+                await self._settle(scene, analysis, result)
+                self._start_analysis(scene)
+
+    @staticmethod
+    def _episode_topic(turn, appraisal):
+        if turn.topic or appraisal is None or turn.fictional or not potential_behavior(turn.text):
+            return turn.topic
+        matches = [topic for topic, cues in TOPIC_EVIDENCE.items()
+                   if all(re.search(cue, turn.text, re.I) for cue in cues)]
+        if len(matches) == 1 and TOPICS[matches[0]][0] == appraisal.tag:
+            return matches[0]
+
+    async def _settle(self, scene, analysis, appraisal):
+        turn = analysis.turn
+        current = scene.snapshot
+        if not self._consistent_scope(turn.snapshot, current):
+            return
+        approval = turn.approved_choice
+        qualified = (approval is not None and approval.phase == phase_index(current.score)
+                     and scene.feedback.get(approval.answer) not in {"undo", "cooler"})
+        weights = action_weights(scene.arc.p, current.score, approval.focus if qualified else None)
+        if (turn.mode in {"game", "rpg", "defeat"} and appraisal is not None
+                and appraisal.tag in {"contempt", "recklessness"}):
+            appraisal = None
+        candidate = _entry(analysis.event, appraisal, weights) if self.affinity_enabled and current.auto and not turn.fictional else None
+        topic = self._episode_topic(turn, appraisal)
         try:
             stored = await run_in_threadpool(
-                profiles.record_companion, turn.person, turn.snapshot, event_id=event.event_id,
-                answer_id=turn.id, entry=candidate, task=turn.theme, topic=turn.topic,
-                mood=scene.arc.mood()[0], now=now, apply=self.apply_affinity,
+                profiles.record_companion, turn.person, current, event_id=analysis.event.event_id,
+                answer_id=turn.id, entry=candidate, task=turn.theme, topic=topic,
+                mood=analysis.mood, now=analysis.completed, apply=self.apply_affinity,
             )
         except (sqlite3.Error, OSError):
             stored = None
         if stored is None:
-            self._clear(scene)
+            LOG.info("Companion appraisal skipped: stale or unavailable storage")
             return
         scene.snapshot = stored.snapshot
-        scene.arc.finish(event, thread=turn.theme, reply_focus=answer.focus,
-                         related_answer_id=turn.related, topic=turn.topic, mode=turn.mode, fictional=turn.fictional)
-        if candidate is not None and qualified and candidate.tag == memory.focus:
+        if (candidate is not None and qualified and candidate.tag == approval.focus
+                and scene.arc.pending == approval):
             scene.arc.pending = None
         if stored.pulse is not None:
             scene.arc.add_pulse(turn.id, *stored.pulse)
         if stored.episode is not None:
             scene.arc.restore_episodes((*scene.arc.episodes, stored.episode))
         self._sync_score(scene.arc, stored.snapshot)
-        for action, answer_id in queued:
-            scene.arc.feedback(scene.arc.event(action, answer_id))
 
     async def feedback(self, person, reaction):
         scene = self.scene(person["id"])
@@ -496,29 +645,51 @@ class PersonaRuntime:
                 raise HTTPException(409, "Измени тон у последнего завершённого ответа.")
             if previous != kind:
                 scene.feedback[answer_id] = kind
-                if scene.pending is not None and scene.pending.id == answer_id and kind in {"like", "undo"}:
-                    scene.queued.append((kind, answer_id))
-                elif kind != "like" or answer_id == scene.latest:
+                if kind == "like" and answer_id == scene.latest and answer_id not in scene.approved:
+                    scene.approved.add(answer_id)
+                    style = scene.arc.feedback(scene.arc.event(kind, answer_id))
+                    if not scene.arc.state.cooler_left and style in {"style_only", "noticed"}:
+                        scene.style_hint = (answer_id, style)
+                elif kind != "like":
                     scene.arc.feedback(scene.arc.event(kind, answer_id))
+                    if kind in {"undo", "cooler"}:
+                        waiting = [job.turn for job in scene.pending]
+                        if scene.active is not None:
+                            waiting.append(scene.active)
+                        for turn in waiting:
+                            if turn.approved_choice is not None and turn.approved_choice.answer == answer_id:
+                                turn.approved_choice = None
+                    if kind in {"cooler", "resume_tone"}:
+                        scene.cooler_revision += 1
+                    if kind == "cooler" or (scene.style_hint is not None and scene.style_hint[0] == answer_id):
+                        scene.style_hint = None
             arc = deepcopy(scene.arc, {id(self.clock): self.clock})
             view = self._view(arc, scene, profile, scene.mode, answer.theme, scene.topic)
             return dict(profile, cooler_left=scene.arc.state.cooler_left,
-                        policy=view["policy"], mood=self._mood(view))
+                        policy=view["policy"], mood=self._mood(view), affinity_mode=self._affinity_mode(profile))
 
     async def clear(self, key, thread=None):
         scene = self.scene(key)
         async with scene.lock:
-            if thread is not None and thread != scene.current_thread:
-                return
-            active = scene.active
-            if active is not None:
-                self.generating.discard(active.id)
-            scene.active = None
-            scene.pending = None
-            if scene.job is not None:
-                scene.job.cancel()
-                scene.job = None
-            self._clear(scene)
-            scene.current_thread = None
-            scene.topic = None
-            return active.id if active is not None else None
+            self._discard_analyses(scene, thread)
+            if thread is None or thread == scene.current_thread:
+                active = scene.active
+                if active is not None:
+                    self.generating.discard(active.id)
+                scene.active = None
+                self._clear(scene)
+                scene.current_thread = None
+                scene.topic = None
+            else:
+                active = None
+        await self.launch_analysis(active)
+        return active.id if active is not None else None
+
+    async def shutdown(self):
+        self.closing = True
+        for scene in tuple(self.scenes.values()):
+            async with scene.lock:
+                self._discard_analyses(scene)
+        tasks = tuple(self.analysis_tasks)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)

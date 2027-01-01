@@ -50,7 +50,8 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(set(records[0]), set(
             "id name address tone detail notes hair eyes outfit style accessory motion "
             "view framing look score level stage auto romance show_score "
-            "walk_auto walk_pinned walk_home walk_obstacles walk_weights overlay_touch overlay_drag".split()))
+            "walk_auto walk_pinned walk_home walk_obstacles walk_weights overlay_touch overlay_drag "
+            "pinned_anchor idle_activities idle_sleep".split()))
 
     def test_walking_preferences_are_opt_in_and_partial_profile_updates_preserve_the_anchor(self):
         yoruichi = URL + "/yoruichi"
@@ -58,17 +59,25 @@ class ProfileTests(unittest.TestCase):
         self.assertFalse(initial["walk_auto"])
         self.assertFalse(initial["walk_pinned"])
         self.assertIsNone(initial["walk_home"])
+        self.assertIsNone(initial["pinned_anchor"])
+        self.assertFalse(initial["idle_activities"])
+        self.assertFalse(initial["idle_sleep"])
         self.assertFalse(initial["overlay_touch"])
         self.assertTrue(initial["overlay_drag"])
         anchor = {"monitor": "DISPLAY2", "x": 241.5, "y": 625.0}
+        pin = anchor | {"x": 361.5}
         obstacle = {"monitor": "DISPLAY2", "x": 380, "y": 340, "width": 190, "height": 210}
         changes = {"walk_auto": True, "walk_pinned": True, "walk_home": anchor,
+                   "pinned_anchor": pin, "idle_activities": True,
                    "walk_obstacles": [obstacle], "overlay_touch": True, "walk_weights": {"walk": 35}}
         changed = self.client.put(yoruichi, json=changes)
         self.assertEqual(changed.status_code, 200, changed.text)
         self.assertEqual(changed.json()["walk_weights"], {"idle": 55, "activity": 25, "walk": 35})
         updated = self.client.put(yoruichi, json={"walk_weights": {"activity": 10}, "look": "yoruichi_cat"})
         self.assertEqual(updated.json()["walk_home"], anchor)
+        self.assertEqual(updated.json()["pinned_anchor"], pin)
+        self.assertTrue(updated.json()["idle_activities"])
+        self.assertFalse(updated.json()["idle_sleep"])
         self.assertEqual(updated.json()["walk_obstacles"], [obstacle])
         self.assertEqual(updated.json()["walk_weights"], {"idle": 55, "activity": 10, "walk": 35})
         self.assertEqual(updated.json()["score"], initial["score"])
@@ -83,6 +92,7 @@ class ProfileTests(unittest.TestCase):
         with TestClient(app.app, base_url=BASE) as fresh:
             profiles_by_id = {profile["id"]: profile for profile in fresh.get(URL).json()}
             self.assertEqual(profiles_by_id["yoruichi"]["walk_home"], anchor)
+            self.assertEqual(profiles_by_id["yoruichi"]["pinned_anchor"], pin)
             self.assertIsNone(profiles_by_id["nika"]["walk_home"])
 
     def test_atelier_looks_belong_to_independent_profiles(self):
@@ -252,7 +262,7 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(old.execute("PRAGMA user_version").fetchone()[0], 1)
             self.assertEqual(old.execute("SELECT applied FROM ratings").fetchone()[0], 5)
         with closing(sqlite3.connect(self.database)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
             self.assertNotIn("score", json.loads(db.execute("SELECT settings FROM profiles").fetchone()[0]))
             self.assertEqual(db.execute("SELECT COUNT(*) FROM relationship_journal").fetchone()[0], 0)
 

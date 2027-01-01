@@ -68,6 +68,15 @@ function paintProfile(p) {
   [...$("bar").children].forEach((el,i) => el.firstChild.style.width = Math.max(0, Math.min(100,(p.score-i*20)*5))+"%");
   updatePortraitInput();
   drawPortrait();
+  updateAffinityStatus();
+}
+
+function updateAffinityStatus() {
+  const mode = profile().auto ? state().affinityMode : "off";
+  $("affinityStatus").textContent = {
+    off: "Автооценка выключена.", shadow: "Оценка пробная, балл не меняется.",
+    active: "Подтверждённые поступки могут менять симпатию.",
+  }[mode] || "Режим оценки уточняется.";
 }
 function addReactions(row, msg) {
   row.dataset.answerId = msg.id;
@@ -231,6 +240,7 @@ async function persist() {
   } finally { saving = false; toggle(); }
   exitEditor();
   void refreshPolicy(person);
+  if ("auto" in patch) void refreshCompanion(person);
   toast("Настройки сохранены");
 }
 async function resetRelationship() {

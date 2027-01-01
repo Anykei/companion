@@ -233,7 +233,11 @@ class DesktopServiceTests(unittest.TestCase):
         report = [{"width": 400, "height": 192, "control_frame": False}] * 2
         self.assertTrue(self.mock.generations.empty())
         chat = self.chat("Сравни защиту и вес", images=images)
-        self.assert_terminal(self.events(api.post("/api/chat", json=chat)), chat, "done")
+        chat["return_to_overlay"] = True
+        events = self.events(api.post("/api/chat", json=chat))
+        self.assert_terminal(events, chat, "done")
+        self.assertEqual(events[0], {"request_id": chat["request_id"], "accepted": True})
+        self.assertEqual(sum(event.get("accepted") is True for event in events), 1)
         messages = self.mock.generations.get(timeout=2)["messages"]
         delivered = [entry["image_url"]["url"] for entry in messages[-1]["content"][1:]]
         self.assertEqual(delivered, images)
@@ -324,7 +328,7 @@ class DesktopServiceTests(unittest.TestCase):
         self.assertEqual(profiles[2]["look"], "mira")
         self.assertEqual(backup.read_bytes(), snapshot)
         with sqlite3.connect(database) as upgraded:
-            self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 4)
             self.assertEqual(upgraded.execute(
                 "SELECT score, base_score FROM relationships WHERE character='mira'"
             ).fetchone(), (65, 65))

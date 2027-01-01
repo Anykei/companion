@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 INITIAL_SCORE = 10
 RULES_VERSION = 2
 EPISODE_TTL = timedelta(days=30).total_seconds()
@@ -43,7 +43,7 @@ def _ensure_schema(db, path, characters):
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == SCHEMA_VERSION:
             return
-        if version not in (0, 1, 2):
+        if version not in (0, 1, 2, 3):
             raise sqlite3.DatabaseError("Unsupported Companion Lab schema version")
         existing = db.execute(
             "SELECT 1 FROM sqlite_schema WHERE name IN ('profiles', 'ratings', 'app_settings')"
@@ -52,32 +52,52 @@ def _ensure_schema(db, path, characters):
             _backup(path, version)
         if version < 2:
             _migrate_legacy(db, characters)
-        db.execute("ALTER TABLE relationship_journal ADD COLUMN basis_answer_id TEXT")
-        db.execute("ALTER TABLE relationship_journal ADD COLUMN reaction INTEGER NOT NULL DEFAULT 0")
-        db.execute("""CREATE INDEX relationship_basis ON relationship_journal
-            (character, epoch, basis_answer_id) WHERE basis_answer_id IS NOT NULL""")
-        db.execute("""CREATE TABLE companion_settings (
-            character TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0,
-            preferences TEXT, memory_enabled INTEGER NOT NULL DEFAULT 0 CHECK (memory_enabled IN (0, 1)),
-            last_day TEXT)""")
-        db.execute("""INSERT INTO companion_settings (character, last_day)
-            SELECT j.character, MAX(j.day) FROM relationship_journal AS j
-            JOIN relationships AS r ON r.character=j.character AND r.epoch=j.epoch
-            GROUP BY j.character""")
-        db.execute("""CREATE TABLE memory_episodes (
-            character TEXT NOT NULL, epoch TEXT NOT NULL, answer_id TEXT NOT NULL, task TEXT NOT NULL,
-            at TEXT NOT NULL, stamp REAL NOT NULL, day TEXT NOT NULL, topic TEXT NOT NULL,
-            tag TEXT NOT NULL, feeling TEXT NOT NULL, favorite INTEGER NOT NULL CHECK (favorite IN (0, 1)),
-            PRIMARY KEY (character, epoch, answer_id))""")
-        db.execute("""CREATE INDEX memory_scope
-            ON memory_episodes (character, epoch, topic, stamp DESC)""")
-        db.execute("""CREATE TABLE companion_scenes (
-            character TEXT NOT NULL, epoch TEXT NOT NULL, source TEXT NOT NULL,
-            PRIMARY KEY (character, epoch, source))""")
-        db.execute("""CREATE TABLE memory_revocations (
-            character TEXT NOT NULL, epoch TEXT NOT NULL, answer_id TEXT NOT NULL, stamp REAL NOT NULL,
-            PRIMARY KEY (character, epoch, answer_id))""")
+        if version < 3:
+            _migrate_companion(db)
+        _migrate_matches(db)
         db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+def _migrate_companion(db):
+    db.execute("ALTER TABLE relationship_journal ADD COLUMN basis_answer_id TEXT")
+    db.execute("ALTER TABLE relationship_journal ADD COLUMN reaction INTEGER NOT NULL DEFAULT 0")
+    db.execute("""CREATE INDEX relationship_basis ON relationship_journal
+        (character, epoch, basis_answer_id) WHERE basis_answer_id IS NOT NULL""")
+    db.execute("""CREATE TABLE companion_settings (
+        character TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0,
+        preferences TEXT, memory_enabled INTEGER NOT NULL DEFAULT 0 CHECK (memory_enabled IN (0, 1)),
+        last_day TEXT)""")
+    db.execute("""INSERT INTO companion_settings (character, last_day)
+        SELECT j.character, MAX(j.day) FROM relationship_journal AS j
+        JOIN relationships AS r ON r.character=j.character AND r.epoch=j.epoch
+        GROUP BY j.character""")
+    db.execute("""CREATE TABLE memory_episodes (
+        character TEXT NOT NULL, epoch TEXT NOT NULL, answer_id TEXT NOT NULL, task TEXT NOT NULL,
+        at TEXT NOT NULL, stamp REAL NOT NULL, day TEXT NOT NULL, topic TEXT NOT NULL,
+        tag TEXT NOT NULL, feeling TEXT NOT NULL, favorite INTEGER NOT NULL CHECK (favorite IN (0, 1)),
+        PRIMARY KEY (character, epoch, answer_id))""")
+    db.execute("""CREATE INDEX memory_scope
+        ON memory_episodes (character, epoch, topic, stamp DESC)""")
+    db.execute("""CREATE TABLE companion_scenes (
+        character TEXT NOT NULL, epoch TEXT NOT NULL, source TEXT NOT NULL,
+        PRIMARY KEY (character, epoch, source))""")
+    db.execute("""CREATE TABLE memory_revocations (
+        character TEXT NOT NULL, epoch TEXT NOT NULL, answer_id TEXT NOT NULL, stamp REAL NOT NULL,
+        PRIMARY KEY (character, epoch, answer_id))""")
+
+
+def _migrate_matches(db):
+    db.execute("""CREATE TABLE companion_matches (
+        character TEXT NOT NULL, epoch TEXT NOT NULL, thread TEXT NOT NULL, id TEXT NOT NULL,
+        current INTEGER NOT NULL CHECK (current IN (0, 1)),
+        outcome TEXT CHECK (outcome IN ('win', 'loss')), event_id TEXT,
+        CHECK ((outcome IS NULL) = (event_id IS NULL)), PRIMARY KEY (character, epoch, id))""")
+    db.execute("""CREATE UNIQUE INDEX companion_current_match
+        ON companion_matches (character, epoch, thread) WHERE current=1""")
+    db.execute("""CREATE TABLE companion_match_operations (
+        character TEXT NOT NULL, epoch TEXT NOT NULL, id TEXT NOT NULL, match TEXT NOT NULL,
+        action TEXT NOT NULL CHECK (action IN ('next', 'record')),
+        PRIMARY KEY (character, epoch, id))""")
 
 
 def _migrate_legacy(db, characters):
@@ -150,6 +170,8 @@ def reset_relationship(db, key):
         WHERE character=?""", (str(uuid4()), INITIAL_SCORE, INITIAL_SCORE, key))
     db.execute("DELETE FROM memory_episodes WHERE character=?", (key,))
     db.execute("DELETE FROM companion_scenes WHERE character=?", (key,))
+    db.execute("DELETE FROM companion_match_operations WHERE character=?", (key,))
+    db.execute("DELETE FROM companion_matches WHERE character=?", (key,))
     db.execute("DELETE FROM memory_revocations WHERE character=?", (key,))
     db.execute("UPDATE relationship_journal SET basis_answer_id=NULL WHERE character=?", (key,))
     bump_companion_revision(db, key)
@@ -219,6 +241,71 @@ def revoked_pulses(db, key, epoch):
 def remember_scene(db, key, epoch, source):
     return db.execute("""INSERT OR IGNORE INTO companion_scenes (character, epoch, source)
         VALUES (?, ?, ?)""", (key, str(epoch), str(source))).rowcount == 1
+
+
+def match_action(db, key, epoch, thread, action, operation, match_id, outcome):
+    scope = (key, str(epoch))
+    thread, operation, match_id = (str(value) if value is not None else None
+                                   for value in (thread, operation, match_id))
+
+    def create_match():
+        identifier = str(uuid4())
+        db.execute("INSERT INTO companion_matches VALUES (?, ?, ?, ?, 1, NULL, NULL)",
+                   (*scope, thread, identifier))
+        return identifier, None, None
+
+    current = db.execute("""SELECT id, outcome, event_id FROM companion_matches
+        WHERE character=? AND epoch=? AND thread=? AND current=1""", (*scope, thread)).fetchone()
+    if current is None:
+        current = create_match()
+
+    def result(event=None, status=None):
+        identifier, deciding, source = current
+        value = {"match": {"id": UUID(identifier), "outcome": deciding, "event_id": UUID(source) if source else None}}
+        if status is not None:
+            identifier, deciding, source = event
+            value["match_event"] = {"status": status, "match_id": UUID(identifier), "outcome": deciding,
+                                    "event_id": UUID(source) if source else None}
+        return value
+
+    if action == "current":
+        return result()
+    delivered = db.execute("""SELECT o.action, m.thread, m.id, m.outcome, m.event_id
+        FROM companion_match_operations o JOIN companion_matches m
+        ON (o.character, o.epoch, o.match)=(m.character, m.epoch, m.id)
+        WHERE o.character=? AND o.epoch=? AND o.id=?""", (*scope, operation)).fetchone()
+    if action == "next":
+        if delivered is None:
+            db.execute("UPDATE companion_matches SET current=0 WHERE character=? AND epoch=? AND id=?",
+                       (*scope, current[0]))
+            current = create_match()
+            db.execute("INSERT INTO companion_match_operations VALUES (?, ?, ?, ?, 'next')",
+                       (*scope, operation, current[0]))
+        return result()
+
+    if delivered is not None:
+        previous_action, previous_thread, *previous = delivered
+        if previous_action != "record" or previous_thread != thread:
+            return result(current, "stale")
+        status = "duplicate" if previous[1] == outcome else "conflict" if previous[1] else "stale"
+        return result(previous, status)
+    event = current if match_id in (None, current[0]) else db.execute("""SELECT id, outcome, event_id
+        FROM companion_matches WHERE character=? AND epoch=? AND thread=? AND id=?""",
+        (*scope, thread, match_id)).fetchone()
+    if event is None:
+        return result(current, "stale")
+    db.execute("INSERT INTO companion_match_operations VALUES (?, ?, ?, ?, 'record')",
+               (*scope, operation, event[0]))
+    if event[1] is not None:
+        return result(event, "duplicate" if event[1] == outcome else "conflict")
+    if event[0] != current[0] or db.execute("""SELECT 1 FROM companion_scenes
+          WHERE character=? AND epoch=? AND source=?""", (*scope, operation)).fetchone():
+        return result(event, "stale")
+    source = str(uuid4())
+    db.execute("UPDATE companion_matches SET outcome=?, event_id=? WHERE character=? AND epoch=? AND id=?",
+               (outcome, source, *scope, current[0]))
+    current = current[0], outcome, source
+    return result(current, "recorded")
 
 
 def _last_day(db, key, day):

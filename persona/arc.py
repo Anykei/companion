@@ -53,14 +53,14 @@ class CharacterArc:
         self._feedback_ids.clear()
         self._touched.clear()
 
-    def next_prompt(self, thread: UUID, mode="chat", profile=None):
+    def next_prompt(self, thread: UUID, mode="chat", profile=None, *, style_feedback=None):
         """Краткий отклик применим к одному ходу той же темы. Новая тема закрывает старую."""
         if not isinstance(thread, UUID):
             raise ValueError("Требуется ключ задачи")
         if self.previous and self.previous.thread != thread:
             self.clear_topic()
         u = dict(profile or {}, score=self.state.score, cooler_left=self.state.cooler_left)
-        return render(self.p, mode, u, feedback=self.tone_hint)
+        return render(self.p, mode, u, feedback=style_feedback or self.tone_hint)
 
     def change_persona(self, persona):
         new = validate(persona)

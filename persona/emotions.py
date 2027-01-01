@@ -297,7 +297,7 @@ class Companion(CharacterArc):
         return score
 
     def view(self, thread, *, topic=None, mode="chat", profile=None, quiet=False, reduced=False,
-             initiative_enabled=False, touch_enabled=False, short=False):
+             initiative_enabled=False, touch_enabled=False, short=False, style_feedback=None):
         """Снимок для реального следующего ответа. Для предпросмотра возьми копию объекта."""
         if topic is not None and topic not in TOPICS:
             raise ValueError("Неизвестная тема")
@@ -311,7 +311,7 @@ class Companion(CharacterArc):
             u.update(tone="calm", romance=False)
         if short or (mood == "low" and u.get("detail") != "long"):
             u["detail"] = "short"
-        system = self.next_prompt(thread, mode, u)
+        system = self.next_prompt(thread, mode, u, style_feedback=style_feedback)
         policy_out = policy(self.p, initiative_enabled=initiative_enabled and not sober,
                             touch_enabled=touch_enabled, quiet=quiet, reduced=reduced,
                             cooler_left=self.state.cooler_left)

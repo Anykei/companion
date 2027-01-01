@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 
 import uvicorn
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -132,9 +133,11 @@ class Chat(BaseModel):
     images: list[str] = Field(default_factory=list, max_length=2)
     request_id: UUID | None = None
     thread_id: UUID | None = None
+    match_id: UUID | None = None
     mode: Situation = "chat"
     scenario: Scenario | None = None
     related_answer_id: UUID | None = None
+    discuss_choice: bool = False
     send_as_is: bool = False
     compare_shortcut: bool = False
 
@@ -149,6 +152,7 @@ class Chat(BaseModel):
 class DesktopChat(Chat):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
+    return_to_overlay: bool = False
     messages: list[Message] = Field(min_length=1, max_length=13)
 
     @field_validator("messages")
@@ -192,7 +196,15 @@ class CompanionScene(BaseModel):
     model_config = ConfigDict(extra="forbid")
     thread_id: UUID
     operation_id: UUID
+    match_id: UUID | None = None
     outcome: Outcome
+
+
+class CompanionMatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    thread_id: UUID
+    action: Literal["current", "next"]
+    operation_id: UUID | None = None
 
 
 class CompanionPreview(BaseModel):
@@ -300,7 +312,15 @@ async def update_companion_memory(request: Request, key: str, data: CompanionMem
 
 @common_routes.post("/api/companions/{key}/scene")
 async def report_companion_scene(request: Request, key: str, data: CompanionScene):
-    return await request.app.state.personas.report_scene(character(key), data.thread_id, data.operation_id, data.outcome)
+    return await request.app.state.personas.report_scene(
+        character(key), data.thread_id, data.operation_id, data.outcome, data.match_id)
+
+
+@common_routes.post("/api/companions/{key}/match")
+async def manage_companion_match(request: Request, key: str, data: CompanionMatch):
+    if data.action == "next" and data.operation_id is None:
+        raise HTTPException(422, "Требуется идентификатор перехода к следующему матчу.")
+    return await request.app.state.personas.manage_match(character(key), data.thread_id, data.action, data.operation_id)
 
 
 @common_routes.post("/api/companions/{key}/preview")
@@ -389,7 +409,7 @@ async def _local_response(decision, presentation=None):
     if decision.kind == "hint":
         terminal["notice"] = decision.text
     if presentation is not None:
-        terminal.update(presentation)
+        terminal.update(jsonable_encoder(presentation))
     yield terminal
 
 
@@ -418,12 +438,16 @@ async def _chat_response(request, body, *, desktop=False):
     async def stream():
         reply = ""
         async with aclosing(state.chats.relay(session, source)) as events:
+            if desktop and body.return_to_overlay and turn.decision.kind == "model":
+                yield provider.line(**meta, accepted=True)
             async for event in events:
                 if "delta" in event:
                     reply = (reply + event["delta"])[:4096]
                 else:
                     if await state.personas.release(turn, session.outcome, reply):
                         event["can_reply_to_advice"] = True
+                        if turn.advice_task is not None:
+                            event["advice_task_id"] = str(turn.advice_task)
                     if body.thread_id is not None and event.get("done") and turn.decision.kind == "model":
                         event.update(turn.presentation)
                 yield provider.line(**meta, **event)
@@ -496,6 +520,7 @@ def create_app(*, port=8765, token=None, model_provider=None):
         try:
             yield
         finally:
+            await runtime.shutdown()
             await runtime.live.close()
 
     service = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)

@@ -35,6 +35,7 @@ DesktopOffset = Annotated[float, Field(strict=True, ge=0, le=65_536)]
 DesktopExtent = Annotated[float, Field(strict=True, gt=0, le=65_536)]
 WALK_FIELDS = frozenset({
     "walk_auto", "walk_pinned", "walk_home", "walk_obstacles", "walk_weights", "overlay_touch", "overlay_drag",
+    "pinned_anchor", "idle_activities", "idle_sleep",
 })
 
 
@@ -76,6 +77,9 @@ class Changes(BaseModel):
     walk_auto: StrictBool = False
     walk_pinned: StrictBool = False
     walk_home: WalkHome | None = None
+    pinned_anchor: WalkHome | None = None
+    idle_activities: StrictBool = False
+    idle_sleep: StrictBool = False
     walk_obstacles: list[WalkObstacle] = Field(default_factory=list, max_length=16)
     walk_weights: WalkWeights = Field(default_factory=WalkWeights)
     overlay_touch: StrictBool = False
@@ -111,6 +115,11 @@ class AppSettings(BaseModel):
     model: str = Field(default="", max_length=512)
     overlay_scale: float = Field(default=1, ge=0.5, le=2, strict=True)
     shortcut: str = Field(default="Ctrl+Shift+Space", max_length=120)
+    speech_mode: Literal["gesture", "speech"] = "gesture"
+    speech_game: StrictBool = False
+    speech_quiet: StrictBool = False
+    speech_thoughts: StrictBool = True
+    speech_corner: Literal["top_left", "top_right", "bottom_left", "bottom_right"] = "top_left"
     vision_overrides: dict[ModelName, VisionOverride] = Field(default_factory=dict, max_length=256)
     window: WindowGeometry | None = None
 
@@ -525,6 +534,21 @@ def companion_scene(person, expected, source):
     with _connection(write=True) as db:
         current = _relationship_snapshot(db, person)
         return _current_version(current, expected) and profile_storage.remember_scene(db, key, current.epoch, source)
+
+
+def companion_match(person, expected, thread, action, operation=None, match_id=None, outcome=None):
+    if not isinstance(thread, UUID) or action not in {"current", "next", "record"}:
+        raise ValueError("Неверный разговор или действие с матчем.")
+    if (action != "current" and not isinstance(operation, UUID)
+            or match_id is not None and not isinstance(match_id, UUID)
+            or action == "record" and outcome not in {"win", "loss"}):
+        raise ValueError("Неверный идентификатор операции или исход матча.")
+    key = person["id"]
+    with _connection(write=True) as db:
+        current = _relationship_snapshot(db, person)
+        if current.epoch != expected.epoch:
+            raise RevisionConflict("Отношения уже изменились. Обнови состояние матча.")
+        return profile_storage.match_action(db, key, current.epoch, thread, action, operation, match_id, outcome)
 
 
 def relationship_invalidate(person, expected, answer_id, *, now=None):
