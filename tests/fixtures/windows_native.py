@@ -34,6 +34,54 @@ def close(process_id):
     check(user32.PostMessageW(window, 0x0010, 0, 0), "Could not deliver WM_CLOSE to Companion Lab.")
 
 
+def shape(process_id):
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+    handle = wintypes.HANDLE
+    hwnd = owned_window(user32, "Companion Lab · Компактный режим", process_id)
+    user32.GetWindowRect.argtypes = [handle, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRgn.argtypes = [handle, handle]
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.WindowFromPoint.restype = handle
+    user32.GetAncestor.argtypes = [handle, wintypes.UINT]
+    user32.GetAncestor.restype = handle
+    gdi32.CreateRectRgn.argtypes = [ctypes.c_int] * 4
+    gdi32.CreateRectRgn.restype = handle
+    gdi32.PtInRegion.argtypes = [handle, ctypes.c_int, ctypes.c_int]
+    gdi32.DeleteObject.argtypes = [handle]
+    user32.SetProcessDpiAwarenessContext.argtypes = [handle]
+    user32.SetProcessDpiAwarenessContext(handle(-4))
+    bounds = wintypes.RECT()
+    check(user32.GetWindowRect(hwnd, ctypes.byref(bounds)), "Could not read the owned overlay bounds.")
+    region = gdi32.CreateRectRgn(0, 0, 0, 0)
+    check(region, "Could not allocate a region probe.")
+    try:
+        check(user32.GetWindowRgn(hwnd, region) in (2, 3), "The visible overlay has no native input region.")
+        width, height = bounds.right - bounds.left, bounds.bottom - bounds.top
+        inside = next((
+            (x, y)
+            for y in range(height // 2, height - 12, 8)
+            for x in range(width // 3, 2 * width // 3, 8)
+            if all(gdi32.PtInRegion(region, x + dx, y + dy) for dx, dy in ((8, 0), (-8, 0), (0, 8), (0, -8)))
+        ), None)
+        outside = next((
+            (x, y) for x, y in ((4, 4), (width - 4, 4), (4, height - 4), (width - 4, height - 4))
+            if not gdi32.PtInRegion(region, x, y)
+        ), None)
+        check(inside is not None and outside is not None, "A body pixel and a transparent corner are required.")
+
+        def hits_overlay(point):
+            x, y = point
+            absolute = wintypes.POINT(bounds.left + x, bounds.top + y)
+            return user32.GetAncestor(user32.WindowFromPoint(absolute), 2) == hwnd
+
+        check(hits_overlay(inside), "The native body hit missed the overlay.")
+        check(not hits_overlay(outside), "The native transparent corner still intercepted input.")
+        print(json.dumps({"visible_hit": True, "transparent_passthrough": True}), flush=True)
+    finally:
+        gdi32.DeleteObject(region)
+
+
 def exercise(overlay_process, *, baseline_only=False):
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     handle = wintypes.HWND
@@ -232,9 +280,11 @@ def exercise(overlay_process, *, baseline_only=False):
 
 
 if __name__ == "__main__":
-    if sys.platform != "win32" or len(sys.argv) != 3 or sys.argv[1] not in {"baseline", "focus", "close"}:
-        raise SystemExit("On Windows: python windows_native.py {baseline|focus|close} <Companion Lab PID>")
+    if sys.platform != "win32" or len(sys.argv) != 3 or sys.argv[1] not in {"baseline", "focus", "close", "shape"}:
+        raise SystemExit("On Windows: python windows_native.py {baseline|focus|close|shape} <Companion Lab PID>")
     if sys.argv[1] == "close":
         close(int(sys.argv[2]))
+    elif sys.argv[1] == "shape":
+        shape(int(sys.argv[2]))
     else:
         exercise(int(sys.argv[2]), baseline_only=sys.argv[1] == "baseline")

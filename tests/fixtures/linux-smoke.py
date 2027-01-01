@@ -1,7 +1,7 @@
 """Verify a packaged Companion Lab in WebKitGTK with an isolated data directory."""
 
 import argparse
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 import json
 import os
 import socket
@@ -230,7 +230,7 @@ def check_storm_atelier(evaluate, ipc):
     }
 
 
-def smoke(binary, atelier=False, expect_panel=False, persona=False):
+def smoke(binary, atelier=False, expect_panel=False, persona=False, walk=False, record=None):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -254,7 +254,7 @@ def smoke(binary, atelier=False, expect_panel=False, persona=False):
         except OSError:
             return False
 
-    with tempfile.TemporaryDirectory(prefix="companion-webkit-") as directory:
+    with tempfile.TemporaryDirectory(prefix="companion-webkit-") as directory, ExitStack() as cleanup:
         home = Path(directory)
         env = os.environ | {
             "COMPANION_DATA_DIR": str(home / "profiles"),
@@ -263,6 +263,13 @@ def smoke(binary, atelier=False, expect_panel=False, persona=False):
             "XDG_CONFIG_HOME": str(home / "config"),
             "TAURI_WEBVIEW_AUTOMATION": "true",
         }
+        model = None
+        if walk:
+            from mock_lm import ModelServer
+
+            model = ModelServer().start()
+            cleanup.callback(model.stop)
+            env.update(LOCAL_LLM_PORT=str(model.server_port), LM_API_TOKEN="")
         with subprocess.Popen(
             ["WebKitWebDriver", f"--port={port}", "--host=127.0.0.1"], cwd=home, env=env,
         ) as driver:
@@ -312,6 +319,8 @@ def smoke(binary, atelier=False, expect_panel=False, persona=False):
                     assert mode["mode"] == observed["mode"] == "panel", observed
                     assert mode["detail"] and observed["overlay"]["detail"], observed
                     assert not observed["click_through"], observed
+                    desktop = ipc("set_window_mode", {"mode": "desktop"})["value"]
+                    assert desktop["mode"] == "panel" and desktop.get("detail"), desktop
                 else:
                     assert mode["mode"] == observed["mode"] == "observe", observed
                 assert ipc("set_window_mode", {"mode": "panel"})["value"]["mode"] == "panel"
@@ -330,6 +339,12 @@ def smoke(binary, atelier=False, expect_panel=False, persona=False):
                     report["persona"] = persona_report
                 if atelier_report is not None:
                     report["atelier"] = atelier_report
+                if walk:
+                    from linux_walk import exercise
+
+                    report["walking"] = exercise(evaluate, ipc, record)
+                    assert model is not None and model.generations.empty(), "Walking called the language model."
+                    report["walking"]["model_requests"] = 0
                 print(json.dumps(report, ensure_ascii=False))
             finally:
                 if session:
@@ -349,5 +364,10 @@ if __name__ == "__main__":
     args.add_argument("--atelier", action="store_true", help="verify Storm's packaged 2D views and legacy fallback")
     args.add_argument("--persona", action="store_true", help="verify the packaged Persona presets and IPC")
     args.add_argument("--expect-panel", action="store_true", help="expect diagnostic fallback in an unsupported session")
+    args.add_argument("--walk", action="store_true", help="exercise native walking on a dedicated Xvfb desktop")
+    args.add_argument("--record-frames", type=Path, help="optionally record the dedicated Xvfb desktop")
     options = args.parse_args()
-    smoke(options.binary.resolve(strict=True), options.atelier, options.expect_panel, options.persona)
+    if options.record_frames and not options.walk:
+        args.error("--record-frames requires --walk")
+    record = options.record_frames.resolve() if options.record_frames else None
+    smoke(options.binary.resolve(strict=True), options.atelier, options.expect_panel, options.persona, options.walk, record)

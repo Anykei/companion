@@ -16,8 +16,8 @@ const root = resolve(fixtures, '..', '..');
 const [exe, option, python = join(root, '.venv', 'Scripts', 'python.exe')] = process.argv.slice(2);
 const checkAtelier = process.env.COMPANION_TEST_ATELIER === '1';
 const captureKind = option === '--capture-window' ? 'window' : option === '--capture-display' ? 'display' : undefined;
-if (process.platform !== 'win32' || !exe || (option && !captureKind && !['--chat', '--performance', '--focus', '--system-close'].includes(option))) {
-  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs path/to/companion-lab.exe [--chat | --performance | --focus | --system-close | --capture-window | --capture-display] [python.exe]');
+if (process.platform !== 'win32' || !exe || (option && !captureKind && !['--chat', '--performance', '--focus', '--system-close', '--walk'].includes(option))) {
+  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs path/to/companion-lab.exe [--chat | --performance | --focus | --walk | --system-close | --capture-window | --capture-display] [python.exe]');
 }
 
 async function until(label, sample, limit = 20_000) {
@@ -51,8 +51,10 @@ async function connect(target, port) {
   const socket = new WebSocket(address);
   let id = 0;
   const callbacks = new Map();
+  const notices = new Set();
   socket.addEventListener('message', ({ data }) => {
     const message = JSON.parse(data);
+    if (message.method) for (const listener of notices) listener(message);
     const callback = callbacks.get(message.id);
     if (callback) {
       callbacks.delete(message.id);
@@ -85,7 +87,11 @@ async function connect(target, port) {
     return result.result.value;
   }
 
-  return { send, js, close: () => socket.close() };
+  return {
+    send, js,
+    subscribe: (listener) => { notices.add(listener); },
+    close: () => socket.close(),
+  };
 }
 
 const has = (selector) => `Boolean(document.querySelector(${JSON.stringify(selector)}))`;
@@ -138,6 +144,79 @@ async function button(page, area, text) {
 
 async function invoke(page, command, argument, timeout) {
   return page.js(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(argument ?? {})})`, timeout);
+}
+
+async function verifyWalking(panel) {
+  const profile = async () => (await invoke(panel, 'get_profiles')).find(({ id }) => id === 'yoruichi');
+  const space = () => invoke(panel, 'get_overlay_space');
+  const action = (name) => invoke(panel, 'walk_overlay_action', { action: name });
+  const relative = async (start, distance) => {
+    const { origin } = await space();
+    return Math.abs(origin.x - start.x) >= distance && Math.abs(origin.y - start.y) < 1 ? origin : null;
+  };
+  const stable = async () => {
+    const samples = [];
+    for (let count = 0; count < 10; count++) {
+      samples.push((await space()).origin);
+      await sleep(60);
+    }
+    return samples.every(({ x, y }) => x === samples[0].x && y === samples[0].y) ? samples[0] : null;
+  };
+  assert.equal((await profile()).walk_auto, false);
+  await chooseFraming(panel, 'full');
+  const mode = await invoke(panel, 'set_window_mode', { mode: 'desktop' });
+  assert.equal(mode.mode, 'desktop', mode.detail);
+  const desktop = await windowTarget('interactive overlay', (target) => target.url.endsWith('/overlay.html'));
+  desktop.subscribe(({ method, params }) => {
+    if (method !== 'Runtime.consoleAPICalled') return;
+    const text = params.args.map(({ value, description }) => value ?? description ?? '').join(' ');
+    if (text.startsWith('Прогулка Йоруичи:')) console.log('DESKTOP ' + text);
+  });
+  await desktop.send('Runtime.enable');
+  await until('native desktop input region', async () => {
+    const diagnostics = await invoke(panel, 'desktop_diagnostics');
+    return diagnostics.overlay.selective_input === 'configured';
+  });
+  const mask = await until('native desktop silhouette and transparent corners', async () => {
+    const result = await run(resolve(python), [join(fixtures, 'windows_native.py'), 'shape', String(launcher.pid)],
+      { windowsHide: true, timeout: 5000 });
+    return JSON.parse(result.stdout.trim());
+  });
+  assert.deepEqual(mask, { visible_hit: true, transparent_passthrough: true });
+  console.log('PASS Win32 silhouette hit and a transparent corner in Desktop mode');
+  const home = (await profile()).walk_home;
+  const native = await space();
+  const first = native.origin;
+  console.log('DESKTOP initial native geometry', JSON.stringify(native));
+  await action('walk');
+  const moving = await until('first native walking route', () => relative(first, 22));
+  const end = await until('end of the first route', stable);
+  console.log('DESKTOP first route', JSON.stringify({ first, moving, end,
+    frame: await desktop.js("document.querySelector('.avatar__portrait')?.dataset.action"),
+    space: await space(),
+  }));
+  assert.ok(Math.abs(end.x - first.x) > 40);
+  assert.deepEqual((await profile()).walk_home, home);
+  await action('home');
+  const returning = await until('native home route', () => relative(end, 22));
+  assert.ok((returning.x - end.x) * (moving.x - first.x) < 0);
+  const returned = await until('end of home route', stable);
+  assert.ok(Math.abs(returned.x - first.x) < Math.abs(end.x - first.x));
+  await action('walk');
+  await until('route before emergency stop', () => relative(returned, 22));
+  await action('stop');
+  const stopped = (await space()).origin;
+  assert.deepEqual(await stable(), stopped);
+  assert.deepEqual((await profile()).walk_home, home);
+  await action('pin');
+  await until('saved pin', async () => (await profile()).walk_pinned);
+  await action('walk').catch(() => undefined);
+  assert.deepEqual(await stable(), stopped);
+  assert.equal((await profile()).score, 10);
+  await invoke(panel, 'set_window_mode', { mode: 'panel' });
+  console.log('PASS native walking, home, stop, pinned anchor and no relationship changes', JSON.stringify({
+    start: first, end, returned, stopped, home, work: native.work, scale: native.scale,
+  }));
 }
 
 async function verifyEmotions(page) {
@@ -461,6 +540,51 @@ async function windowTarget(label, match) {
   return page;
 }
 
+async function openPanel(env) {
+  launcher = spawn(resolve(exe), [], { cwd: isolated, env, stdio: ['ignore', 'ignore', 'inherit'] });
+  launcher.on('error', (error) => { console.error(String(error)); });
+  panel = await windowTarget('main window', (target) => target.type === 'page' && target.title === 'Companion Lab');
+  await waitFor(panel, 'Yoruichi profile', has(yoruichiPortrait));
+}
+
+async function verifyHomeRestart(env) {
+  const { monitor, work } = await invoke(panel, 'get_overlay_space');
+  const home = { monitor, x: Math.floor(work.width / 2), y: Math.floor(work.height * 0.7) };
+  const changes = { walk_home: home, walk_pinned: true, overlay_drag: false };
+  const saved = await invoke(panel, 'update_profile', { character: 'yoruichi', changes });
+  assert.deepEqual(saved.walk_home, home);
+
+  const exited = once(launcher, 'exit');
+  await invoke(panel, 'quit_app').catch(() => undefined);
+  const [code] = await Promise.race([exited, sleep(8_000, undefined, { ref: false }).then(() => {
+    throw new Error('First application exit timed out during home restart probe');
+  })]);
+  assert.equal(code, 0);
+  for (const page of clients.splice(0)) page.close();
+  await openPanel(env);
+
+  const profile = (await invoke(panel, 'get_profiles')).find(({ id }) => id === 'yoruichi');
+  assert.deepEqual(profile.walk_home, home);
+  assert.equal(profile.walk_pinned, true);
+  assert.equal(profile.overlay_drag, false);
+  assert.equal((await invoke(panel, 'set_window_mode', { mode: 'desktop' })).mode, 'desktop');
+  const overlay = await windowTarget('restarted desktop overlay', (target) => target.url.endsWith('/overlay.html'));
+  await checkAtelierFrame(overlay, 'restored Storm full frame', [512, 960]);
+  const offset = await overlay.js(`(() => {
+    const rect = document.querySelector('.avatar__portrait').getBoundingClientRect();
+    const scale = Math.min(rect.width / 512, rect.height / 960);
+    return { x: rect.left + rect.width / 2, y: rect.bottom - (960 - 954) * scale };
+  })()`);
+  const position = await until('saved native home after full application restart', async () => {
+    const { origin, monitor: currentMonitor } = await invoke(panel, 'get_overlay_space');
+    const actualBase = { x: origin.x + offset.x, y: origin.y + offset.y };
+    return currentMonitor === home.monitor && Math.abs(actualBase.x - home.x) <= 1
+      && Math.abs(actualBase.y - home.y) <= 1 ? actualBase : null;
+  });
+  await invoke(panel, 'set_window_mode', { mode: 'panel' });
+  console.log('PASS saved home restored after full application restart', JSON.stringify({ home, position }));
+}
+
 try {
   if (captureKind || option === '--focus') await requireOwnCaptureSession();
   let llmPort = await localPort();
@@ -483,10 +607,7 @@ try {
     LM_API_TOKEN: '', WEBVIEW2_USER_DATA_FOLDER: join(isolated, 'webview'),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${debugPort}` };
   delete env.WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER;
-  launcher = spawn(resolve(exe), [], { cwd: isolated, env, stdio: ['ignore', 'ignore', 'inherit'] });
-  launcher.on('error', (error) => { console.error(String(error)); });
-  panel = await windowTarget('main window', (target) => target.type === 'page' && target.title === 'Companion Lab');
-  await waitFor(panel, 'Yoruichi profile', has(yoruichiPortrait));
+  await openPanel(env);
   const cast = await panel.js("[...document.querySelectorAll('.cast button')].map(button => button.textContent.trim())");
   assert.ok(cast.length === 0 || cast.length === 1 && cast[0] === 'Йоруичи');
   const profiles = await invoke(panel, 'get_profiles');
@@ -552,6 +673,10 @@ try {
   if (option === '--performance') {
     await measure(panel, launcher.pid, '2D');
   }
+  if (option === '--walk') {
+    await verifyWalking(panel);
+    await verifyHomeRestart(env);
+  }
   let baseline;
   if (option === '--focus') {
     focusProbe = startFocusProbe(launcher.pid);
@@ -572,7 +697,8 @@ try {
     if (cycle === 0) {
       if (checkAtelier) {
         await setMotionPreference(overlay, 'no-preference');
-        await checkAtelierFrame(overlay, 'Storm frame in the observation WebView', [576, 512]);
+        const dimensions = option === '--walk' ? [512, 960] : [576, 512];
+        await checkAtelierFrame(overlay, 'Storm frame in the observation WebView', dimensions);
         console.log('PASS Storm PNG playback in the observation WebView');
       }
       if (focusProbe) {
