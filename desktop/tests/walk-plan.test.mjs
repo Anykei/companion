@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { clipDuration } from '../../web/atelier/packages.js';
+import { tapGesture, touchReaction, touchZone } from '../src/director.ts';
 import {
-  chooseIdle, holdContactDrift, idleDelay, motionAt, planWalk, routeClearAhead, sampleWalk, stopWalk, viewFits, walkingSeries,
+  chooseIdle, holdContactDrift, idleActivities, idleDelay, motionAt, pickIdleActivity, planWalk, routeClearAhead,
+  sampleWalk, stopWalk, viewFits, walkingSeries,
 } from '../src/walk-plan.ts';
 
 const anchors = { base: [64, 79], grip: [64, 40], fx: [64, 0], foot_l: [74, 77], foot_r: [38, 77] };
@@ -157,6 +160,45 @@ test('Storm ships two complete directional sequences and planted hold contacts a
   }
 });
 
+test('Storm keeps the displayed foot planted between PNG changes across refresh rates and dropped frames', () => {
+  const source = new URL('../../web/atelier/packs/storm/looks/storm/manifest.json', import.meta.url);
+  const tracks = walkingSeries(JSON.parse(readFileSync(source, 'utf8')).views.full);
+  for (const track of tracks) {
+    const route = planWalk(settings({ series: [track], cycles: 2,
+      area: { x: 0, y: 0, width: 1920, height: 1080 }, start: [960, 810], startedAt: 0 }));
+    const holdStart = clipDuration(track.in);
+    const holdEnd = holdStart + 2 * clipDuration(track.hold);
+    for (const fps of [30, 60, 144]) {
+      for (const shift of [0, 0.5]) {
+        const contacts = new Map();
+        const sides = new Set();
+        for (let i = 0; i * 1000 / fps + shift < holdEnd; i++) {
+          const time = i * 1000 / fps + shift;
+          if (time < holdStart || i % 11 === 7) continue;
+          const frame = sampleWalk(route, time);
+          for (const side of ['left', 'right']) {
+            if (frame.support !== side && frame.support !== 'both') { contacts.delete(side); continue; }
+            sides.add(side);
+            const point = frame.feet[side];
+            const planted = contacts.get(side);
+            if (!planted) contacts.set(side, point);
+            else assert.ok(Math.hypot(point[0] - planted[0], point[1] - planted[1]) <= 2,
+              `${track.direction} ${fps} Hz +${shift} ms, foot ${side} at ${time}`);
+          }
+        }
+        assert.equal(sides.size, 2);
+      }
+    }
+  }
+});
+
+test('tracks with interpolated motion keep moving between drawing keys', () => {
+  const route = planWalk(settings({ direction: 'right', cycles: 1 }));
+  const hold = route.startedAt + 20;
+  const midpoint = sampleWalk(route, hold + 87.5);
+  assert.equal(midpoint.base[0], 254.25);
+});
+
 test('seeded idle policy has a fresh interval and always allows rest', () => {
   const weights = { rest: 2, activity: 3, walk: 5 };
   const allowed = { activity: true, walk: true };
@@ -168,6 +210,36 @@ test('seeded idle policy has a fresh interval and always allows rest', () => {
   assert.equal(chooseIdle(weights, allowed, undefined, () => 0.7), 'walk');
   assert.equal(chooseIdle(weights, allowed, 'walk', () => 0.99), 'activity');
   assert.equal(chooseIdle(weights, { activity: false, walk: false }, undefined, () => 0.99), 'rest');
+});
+
+test('Storm can sit, read or play with a glove without repeating the last activity', () => {
+  const source = new URL('../../web/atelier/packs/storm/looks/storm/manifest.json', import.meta.url);
+  const view = JSON.parse(readFileSync(source, 'utf8')).views.full;
+  const area = { x: 0, y: 0, width: 1300, height: 900 };
+  const choose = (change = {}) => idleActivities(view, [650, 800], 0.5, area, [],
+    { activities: true, sleep: false, quiet: false, joy: false, ...change });
+  const all = choose();
+  assert.deepEqual(all.map(({ id }) => id), ['sit.floor', 'activity.glove', 'activity.book']);
+  assert.deepEqual([0.1, 0.5, 0.85].map((roll) => pickIdleActivity(all, undefined, () => roll)?.id),
+    ['sit.floor', 'activity.glove', 'activity.book']);
+  assert.equal(pickIdleActivity(all, 'sit.floor', () => 0).id, 'activity.glove');
+  assert.deepEqual(choose({ activities: false }), []);
+  assert.deepEqual(choose({ activities: false, sleep: true }).map(({ id }) => id), ['sleep.doze']);
+  assert.deepEqual(choose({ quiet: true, sleep: true }).map(({ id }) => id), ['activity.book']);
+  assert.equal(pickIdleActivity(choose({ joy: true }), undefined, () => 0.75).id, 'activity.glove');
+  assert.deepEqual(idleActivities(view, [650, 800], 0.5, area, [{ x: 640, y: 785, width: 20, height: 15 }],
+    { activities: true, sleep: true, quiet: false, joy: false }), []);
+});
+
+test('reserved touch keeps the hand, softens hair and leaves clothing for carrying', () => {
+  const reaction = (name, policy) => {
+    const zone = touchZone(name);
+    return touchReaction(zone ? tapGesture(zone) : null, policy);
+  };
+  assert.equal(reaction('hand_l', 'reserved'), 'wave');
+  assert.equal(reaction('hair', 'reserved'), 'think');
+  assert.equal(reaction('clothes', 'reserved'), null);
+  assert.equal(reaction('hand_l', 'off'), null);
 });
 
 test('motion interpolates between absolute keys and changes support at an exact key', () => {

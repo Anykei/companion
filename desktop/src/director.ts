@@ -34,6 +34,27 @@ export interface GesturePoint {
 
 const taps: Record<Zone, Gesture> = { head: 'shy', cheek: 'shy', hand: 'wave', shoulder: 'point', accessory: 'think' };
 
+const touchZones: Record<string, Zone> = {
+  head: 'head', hair: 'head', forehead: 'head', cheek: 'cheek', ear: 'head',
+  hand: 'hand', hand_l: 'hand', hand_r: 'hand', shoulder: 'shoulder',
+  shoulder_l: 'shoulder', shoulder_r: 'shoulder', accessory: 'accessory',
+};
+
+export function touchZone(zone: string | null): Zone | undefined {
+  return zone && Object.hasOwn(touchZones, zone) ? touchZones[zone] : undefined;
+}
+
+export function tapGesture(zone: Zone): Gesture | null {
+  return Object.hasOwn(taps, zone) ? taps[zone] : null;
+}
+
+export function touchReaction(gesture: Gesture | null, policy: 'off' | 'reserved' | 'friendly' | 'playful', quiet = false): Gesture | null {
+  if (!gesture || policy === 'off') return null;
+  if (quiet || (policy === 'reserved' && (gesture === 'joy' || gesture === 'shy'))) return 'think';
+  if (policy === 'friendly' && gesture === 'joy') return 'wave';
+  return gesture;
+}
+
 export function classifyTouch(trace: readonly GesturePoint[], { interactive = false, cancelled = false } = {}): Gesture | null {
   if (!interactive || cancelled || trace.length < 2) return null;
   const first = trace[0];
@@ -53,5 +74,5 @@ export function classifyTouch(trace: readonly GesturePoint[], { interactive = fa
   if (first.zone === 'head' && elapsed >= 300 && elapsed <= 1800 && max >= 12 && length >= 36) return 'joy';
   if (max > 6) return null;
   if (elapsed >= 550 && elapsed <= 1800) return first.zone === 'head' ? 'joy' : 'think';
-  return elapsed <= 250 ? taps[first.zone] : null;
+  return elapsed <= 250 ? tapGesture(first.zone) : null;
 }
