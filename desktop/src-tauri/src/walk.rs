@@ -966,14 +966,15 @@ pub(super) enum Preference {
     Pin,
 }
 
-pub(super) fn suspend_initiative(app: &AppHandle) {
+pub(super) fn suspend_initiative(app: &AppHandle, passive_actions: bool) {
     let desktop = app.state::<Desktop>();
     let mut state = desktop.window.lock().unwrap();
     if state.walk.active.as_ref().is_some_and(|motion| motion.kind == MotionKind::Walk) {
         state.walk.active = None;
     }
     drop(state);
-    let _ = app.emit_to("overlay", WALK_EVENT, serde_json::json!({ "action": "suspend" }));
+    let action = if passive_actions { "pause_actions" } else { "suspend" };
+    let _ = app.emit_to("overlay", WALK_EVENT, serde_json::json!({ "action": action }));
 }
 
 #[tauri::command]

@@ -468,7 +468,7 @@ pub(super) fn desktop_surface(
         return hide(&window).map_err(|e| e.to_string());
     }
     if matches!(old.kind, Kind::Closed | Kind::Actions) && (kind != Kind::Actions || !seated) {
-        walk::suspend_initiative(app);
+        walk::suspend_initiative(app, kind == Kind::Actions);
     }
     if kind == Kind::Actions {
         // Never allow an activate argument to elevate a passive hover request.

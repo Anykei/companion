@@ -1419,6 +1419,13 @@ test('Summer can walk from the lower right on a wide work area after settings cl
   await publishInterest(page, { initiative: 'rare', tone: 'balanced', walk_auto: true, busy: true });
   await publishInterest(page, { busy: false });
   await page.evaluate(() => window.__companionTest.emit('companion://walk', { action: 'suspend' }));
+  const deadline = await page.evaluate(() => window.__companionTest.walking.idleDeadline);
+  await page.clock.fastForward(30_000);
+  await publishInterest(page, { busy: true, speech_busy: false });
+  await page.evaluate(() => window.__companionTest.emit('companion://walk', { action: 'pause_actions' }));
+  await page.clock.runFor(250);
+  await publishInterest(page, { busy: false });
+  assert.equal(await page.evaluate(() => window.__companionTest.walking.idleDeadline), deadline);
   const walk = await observeIdleMotion(page, ({ action, route }) => Boolean(route && action === 'walk'));
   assert.equal(walk.action, 'walk');
   assert.equal(walk.route?.guardCursor, true);

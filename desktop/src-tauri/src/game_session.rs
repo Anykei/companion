@@ -857,7 +857,7 @@ pub(super) fn game_session_start(
             )
         };
         // Taking the selection above releases the full preview before the worker receives its zone.
-        walk::suspend_initiative(app);
+        walk::suspend_initiative(app, false);
         publish(app, true);
         let handle = app.clone();
         tauri::async_runtime::spawn(async move {

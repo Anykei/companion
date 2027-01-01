@@ -99,6 +99,8 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   const inDesktop = () => mode.value === 'desktop' && visible.value;
   const conversationActive = () => Boolean(conversationBusy?.value || state.value?.walk?.speech_busy);
   const busy = () => Boolean(conversationActive() || state.value?.walk?.busy);
+  const passiveActions = () => inDesktop() && state.value?.walk?.busy === true
+    && state.value.walk.speech_busy === false && !conversationActive() && state.value.actions_suppressed !== true;
   const canAct = () => inDesktop() && !menuOpen && state.value?.walk && !busy() && !state.value.walk.reduced;
   const canGrip = () => inDesktop() && !menuOpen && !conversationActive();
   const canReactToGrip = () => {
@@ -181,11 +183,11 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     idleTimer = undefined;
   }
 
-  function suspend(preserveContact = true, preserveEdge = false) {
+  function suspend(preserveContact = true, preserveEdge = false, preserveIdle = false) {
     if (!preserveEdge) void edge.cancel();
     generation++;
     starting = false;
-    clearIdleTimer();
+    if (!preserveIdle) clearIdleTimer();
     stopLease();
     activity = undefined;
     if (!preserveContact || !contactActive()) cancelLocalContact();
@@ -199,11 +201,14 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   }
 
   function idle() {
-    clearIdleTimer();
     noticeAvailability();
+    if (passiveActions()) return;
     if (!canInitiate() || !idleAllowed() || grip || route || starting || activity || localAnimation.value
-        || preparingContact || edge.active.value) return;
-    scheduleIdle(idleDelay(random));
+        || preparingContact || edge.active.value) {
+      clearIdleTimer();
+      return;
+    }
+    if (idleTimer === undefined) scheduleIdle(idleDelay(random));
   }
 
   function scheduleIdle(delay: number) {
@@ -211,7 +216,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     idleTimer = setTimeout(async () => {
       idleTimer = undefined;
       if (now() - deadline > 1000) { idle(); return; }
-      if (canInitiate() && localAnimation.value && !contactActive()) {
+      if (passiveActions() || canInitiate() && localAnimation.value && !contactActive()) {
         scheduleIdle(300);
         return;
       }
@@ -259,7 +264,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     const manualActionAllowed = canReactToGrip();
     if (conversationActive() || !manualActionAllowed && !grip) stop();
     else if (!canAct() || route || activity?.initiative || starting || !manualActionAllowed) {
-      suspend(true, manualActionAllowed);
+      suspend(true, manualActionAllowed, passiveActions());
     }
     if (!attentionEnabled() && !contactActive() && localAnimation.value) cancelLocalContact();
     if (grip && !state.value?.walk?.overlay_drag && grip.trace.intent() === 'drag') cancelGrip();
@@ -962,6 +967,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   }
 
   function action(command: WalkAction) {
+    if (command === 'pause_actions') { suspend(true, true, true); return; }
     if (command === 'suspend') { suspend(); idle(); return; }
     if (command === 'stop') { stop(); idle(); }
   }

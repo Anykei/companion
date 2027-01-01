@@ -215,7 +215,7 @@ export interface ScreenRect extends ScreenPoint { width: number; height: number 
 export interface WalkHome extends ScreenPoint { monitor: string }
 export interface WalkObstacle extends ScreenRect { monitor: string }
 export interface WalkWeights { idle: number; activity: number; walk: number }
-export type WalkAction = 'stop' | 'suspend' | 'pin';
+export type WalkAction = 'stop' | 'suspend' | 'pause_actions' | 'pin';
 export type WalkProfilePatch = Pick<ProfilePatch, 'walk_home' | 'pinned_anchor' | 'walk_pinned' | 'walk_auto'>;
 export interface WalkPreferences {
   initiative?: PersonaPolicy['initiative'];

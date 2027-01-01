@@ -572,7 +572,7 @@ fn update_source(
     drop(data);
     if change {
         if newly_detected {
-            walk::suspend_initiative(app);
+            walk::suspend_initiative(app, false);
         }
         publish(app, true);
     }
