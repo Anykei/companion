@@ -10,7 +10,7 @@ import { errorText, ipc } from './ipc';
 import type { CaptureKind, CaptureSourceChoice, NativeCapture } from './ipc';
 import { createUtterancePolicy, replyCaption } from './utterance';
 import type {
-  Character, CharacterId, ChatMode, CompanionState, DesktopAction, Diagnostics, Feedback, Framing, MatchEvent, MatchOutcome,
+  Character, CharacterId, ChatMode, CompanionState, DesktopAction, Diagnostics, Feedback, Framing, GameSessionStatus, MatchEvent, MatchOutcome,
   Mode, ModeEvent, Mood, OverlaySpace, OverlayState, PersonaPolicy, Profile, ProfilePatch, Scenario, Settings, Utterance,
   UtteranceDisposition, UtteranceSource, Vision, WalkAction,
 } from './types';
@@ -77,6 +77,9 @@ export function useDesktop() {
   const captureSources = shallowRef<{ kind: CaptureKind; items: CaptureSourceChoice[] }>();
   const profileBusy = ref(false);
   const sceneBusy = ref(false);
+  const gameSession = shallowRef<GameSessionStatus>();
+  const gameMatchNotice = ref('');
+  const gameActive = computed(() => gameSession.value?.phase === 'watching' || gameSession.value?.phase === 'paused');
   const clearing = ref(false);
   const preparing = ref(false);
   const inputBusy = ref(false);
@@ -118,6 +121,10 @@ export function useDesktop() {
   let walkProfileListener: (() => void) | undefined;
   let desktopActionListener: (() => void) | undefined;
   let utteranceDispositionListener: (() => void) | undefined;
+  let gameSessionListener: (() => void) | undefined;
+  let gameRetry: ReturnType<typeof setTimeout> | undefined;
+  let lastGameAttempt: { id: string; attempts: number; finished: boolean } | undefined;
+  let boundGameMatch: { id?: string; settled: boolean } | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let greetingTimer: ReturnType<typeof setTimeout> | undefined;
   let animationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -148,11 +155,12 @@ export function useDesktop() {
   });
   const gesturesAvailable = computed(() => mode.value === 'panel' && panelVisible.value && !reducedMotion.value
     && sceneMotion.value && sceneAnimated.value && touchPolicy.value !== 'off');
-  const playingGame = () => chat.value.mode === 'game' || chat.value.mode === 'defeat';
+  const gameChat = () => chat.value.mode === 'game' || chat.value.mode === 'defeat';
+  const playingGame = () => gameChat() || gameActive.value;
   const readingReply = computed(() => Boolean(pendingReply.value || utterance.value?.source.kind === 'reply'));
   const replyHint = computed(() => {
     if (settings.value.speech_mode !== 'speech') return 'Реплики выключены. Ответ будет в диалоге.';
-    if (playingGame() && !settings.value.speech_game) return 'Комментарии в игре выключены. Ответ будет в диалоге.';
+    if (gameChat() && !settings.value.speech_game) return 'Комментарии в игре выключены. Ответ будет в диалоге.';
     if (diagnostics.value?.utterance_available === false) return 'Облачко в этом сеансе недоступно. Ответ будет в диалоге.';
     return '';
   });
@@ -227,7 +235,7 @@ export function useDesktop() {
     }
   }
 
-  function matchReaction(event: MatchEvent | undefined, at: number) {
+  function matchReaction(event: MatchEvent | undefined, at: number, automatic = false) {
     if (event?.status !== 'recorded' || !event.event_id || !event.outcome || settings.value.character !== 'yoruichi') return;
     const selected = utterancePolicy.match({ id: event.event_id, receivedAt: at, outcome: event.outcome }, sceneNow(), {
       initiative: policy.value.initiative, speech: settings.value.speech_mode === 'speech', game: playingGame(),
@@ -235,11 +243,11 @@ export function useDesktop() {
       restrained: cooler.value || restrainedMood.value || profile.value?.tone === 'calm' || chat.value.mode === 'defeat',
       bright: companion.value?.mood.state === 'joy' || profile.value?.tone === 'playful',
       busy: Boolean(active.value || readingReply.value || preparing.value || captureBusy.value || pendingCrop.value
-        || prompt.value || chat.value.draft.trim()
+        || prompt.value || chat.value.draft.trim() || automatic && (inputBusy.value || walkMenuOpen.value)
         || mode.value === 'hidden' || mode.value === 'panel' && !panelVisible.value),
     });
     if (!selected) return;
-    animate(selected.gesture);
+    if (!automatic || !reducedMotion.value && sceneMotion.value) animate(selected.gesture);
     if ('caption' in selected && selected.caption) caption({ kind: 'match', eventId: event.event_id }, selected.caption, 4500);
   }
 
@@ -676,6 +684,97 @@ export function useDesktop() {
     } finally { sceneBusy.value = false; }
   }
 
+  function acceptGameSessionStatus(status: GameSessionStatus) {
+    if (disposed || status.revision < (gameSession.value?.revision ?? 0)) return;
+    gameSession.value = status;
+    if (status.phase === 'idle' || status.phase === 'configuring') {
+      gameMatchNotice.value = '';
+      lastGameAttempt = undefined;
+      clearTimeout(gameRetry);
+      gameRetry = undefined;
+    }
+    if (!status.count_results) boundGameMatch = undefined;
+    void submitGameCandidate();
+  }
+
+  async function setGameCountResults(enabled: boolean) {
+    if (!gameActive.value || settings.value.character !== 'yoruichi') return;
+    if (!enabled) {
+      acceptGameSessionStatus(await ipc.gameSessionConfigure(false));
+      return;
+    }
+    if (sceneBusy.value) return;
+    const revision = gameSession.value?.revision;
+    sceneBusy.value = true;
+    try {
+      const current = await ipc.companionMatch('yoruichi', chat.value.id, 'current');
+      if (disposed || !gameActive.value || settings.value.character !== 'yoruichi'
+          || gameSession.value?.revision !== revision) return;
+      applyCompanion('yoruichi', current);
+      if (current.match_resolution_required || !current.match?.id) {
+        gameMatchNotice.value = 'Выбери «Следующий матч», чтобы включить учёт.';
+        return;
+      }
+      const binding = { id: current.match.id, settled: Boolean(current.match.outcome) };
+      acceptGameSessionStatus(await ipc.gameSessionConfigure(true, binding.id, binding.settled));
+      if (gameSession.value?.count_results) boundGameMatch = binding;
+    } finally { sceneBusy.value = false; }
+  }
+
+  async function syncGameMatch() {
+    if (!gameSession.value?.count_results || settings.value.character !== 'yoruichi' || !match.value?.id) return;
+    const binding = { id: match.value.id, settled: Boolean(match.value.outcome) };
+    if (boundGameMatch?.id === binding.id && boundGameMatch.settled === binding.settled) return;
+    boundGameMatch = binding;
+    try { acceptGameSessionStatus(await ipc.gameSessionConfigure(true, binding.id, binding.settled)); }
+    catch {
+      if (boundGameMatch === binding) boundGameMatch = undefined;
+    }
+  }
+
+  async function submitGameCandidate() {
+    const status = gameSession.value;
+    const candidate = status?.candidate;
+    if (disposed || !status?.count_results || status.phase !== 'watching' || !candidate || sceneBusy.value
+        || settings.value.character !== 'yoruichi' || matchResolutionRequired.value
+        || match.value?.id !== candidate.match_id || match.value.outcome || candidate.remaining_ms <= 0) return;
+    if (lastGameAttempt?.id !== candidate.id) {
+      clearTimeout(gameRetry);
+      gameRetry = undefined;
+      lastGameAttempt = { id: candidate.id, attempts: 0, finished: false };
+    }
+    const attempt = lastGameAttempt;
+    if (attempt.finished || attempt.attempts >= 2 || gameRetry) return;
+    attempt.attempts++;
+    sceneBusy.value = true;
+    const received = sceneNow();
+    try {
+      const result = await ipc.reportGameSession(chat.value.id, status.revision, candidate.id, candidate.match_id);
+      attempt.finished = true;
+      if (!result || disposed || settings.value.character !== 'yoruichi' || match.value?.id !== candidate.match_id) return;
+      const event = result.state.match_event;
+      applyCompanion('yoruichi', result.state);
+      if (event?.status !== 'recorded' || event.match_id !== candidate.match_id) return;
+      const latest = gameSession.value;
+      if (latest?.revision !== status.revision || latest.phase !== 'watching' || !latest.count_results) return;
+      gameMatchNotice.value = settings.value.speech_game ? 'Результат замечен.' : 'Результат замечен, комментарии выключены.';
+      // Rust supplies the remaining budget after the write. Charge the full IPC trip as a conservative margin.
+      const remaining = (result.remaining_ms ?? 0) - (sceneNow() - received);
+      if (remaining > 0) matchReaction(event, sceneNow() - (5000 - Math.min(5000, remaining)), true);
+    } catch {
+      if (disposed || gameSession.value?.revision !== status.revision || !gameSession.value.count_results) return;
+      if (attempt.attempts < 2) {
+        gameRetry = setTimeout(() => {
+          gameRetry = undefined;
+          void submitGameCandidate();
+        }, 400);
+      } else {
+        attempt.finished = true;
+        gameMatchNotice.value = 'Не удалось подтвердить запись результата.';
+      }
+    } finally { sceneBusy.value = false; }
+  }
+
   async function nextMatch() {
     const conversation = chat.value;
     const characterId = settings.value.character;
@@ -686,6 +785,10 @@ export function useDesktop() {
     try {
       const state = await ipc.companionMatch(characterId, conversation.id, 'next', operationId);
       applyCompanion(characterId, state);
+      if (characterId === 'yoruichi') {
+        gameMatchNotice.value = '';
+        await syncGameMatch();
+      }
       matchOperations.delete(characterId);
       nextMatchOperations.delete(characterId);
       if (settings.value.character === characterId && utterance.value?.source.kind === 'match') stopUtterance();
@@ -1088,7 +1191,7 @@ export function useDesktop() {
     return { avatar, name: current.name, view: '2d', mood: mood.value, animation: animation.value,
       scale: settings.value.overlay_scale, reply_ready: Boolean(answerReady.value),
       walk: {
-        busy: speechBusy || walkMenuOpen.value || chat.value.mode === 'game',
+        busy: speechBusy || walkMenuOpen.value || chat.value.mode === 'game' || gameActive.value,
         speech_busy: speechBusy,
         reduced: reducedMotion.value || !current.motion,
         quiet: cooler.value || restrainedMood.value || chat.value.mode === 'defeat',
@@ -1176,11 +1279,14 @@ export function useDesktop() {
 
   watch(model, (id) => void refreshCapability(id));
   watch(() => settings.value.character, (id) => {
+    if (id !== 'yoruichi' && gameActive.value) void ipc.gameSessionStop().then(acceptGameSessionStatus).catch(() => undefined);
     if (ready) {
       void refreshPolicy(id);
       void refreshCompanion(id);
     }
   });
+  watch([() => match.value?.id, () => match.value?.outcome], () => void syncGameMatch());
+  watch(sceneBusy, (busy) => { if (!busy) void submitGameCandidate(); });
   watch([() => chat.value.id, mode], invalidateImages, { flush: 'sync' });
   watch([() => chat.value.id, () => settings.value.character], () => { answerReady.value = undefined; }, { flush: 'sync' });
   watch([sceneLook, () => settings.value.character], async ([look, owner], _, onCleanup) => {
@@ -1201,7 +1307,8 @@ export function useDesktop() {
     ([quiet, display, capturing, panelShown, game, allowGame]) => {
       if (quiet && utterance.value?.source.kind !== 'reply') stopUtterance();
       if (capturing) clearTimeout(thoughtTimer);
-      if (display !== 'speech' || capturing || mode.value === 'panel' && !panelShown || game && !allowGame) {
+      if (display !== 'speech' || capturing || mode.value === 'panel' && !panelShown
+          || game && !allowGame && (gameChat() || utterance.value?.source.kind !== 'reply')) {
         stopUtterance(undefined, true);
       }
     }, { flush: 'sync' });
@@ -1220,6 +1327,11 @@ export function useDesktop() {
     void ipc.onService(() => void healthCheck()).then((listener) => {
       if (disposed) listener();
       else serviceListener = listener;
+    }).catch(() => undefined);
+    void ipc.onGameSession(acceptGameSessionStatus).then((listener) => {
+      if (disposed) { listener(); return; }
+      gameSessionListener = listener;
+      return ipc.gameSessionStatus().then(acceptGameSessionStatus);
     }).catch(() => undefined);
     void ipc.onDesktopAction(desktopAction).then((listener) => {
       if (disposed) listener();
@@ -1252,6 +1364,8 @@ export function useDesktop() {
     invalidateImages();
     modeListener?.();
     serviceListener?.();
+    gameSessionListener?.();
+    clearTimeout(gameRetry);
     desktopActionListener?.();
     utteranceDispositionListener?.();
     walkProfileListener?.();
@@ -1268,6 +1382,7 @@ export function useDesktop() {
   return {
     cast, profiles, profile, companion, match, matchResolutionRequired, character, chat, settings, diagnostics, mode, models, model, modelError, serviceError, actionError, vision,
     active, loading, modelBusy, captureBusy, profileBusy, sceneBusy, preparing, inputBusy, clearing, greetingText, mood, animation, pendingCrop, prompt,
+    gameSession, gameMatchNotice, setGameCountResults, acceptGameSessionStatus,
     cooler, gesturesAvailable, gesturesEnabled, setGesturesEnabled, gesture, setPreviewLook, streamStatus, utterance,
     previewUtterance, stopUtterance, nextMatch, discussChoice, retryAsNew, answerReady, revealConversation, openAnswer, replyHint,
     scenePack, packageView, sceneAnimated, availableFramings, effectiveFraming, preferredFraming, setFraming,

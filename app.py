@@ -198,6 +198,7 @@ class CompanionScene(BaseModel):
     operation_id: UUID
     match_id: UUID | None = None
     outcome: Outcome
+    source: Literal["manual", "window"] = "manual"
 
 
 class CompanionMatch(BaseModel):
@@ -312,6 +313,8 @@ async def update_companion_memory(request: Request, key: str, data: CompanionMem
 
 @common_routes.post("/api/companions/{key}/scene")
 async def report_companion_scene(request: Request, key: str, data: CompanionScene):
+    if data.source == "window" and (key != "yoruichi" or data.match_id is None):
+        raise HTTPException(422, "Для наблюдения нужен подтверждённый матч Йоруичи.")
     return await request.app.state.personas.report_scene(
         character(key), data.thread_id, data.operation_id, data.outcome, data.match_id)
 

@@ -145,6 +145,40 @@ class DesktopServiceTests(unittest.TestCase):
         with self.assertRaises((httpx.ConnectError, httpx.ConnectTimeout)):
             httpx.get(api.base_url.join("/api/health"), trust_env=False, timeout=1)
 
+    def test_window_outcome_requires_the_original_match_and_shares_manual_deduplication(self):
+        api = self.start_service()
+        match_route = "/api/companions/yoruichi/match"
+        scene_route = "/api/companions/yoruichi/scene"
+
+        def score():
+            return next(profile["score"] for profile in api.get("/api/profiles").json() if profile["id"] == "yoruichi")
+
+        initial_score = score()
+        thread = str(uuid4())
+        first = api.post(match_route, json={"thread_id": thread, "action": "current"}).json()["match"]["id"]
+        operation = {"thread_id": thread, "operation_id": str(uuid4()), "outcome": "win", "source": "window"}
+        self.assertEqual(api.post(scene_route, json=operation).status_code, 422)
+        operation["match_id"] = first
+        self.assertEqual(api.post("/api/companions/mira/scene", json=operation).status_code, 422)
+
+        manual = dict(operation, operation_id=str(uuid4()), source="manual")
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            results = list(workers.map(lambda data: api.post(scene_route, json=data).json(), [operation, manual]))
+        self.assertCountEqual([state["match_event"]["status"] for state in results], ["recorded", "duplicate"])
+        self.assertEqual(len({state["match"]["event_id"] for state in results}), 1)
+        snapshot = api.get("/api/companions/yoruichi").json()
+        self.assertEqual(score(), initial_score)
+        self.assertFalse(snapshot["episodes"])
+        self.assertTrue(self.mock.generations.empty())
+
+        second = api.post(match_route, json={
+            "thread_id": str(uuid4()), "action": "next", "operation_id": str(uuid4()),
+        }).json()["match"]
+        for data, status in ((operation, "duplicate"), (dict(operation, operation_id=str(uuid4())), "stale")):
+            stale = api.post(scene_route, json=data).json()
+            self.assertEqual(stale["match_event"]["status"], status)
+            self.assertEqual(stale["match"], second)
+
     def test_completed_chat_feedback_retry_and_private_data(self):
         api = self.start_service()
         chat = self.chat("Текст для проверки приватности")

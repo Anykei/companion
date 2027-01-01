@@ -5,6 +5,7 @@ import Avatar from './Avatar.vue';
 import CaptureSourceDialog from './CaptureSourceDialog.vue';
 import ConfirmDialog from './ConfirmDialog.vue';
 import CropDialog from './CropDialog.vue';
+import GameSession from './GameSession.vue';
 import PersonaEditor from './PersonaEditor.vue';
 import ProfileEditor from './ProfileEditor.vue';
 import SystemSettings from './SystemSettings.vue';
@@ -16,7 +17,7 @@ import { useDesktop } from './useDesktop';
 import type { CharacterId, ChatMode, Framing, Profile, ProfilePatch, Scenario, SpeechCorner, WalkAction } from './types';
 
 const state = reactive(useDesktop());
-const page = ref<'chat' | 'profile' | 'persona' | 'system'>('chat');
+const page = ref<'chat' | 'profile' | 'persona' | 'system' | 'game'>('chat');
 const draft = ref<Profile>();
 const visibleProfile = computed(() => draft.value ?? state.profile);
 const displayAvatar = computed(() => {
@@ -37,6 +38,7 @@ const busyHere = computed(() => state.active?.character === state.character?.id 
 const attachmentBusy = computed(() => busyHere.value || state.captureBusy || state.inputBusy || state.preparing
   || state.clearing || state.sceneBusy || Boolean(state.pendingCrop));
 const gameScene = computed(() => state.chat.mode === 'game' || state.chat.mode === 'defeat');
+const canObserveGame = computed(() => state.profile?.id === 'yoruichi' && state.gameSession?.supported === true);
 const hasChatState = computed(() => Boolean(state.chat.exchanges.length || state.chat.draft || state.chat.attachments.length));
 const target = computed(() => state.chat.exchanges.at(-1));
 const feedbackItem = computed(() => {
@@ -57,6 +59,11 @@ function system() {
   draft.value = undefined;
   page.value = page.value === 'system' ? 'chat' : 'system';
   if (page.value === 'system') void state.refreshOverlaySpace();
+}
+
+function game() {
+  draft.value = undefined;
+  page.value = page.value === 'game' ? 'chat' : 'game';
 }
 
 function walkControl(action: WalkAction) {
@@ -177,6 +184,9 @@ watch(() => state.revealConversation, async () => {
   await nextTick();
   if (thread.value) thread.value.scrollTop = thread.value.scrollHeight;
 });
+watch(() => state.mode, (mode) => {
+  if (mode !== 'panel' && page.value === 'game') closePage();
+});
 onMounted(() => { document.addEventListener('keydown', shortcut); document.addEventListener('paste', paste); });
 onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); document.removeEventListener('paste', paste); });
 watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'sync' });
@@ -191,6 +201,9 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
         <button class="quiet" type="button" title="Открыть доступный для взаимодействия оверлей"
           :disabled="!state.profile" @click="closePage(); state.setMode('desktop')">Рабочий стол</button>
         <button class="quiet" type="button" title="Показать героиню поверх окон" :disabled="!state.profile" @click="state.setMode('observe')">Наблюдение</button>
+        <button v-if="canObserveGame" class="quiet" type="button" :aria-pressed="page === 'game'" @click="game">
+          Игровая сессия<span v-if="state.gameSession?.phase === 'paused'"> · пауза</span><span v-else-if="state.gameSession?.phase === 'watching'"> · включена</span>
+        </button>
         <button class="quiet" type="button" title="Скрыть героиню и панель" @click="state.setMode('hidden')">Скрыть</button>
         <button class="quiet" type="button" :aria-pressed="page === 'system'" @click="system">Настройки</button>
       </div>
@@ -263,6 +276,12 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
         @close="page = 'profile'" />
       <ProfileEditor v-else-if="page === 'profile' && draft" v-model="draft" :busy="state.profileBusy" :looks="state.character?.looks"
         @save="persist" @reset-relationship="resetRelationship" @close="closePage" @persona="page = 'persona'" @greet="state.greet(draft)" />
+      <GameSession v-else-if="page === 'game' && canObserveGame && state.gameSession" :status="state.gameSession"
+        :speech-game="Boolean(state.settings.speech_game)" :speech-quiet="Boolean(state.settings.speech_quiet)"
+        :match-busy="state.sceneBusy" :match-resolution-required="state.matchResolutionRequired"
+        :match-notice="state.gameMatchNotice" :set-count-results="state.setGameCountResults"
+        :set-speech-game="(enabled) => state.updateSettings({ speech_game: enabled })" :next-match="state.nextMatch"
+        @close="closePage" @status="state.acceptGameSessionStatus" />
       <SystemSettings v-else-if="page === 'system'" :settings="state.settings" :diagnostics="state.diagnostics" :has-model="Boolean(state.model)"
         :vision="state.vision" @close="closePage" @scale="state.updateSettings({ overlay_scale: $event })" @move="state.position"
         @shortcut="state.configureShortcut" @refresh="state.getDiagnostics" @quit="state.quit" @verify="state.verifyVision" @vision="state.markCapability">

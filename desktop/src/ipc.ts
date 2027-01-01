@@ -4,7 +4,8 @@ import type { Attachment } from './domain';
 import type { Rectangle } from './image';
 import type {
   Character, CharacterId, ChatEvent, ChatMode, ChatRequest, CompanionPreferences, CompanionPreview,
-  CompanionPreviewOptions, CompanionState, DesktopAction, Diagnostics, Feedback, MatchOutcome, MemoryAction, Mode,
+  CompanionPreviewOptions, CompanionState, DesktopAction, Diagnostics, Feedback, GameDiagnostic, GamePreview,
+  GameProfile, GameSessionStatus, GameZone, MatchOutcome, MemoryAction, Mode,
   ModeEvent, OverlayFrame, OverlaySpace, OverlayState, PersonaPreview, PersonaRecord, Profile, ProfilePatch, ScreenPoint, Settings, Vision,
   Utterance, UtteranceAnchor, UtteranceDisposition, WalkAction, WalkProfilePatch,
 } from './types';
@@ -41,6 +42,21 @@ export const ipc = {
     invoke<CompanionState>('report_companion_scene', { character, threadId, operationId, outcome, matchId }),
   companionMatch: (character: CharacterId, threadId: string, action: 'current' | 'next', operationId?: string) =>
     invoke<CompanionState>('companion_match', { character, threadId, action, operationId }),
+  reportGameSession: (threadId: string, revision: number, candidateId: string, matchId: string) =>
+    invoke<{ state: CompanionState; remaining_ms: number | null } | null>('report_game_session',
+      { threadId, revision, candidateId, matchId }),
+  gameSessionStatus: () => invoke<GameSessionStatus>('game_session_status'),
+  gameSessionSources: () => invoke<CaptureSourceChoice[]>('game_session_sources'),
+  gameSessionSelect: (sourceId: string) => invoke<GamePreview>('game_session_select', { sourceId }),
+  gameSessionProbe: (zone: GameZone, profile: GameProfile) =>
+    invoke<GameDiagnostic>('game_session_probe', { zone, profile }),
+  gameSessionStart: (zone: GameZone, profile: GameProfile) =>
+    invoke<GameSessionStatus>('game_session_start', { zone, profile }),
+  gameSessionConfigure: (countResults: boolean, matchId?: string, settled = false) =>
+    invoke<GameSessionStatus>('game_session_configure', { countResults, matchId, settled }),
+  gameSessionPause: () => invoke<GameSessionStatus>('game_session_pause', { paused: true }),
+  gameSessionResume: () => invoke<GameSessionStatus>('game_session_pause', { paused: false }),
+  gameSessionStop: () => invoke<GameSessionStatus>('game_session_stop'),
   previewCompanion: (character: CharacterId, options: CompanionPreviewOptions) =>
     invoke<CompanionPreview>('preview_companion', { character, options }),
   resetRelationship: (character: CharacterId) => invoke<Profile>('reset_relationship', { character }),
@@ -102,6 +118,8 @@ export const ipc = {
     listen<{ characterId: CharacterId; changes: WalkProfilePatch }>('companion://walk-profile',
       ({ payload }) => callback(payload.characterId, payload.changes), { target: 'main' }),
   onService: (callback: () => void) => listen('companion://service', callback, { target: 'main' }),
+  onGameSession: (callback: (status: GameSessionStatus) => void) =>
+    listen<GameSessionStatus>('companion://game-session', ({ payload }) => callback(payload), { target: 'main' }),
   onDesktopAction: (callback: (action: DesktopAction) => void) =>
     listen<{ action: DesktopAction }>('companion://desktop-action', ({ payload }) => callback(payload.action), { target: 'main' }),
   onUtteranceDisposition: (callback: (disposition: UtteranceDisposition) => void) =>

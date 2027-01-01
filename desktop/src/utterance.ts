@@ -43,11 +43,11 @@ export function createUtterancePolicy(random = Math.random) {
         || policy.initiative === 'off' || policy.game && !policy.allowGame
         || now - lastAt < (policy.initiative === 'rare' ? 180_000 : 45_000)) return null;
     const gesture = event.outcome === 'win' && !policy.restrained ? 'wave' : 'think';
+    lastAt = now;
     if (!policy.speech) return { gesture } as const;
     const tone = policy.restrained ? 'restrained' : policy.bright ? 'bright' : 'steady';
     const options = lines[event.outcome][tone].filter((line) => line !== previous);
     const caption = options[Math.min(options.length - 1, Math.floor(random() * options.length))];
-    lastAt = now;
     previous = caption;
     return { caption, gesture } as const;
   }

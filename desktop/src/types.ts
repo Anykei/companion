@@ -31,6 +31,30 @@ export interface PersonaPreview { system: string; policy: PersonaPolicy }
 
 export type Scenario = 'compare' | 'try' | 'rescue' | 'choose' | 'improvise' | 'joke';
 export type MatchOutcome = 'win' | 'loss';
+export type GameProfile = 'synthetic' | 'war_thunder';
+export interface GameZone { x: number; y: number; width: number; height: number }
+export interface GameDiagnostic {
+  classification: 'clear' | 'win' | 'loss' | 'unknown';
+  contrast?: number | null;
+  contrast_suitable?: boolean;
+  elapsed_ms?: number;
+  dropped?: number;
+  candidate?: MatchOutcome | null;
+}
+export interface GamePreview { source_name: string; width: number; height: number; preview_data_url: string }
+export interface GameCandidate { id: string; match_id: string; outcome: MatchOutcome; remaining_ms: number }
+export interface GameSessionStatus {
+  supported: boolean;
+  phase: 'idle' | 'configuring' | 'watching' | 'paused';
+  reason?: string | null;
+  source_name?: string | null;
+  profile: GameProfile;
+  count_results: boolean;
+  user_paused?: boolean;
+  revision: number;
+  diagnostic?: GameDiagnostic | null;
+  candidate?: GameCandidate | null;
+}
 export type CompanionMoodName = 'steady' | 'joy' | 'warm' | 'focus' | 'low';
 export type EpisodeEmotion = 'relief' | 'joy' | 'interest' | 'respect';
 export type MemoryAction = 'enable' | 'pause' | 'forget' | 'clear' | 'correct';
