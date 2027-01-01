@@ -414,7 +414,7 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
             walk_admitted_looks: walking.admittedLooks ?? ['storm'],
             cursor: idleRandom ? { x: 100, y: 60 } : undefined,
             origin: { ...walking.origin }, size: { width: window.innerWidth, height: window.innerHeight },
-            work: { x: 0, y: 0, width: 1600, height: 940 } };
+            work: walking.work ?? { x: 0, y: 0, width: 1600, height: 940 } };
         case 'restore_overlay_home': {
           walking.restores.push({ origin: args.origin, baseOffset: args.baseOffset });
           if (walking.failedRestores > 0) {
@@ -1407,6 +1407,23 @@ test('W02 and W03 require native admission for the displayed full view before st
     assert.deepEqual(errors, []);
     await page.close();
   }
+});
+
+test('Summer can walk from the lower right on a wide work area after settings close', { timeout: 25_000 }, async (t) => {
+  const { page, errors } = await idleFixture(t, { overlayLook: 'yoruichi', admittedLooks: ['yoruichi'] });
+  await page.evaluate(() => {
+    const app = window.__companionTest;
+    app.walking.work = { x: 0, y: 0, width: 5120, height: 1440 };
+    app.walking.origin = { x: 5120 - innerWidth - 20, y: 1440 - innerHeight - 64 };
+  });
+  await publishInterest(page, { initiative: 'rare', tone: 'balanced', walk_auto: true, busy: true });
+  await publishInterest(page, { busy: false });
+  await page.evaluate(() => window.__companionTest.emit('companion://walk', { action: 'suspend' }));
+  const walk = await observeIdleMotion(page, ({ action, route }) => Boolean(route && action === 'walk'));
+  assert.equal(walk.action, 'walk');
+  assert.equal(walk.route?.guardCursor, true);
+  assert.ok(walk.route.limits.minX < walk.x);
+  assert.deepEqual(errors, []);
 });
 
 test('I05 and I06 a pinned or unapproved look chooses an activity without moving', { timeout: 35_000 }, async (t) => {

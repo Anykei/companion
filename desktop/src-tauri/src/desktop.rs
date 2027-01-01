@@ -235,8 +235,17 @@ fn resize_overlay(window: &WebviewWindow, requested: f64) -> Result<(), String> 
     let top = i64::from(work.position.y);
     let x = i64::from(position.x) + (i64::from(previous.width) - i64::from(size.width)) / 2;
     let y = i64::from(position.y) + i64::from(previous.height) - i64::from(size.height);
+    let right = left + i64::from(work.size.width.saturating_sub(size.width));
+    // Keep an existing gutter when growing the window near the edge. A walk can
+    // use it during the turn before the first step moves the silhouette inward.
+    let previous_x = i64::from(position.x);
+    let previous_right = left + i64::from(work.size.width.saturating_sub(previous.width));
+    let gutter = (20.0 * dpi).round() as i64;
+    let inset_left = left + (previous_x - left).clamp(0, gutter);
+    let inset_right = right - (previous_right - previous_x).clamp(0, gutter);
+    let x = if inset_left <= inset_right { x.clamp(inset_left, inset_right) } else { x.clamp(left, right) };
     let origin = PhysicalPosition::new(
-        x.clamp(left, left + i64::from(work.size.width.saturating_sub(size.width))) as i32,
+        x as i32,
         y.clamp(top, top + i64::from(work.size.height.saturating_sub(size.height))) as i32,
     );
     if previous != size {

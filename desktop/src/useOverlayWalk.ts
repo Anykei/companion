@@ -10,7 +10,7 @@ import type { FrameDrawing, Silhouette } from './silhouette';
 import { windowPoint } from './silhouette';
 import { useOverlayEdge } from './useOverlayEdge';
 import type { Mode, OverlayFrame, OverlaySpace, OverlayState, ScreenPoint, WalkAction } from './types';
-import { chooseDesktopInterest, idleActivities, idleDelay, planWalk, routeClearAhead, sampleWalk, usesNativeSupportLine, walkingSeries } from './walk-plan';
+import { chooseDesktopInterest, idleActivities, idleDelay, planWalk, routeClearAhead, sampleWalk, usesNativeSupportLine, walkingSeries, walkSectorWidth } from './walk-plan';
 import type { IdleActivity, InterestPlan, WalkOptions, WalkPoint, WalkRoute } from './walk-plan';
 
 type WalkLease = {
@@ -44,9 +44,10 @@ type LocalPlan = {
 };
 type InterestHistory = { recent: (string | null)[]; lastMoved: boolean };
 type InterestPlaces = {
-  geometry: string; visited: (string | null)[]; explored: Set<string>; favorite?: string;
+  geometry: string; sectorWidth: number; visited: (string | null)[]; explored: Set<string>; favorite?: string;
 };
 type InterestMemory = { history: InterestHistory; places?: InterestPlaces };
+const idleWalkCycles = 2;
 type FramePacket = { frame: OverlayFrame; visible: Silhouette['mask']; edge?: Silhouette;
   accepted?: () => void; settled?: (accepted: boolean) => void };
 export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<Mode>, visible: Ref<boolean>,
@@ -175,11 +176,16 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     if (held.motion) void ipc.endOverlayMotion(held.motion.epoch, held.motion.routeId).catch(() => undefined);
   }
 
+  function clearIdleTimer() {
+    clearTimeout(idleTimer);
+    idleTimer = undefined;
+  }
+
   function suspend(preserveContact = true, preserveEdge = false) {
     if (!preserveEdge) void edge.cancel();
     generation++;
     starting = false;
-    clearTimeout(idleTimer);
+    clearIdleTimer();
     stopLease();
     activity = undefined;
     if (!preserveContact || !contactActive()) cancelLocalContact();
@@ -193,19 +199,26 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   }
 
   function idle() {
-    clearTimeout(idleTimer);
+    clearIdleTimer();
     noticeAvailability();
     if (!canInitiate() || !idleAllowed() || grip || route || starting || activity || localAnimation.value
         || preparingContact || edge.active.value) return;
-    const delay = idleDelay(random);
+    scheduleIdle(idleDelay(random));
+  }
+
+  function scheduleIdle(delay: number) {
     const deadline = now() + delay;
     idleTimer = setTimeout(async () => {
+      idleTimer = undefined;
       if (now() - deadline > 1000) { idle(); return; }
+      if (canInitiate() && localAnimation.value && !contactActive()) {
+        scheduleIdle(300);
+        return;
+      }
       if (!readyForInterest() || !idleAllowed()) { idle(); return; }
       const settings = state.value?.walk;
-      // The weighted choice already gives a pinned heroine a chance to remain at rest.
       const pinnedActivity = settings?.walk_pinned && (settings.idle_activities || settings.idle_sleep);
-      if (settings?.initiative === 'rare' && !pinnedActivity && random() < 0.5) { idle(); return; }
+      if (settings?.initiative === 'rare' && !pinnedActivity && random() < 0.15) { idle(); return; }
       await inspect();
     }, delay);
   }
@@ -473,12 +486,12 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   }
 
   function placeGeometry(context: OverlaySpace) {
-    return JSON.stringify([context.monitor, context.work, context.scale]);
+    return JSON.stringify([context.monitor, context.work, context.size, context.scale, state.value?.avatar.look]);
   }
 
-  function placeSector(context: OverlaySpace, position: WalkPoint) {
-    const fraction = (position[0] - context.work.x) / context.work.width;
-    return fraction < 1 / 3 ? 'left' : fraction < 2 / 3 ? 'middle' : 'right';
+  function placeSector(context: OverlaySpace, position: WalkPoint, width: number) {
+    const last = Math.ceil(context.work.width / width) - 1;
+    return String(Math.min(last, Math.max(0, Math.floor((position[0] - context.work.x) / width))));
   }
 
   function localPlans(context: OverlaySpace, shown: Silhouette, view: AtelierView, paths: WalkOptions,
@@ -498,9 +511,9 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
 
     const ampleHere = new Set(activityCandidates(view, shown, context, paths.start, 16).map(({ id }) => id));
     for (const direction of ['left', 'right'] as const) {
-      const route = planWalk({ ...paths, routeId: crypto.randomUUID(), direction, cycles: 2, maxCycles: 2 });
+      const route = planWalk({ ...paths, routeId: crypto.randomUUID(), direction, cycles: idleWalkCycles, maxCycles: idleWalkCycles });
       if (!route) continue;
-      const place = placeSector(context, route.end);
+      const place = placeSector(context, route.end, places.sectorWidth);
       if (place === here || places.visited.includes(place)) continue;
       const unvisited = !places.explored.has(place);
       if (unvisited) add('walk', undefined, route, place, 'explore');
@@ -528,16 +541,18 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     const time = sceneNow();
     const duration = clipDuration(clip);
     if (!reaction.touch(reactionEpoch, time, 'think', duration, direction, true)) return false;
-    clearTimeout(idleTimer);
     localAnimation.value = reaction.sample(time);
-    reactionTimer = setTimeout(() => { localAnimation.value = undefined; idle(); }, duration);
+    reactionTimer = setTimeout(() => {
+      localAnimation.value = undefined;
+      if (idleTimer === undefined) idle();
+    }, duration);
     noticeAvailability();
     return true;
   }
 
   async function inspect() {
     if (!readyForInterest()) return;
-    clearTimeout(idleTimer);
+    clearIdleTimer();
     starting = true;
     const token = ++generation;
     noticeAvailability();
@@ -551,14 +566,15 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
       if (token !== generation || !context?.interactive || !matchesViewport(context)
           || !view || shown?.view !== view || !neutral() || !current || !settings || !canInitiate() || grip) return;
       const paths = surroundings(context, shown, view);
-      const here = placeSector(context, paths.start);
       const geometry = placeGeometry(context);
       const memory: InterestMemory = memories.get(current.avatar.id) ?? { history: { recent: [], lastMoved: false } };
       memories.set(current.avatar.id, memory);
       if (memory.places?.geometry !== geometry) {
-        memory.places = { geometry, visited: [], explored: new Set() };
+        const sectorWidth = walkSectorWidth(context.work.width, paths.series, paths.scale, idleWalkCycles);
+        memory.places = { geometry, sectorWidth, visited: [], explored: new Set() };
       }
       const { places, history } = memory;
+      const here = placeSector(context, paths.start, places.sectorWidth);
       places.explored.add(here);
       const plans = localPlans(context, shown, view, paths, places, here);
       const choice = chooseDesktopInterest({ ...settings, mode: mode.value, visible: visible.value,
@@ -936,7 +952,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     stop();
     menuOpen = true;
     noticeAvailability();
-    clearTimeout(idleTimer);
+    clearIdleTimer();
     try { await ipc.walkMenu(); }
     catch (error) { showError(error); }
     finally {
@@ -946,7 +962,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   }
 
   function action(command: WalkAction) {
-    if (command === 'suspend') { suspend(); return; }
+    if (command === 'suspend') { suspend(); idle(); return; }
     if (command === 'stop') { stop(); idle(); }
   }
 
@@ -954,7 +970,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     stop();
     window.removeEventListener('resize', viewportChanged);
     clearInterval(polling);
-    clearTimeout(idleTimer);
+    clearIdleTimer();
     clearTimeout(restoreRetry);
   });
   window.addEventListener('resize', viewportChanged);

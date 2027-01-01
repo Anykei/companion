@@ -1,4 +1,4 @@
-use super::{Desktop, Mode, game_session, overlay_window, walk};
+use super::{Desktop, Mode, WindowState, game_session, overlay_window, walk};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -186,6 +186,13 @@ fn profile_allows_attention(snapshot: &Value, scene_epoch: u64) -> bool {
         && walk["quiet"] != true
 }
 
+fn matches_scene(state: &WindowState, request: AttentionRequest) -> bool {
+    state.mode.mode == Mode::Desktop && state.mode.interactive && state.mode.revision == request.revision
+        && state.overlay.as_ref().is_some_and(|snapshot| {
+            snapshot["animation"]["epoch"].as_u64().unwrap_or(0) == request.scene_epoch
+        })
+}
+
 fn authorized(app: &AppHandle, desktop: &Desktop, request: AttentionRequest) -> bool {
     if desktop.shutdown.is_cancelled() || desktop.capture.is_running()
         || game_session::blocks_desktop_initiative(app)
@@ -193,9 +200,9 @@ fn authorized(app: &AppHandle, desktop: &Desktop, request: AttentionRequest) -> 
         return false;
     }
     let state = desktop.window.lock().unwrap();
-    state.mode.mode == Mode::Desktop && state.mode.interactive && state.overlay_ready
+    matches_scene(&state, request) && state.overlay_ready
         && !state.input_locked && !state.surface.kind.is_open()
-        && state.mode.revision == request.revision && !state.walk.motion_active()
+        && !state.walk.motion_active()
         && state.overlay.as_ref().is_some_and(|snapshot| profile_allows_attention(snapshot, request.scene_epoch))
 }
 
@@ -207,7 +214,9 @@ pub(super) fn set_cursor_attention(window: WebviewWindow, request: AttentionRequ
     let app = window.app_handle();
     let desktop = app.state::<Desktop>();
     let lease = if let Some(face) = request.face {
-        if !cfg!(windows) || !platform_support(app) || !authorized(app, &desktop, request) {
+        // The Vue state can arrive just before the native settings surface closes.
+        // Keep the request for this scene. The polling loop checks full authorization.
+        if !cfg!(windows) || !platform_support(app) || !matches_scene(&desktop.window.lock().unwrap(), request) {
             None
         } else {
             let Some(scale) = request.scale.filter(|scale| (0.25..=3.0).contains(scale)) else {

@@ -106,6 +106,12 @@ function distance(clip: AtelierClip) {
   return clip.motion?.at(-1)?.[1] ?? 0;
 }
 
+export function walkSectorWidth(workWidth: number, tracks: readonly WalkSeries[], scale: number, cycles: number) {
+  const spans = tracks.map((track) => scale * Math.abs(distance(track.in) + distance(track.hold) * cycles + distance(track.out)));
+  // A full route should reach another sector even on a wide work area.
+  return Math.min(workWidth / 3, ...spans.filter((span) => Number.isFinite(span) && span > 0));
+}
+
 export function walkingSeries(view?: AtelierView): WalkSeries[] {
   if (!view) return [];
   const tracks: WalkSeries[] = [];

@@ -24,6 +24,7 @@ const movementRestriction = computed(() => {
   if (props.profile.framing !== 'full') return 'Для самостоятельных перемещений выбери вид в полный рост.';
   if (!props.space) return 'Открой режим «Рабочий стол», чтобы проверить доступность перемещений.';
   if (!props.space.walk_admitted_looks?.includes(props.profile.look ?? props.profile.id)) {
+    if (props.profile.look === 'yoruichi_cat') return 'Ходьба кошки станет доступна после исправления опоры лап. Занятия и сон доступны отдельно.';
     return 'Самостоятельные перемещения этого облика пока недоступны на этом устройстве.';
   }
   return '';
