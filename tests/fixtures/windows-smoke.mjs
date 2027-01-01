@@ -498,7 +498,7 @@ try {
     const profiles = await invoke(panel, 'get_profiles');
     return profiles.some((profile) => profile.id === 'mira' && profile.view === '3d');
   });
-  assert.equal((await invoke(panel, 'get_settings')).character, 'mira');
+  await until('Mira selection committed by the service', async () => (await invoke(panel, 'get_settings')).character === 'mira');
   assert.equal(await panel.js(has('.stage canvas')), false);
   console.log('PASS main window, five profiles and 2D portrait with a legacy view preference');
   if (checkAtelier) {
