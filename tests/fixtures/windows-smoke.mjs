@@ -601,12 +601,13 @@ async function verifyDesktopLife(panel) {
 
   await overlay.js(`(() => {
     window.__desktopLifeEvents = [];
-    for (const type of ['pointerdown','pointerup','pointercancel','lostpointercapture']) {
+    for (const type of ['pointerdown','pointermove','pointerup','pointercancel','lostpointercapture']) {
       document.addEventListener(type, event => {
+        if (type === 'pointermove' && !(event.buttons & 1)) return;
         const figure = document.querySelector('.avatar');
         const hit = figure?.__vueParentComponent?.exposed?.silhouetteHit?.(event.clientX, event.clientY);
         window.__desktopLifeEvents.push({type, button:event.button, primary:event.isPrimary, zone:hit?.zone,
-          t:event.timeStamp, frame:${canvas}?.dataset.action});
+          x:event.screenX, y:event.screenY, t:event.timeStamp, frame:${canvas}?.dataset.action});
       }, true);
     }
   })()`);
@@ -619,8 +620,16 @@ async function verifyDesktopLife(panel) {
       const ctx = sample.getContext('2d', { willReadFrequently: true });
       let frameId;
       let neutral;
-      const deadline = setTimeout(() => { cancelAnimationFrame(frameId); resolve(null); }, 8000);
+      const deadline = setTimeout(() => { cancelAnimationFrame(frameId); resolve(null); }, 3500);
       function frame() {
+        const events = window.__desktopLifeEvents;
+        const press = events.find(({ type }) => type === 'pointerdown');
+        if (press && events.some(({ type, x, y }) => (type === 'pointermove' || type === 'pointerup') &&
+            Math.hypot(x - press.x, y - press.y) >= 6)) {
+          clearTimeout(deadline);
+          resolve('moved');
+          return;
+        }
         ctx.clearRect(0, 0, 48, 90);
         ctx.drawImage(figure, 0, 0, 48, 90);
         const pixels = ctx.getImageData(0, 0, 48, 90).data;
@@ -635,10 +644,21 @@ async function verifyDesktopLife(panel) {
       frame();
     })`, 9500);
     const [input, visibleWave] = await Promise.all([native([['move', ...hand], ['down'], ['sleep', 90], ['up']]), firstWave]);
+    if (visibleWave === 'moved') return undefined;
     assert.ok(visibleWave, JSON.stringify(await overlay.js('window.__desktopLifeEvents')));
     return visibleWave - input.releases[0];
   }
-  const latencies = [await handTap()];
+  async function steadyHandTap() {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await idle();
+      await sleep(600);
+      const latency = await handTap();
+      if (latency !== undefined) return latency;
+      console.log('Skipped an invalid tap because the physical pointer moved');
+    }
+    throw new Error('The system cursor moved during four consecutive press and release pairs');
+  }
+  const latencies = [await steadyHandTap()];
   console.log('PASS physical hand tap reached the visible wave', { releaseToFrameMs: Math.round(latencies[0]) });
   await save('Касание кисти · приветствие');
   await idle();
@@ -690,14 +710,10 @@ async function verifyDesktopLife(panel) {
     await setDesktopPreference('Занятия на месте', 'idle_activities', false);
     await button(panel, '.topbar button', 'Рабочий стол');
     await until('attention disabled for repeated gestures', async () => !(await stats()).active);
-    for (let index = 1; index < 30; index++) {
-      await idle();
-      await sleep(600);
-      latencies.push(await handTap());
-    }
-    const sorted = [...latencies].sort((a, b) => a - b).map(Math.round);
+    for (let index = 1; index < 30; index++) latencies.push(await steadyHandTap());
+    const sorted = [...latencies].sort((a, b) => a - b);
     const p95 = sorted[Math.ceil(sorted.length * 0.95) - 1];
-    console.log('Physical hand taps', { samples: sorted.length, p95, min: sorted[0], max: sorted.at(-1), sorted });
+    console.log('Physical hand taps', { samples: sorted.length, p95, min: sorted[0], max: sorted.at(-1), sorted: sorted.map(Math.round) });
     assert.ok(p95 <= 100, 'The 30 physical taps exceeded the 100 ms p95 budget');
     for (let index = 1; index < 20; index++) {
       await idle();
@@ -915,9 +931,14 @@ async function verifyAutoGame(panel, game, activateGame) {
     }
     console.log('PASS 20 sequential automatic WGC starts and stops');
   }
-  async function expectScene(scene, classification) {
+  async function expectScene(scene, classification, recoverFocus = false) {
+    const began = performance.now();
     return until(`WGC auto scene ${scene}`, async () => {
       const current = await status();
+      if (recoverFocus && current.reason === 'waiting_game' && performance.now() - began > 1700) {
+        recoverFocus = false;
+        await activateGame();
+      }
       if (current.auto_scene !== scene || classification && current.diagnostic?.classification !== classification) {
         throw new Error(JSON.stringify(current));
       }
@@ -942,7 +963,7 @@ async function verifyAutoGame(panel, game, activateGame) {
   }, 6000);
   await activateGame();
   let first;
-  try { first = await expectScene('result', 'win'); }
+  try { first = await expectScene('result', 'win', true); }
   catch (error) {
     if (gameDemoDirectory) {
       const sample = await invoke(panel, 'game_auto_preview').catch(() => undefined);
