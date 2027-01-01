@@ -18,6 +18,7 @@ const bundled = localAssets();
 const moduleUrl = import.meta.url;
 const lookIndex = new Map();
 const loaded = new Map();
+const clipIndices = new WeakMap();
 let discovery;
 
 function requirePack(condition, message) {
@@ -161,21 +162,24 @@ export function validateManifest(raw, owner, assetSize, warn = () => {}) {
       validateZones(view.zones, view.size);
       requirePack(Array.isArray(view.clips), "Нет списка клипов.");
       const clips = new Map();
-      const duplicates = new Set();
+      const seen = new Set();
       for (const clip of view.clips) {
         try {
-          validateClip(clip, view.size, assetSize);
-          const key = [clip.action, clip.variant, clip.phase].join(":");
-          if (clips.has(key) || duplicates.has(key)) {
+          const key = clipKey(clip?.action, clip?.variant, clip?.phase);
+          if (seen.has(key)) {
             clips.delete(key);
-            duplicates.add(key);
             warn(name + ": дублирующийся клип " + key);
-          } else clips.set(key, clip);
+            continue;
+          }
+          seen.add(key);
+          validateClip(clip, view.size, assetSize);
+          clips.set(key, clip);
         } catch (error) {
           warn(name + ": " + (clip?.action ?? "?") + ": " + error.message);
         }
       }
       views[name] = { ...view, clips: [...clips.values()] };
+      clipIndices.set(views[name], clips);
     } catch (error) {
       warn(name + ": " + error.message);
     }
@@ -248,9 +252,46 @@ export async function loadPack(lookId, characterId) {
   return loaded.get(lookId);
 }
 
+function clipKey(action, variant, phase) {
+  return `${action}/${variant}/${phase}`;
+}
+
+export function findExactClip(view, action, variant, phase, requirements = {}) {
+  if (!view) return null;
+  const index = clipIndices.get(view);
+  let clip;
+  if (index) clip = index.get(clipKey(action, variant, phase));
+  else {
+    // Test descriptions and tools may query a candidate prior to loading its manifest.
+    const matches = view.clips.filter((entry) => entry.action === action && entry.variant === variant && entry.phase === phase);
+    if (matches.length === 1) clip = matches[0];
+  }
+  if (!clip || (requirements.from !== undefined && clip.from !== requirements.from)
+      || (requirements.to !== undefined && clip.to !== requirements.to)
+      || (requirements.direction !== undefined && clip.direction !== requirements.direction)) return null;
+  return clip;
+}
+
 export function selectClip(view, action, phase, variant) {
-  return view?.clips.find((clip) => clip.action === action && clip.phase === phase
-    && (variant === undefined || variant === clip.variant)) ?? null;
+  if (variant !== undefined) return findExactClip(view, action, variant, phase);
+  return view?.clips.find((clip) => clip.action === action && clip.phase === phase) ?? null;
+}
+
+export function neutralLook(view, direction) {
+  const clip = findExactClip(view, "look", direction, "once", { from: "neutral", to: "neutral" });
+  if (!clip) return null;
+  // Several v1 authors use front for a vertical glance because the body still faces forward.
+  const frontFacing = clip.direction === "front" && (direction === "up" || direction === "down");
+  return clip.direction === undefined || clip.direction === direction || frontFacing ? clip : null;
+}
+
+export function motionSeries(view, action, variant, requirements = {}) {
+  const rest = requirements.from ?? "neutral";
+  const enter = findExactClip(view, action, variant, "in", { ...requirements, from: rest });
+  if (!enter || enter.to === rest) return null;
+  const hold = findExactClip(view, action, variant, "hold", { from: enter.to, to: enter.to, direction: requirements.direction });
+  const out = findExactClip(view, action, variant, "out", { from: enter.to, to: rest, direction: requirements.direction });
+  return hold && out ? { variant, in: enter, hold, out } : null;
 }
 
 export function completeSeries(view, action, preferredVariant) {
@@ -258,7 +299,7 @@ export function completeSeries(view, action, preferredVariant) {
     && clip.from === "neutral" && (preferredVariant === undefined || clip.variant === preferredVariant)) ?? [];
   for (const enter of entries) {
     const matching = (phase) => {
-      const clip = selectClip(view, action, phase, enter.variant);
+      const clip = findExactClip(view, action, enter.variant, phase);
       return clip?.from === enter.to ? clip : null;
     };
     const hold = matching("hold"), ready = matching("ready"), out = matching("out");

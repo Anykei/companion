@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "companion-lab"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "ashpd",
  "base64 0.22.1",
@@ -495,6 +495,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-global-shortcut",

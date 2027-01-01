@@ -2,7 +2,8 @@
 import { computed, reactive } from 'vue';
 import type { Diagnostics, OverlaySpace, Profile, ProfilePatch, WalkAction, WalkWeights } from './types';
 
-const props = defineProps<{ profile: Profile; diagnostics?: Diagnostics; space?: OverlaySpace; busy: boolean; desktopActive: boolean }>();
+const props = defineProps<{ profile: Profile; diagnostics?: Diagnostics; space?: OverlaySpace; busy: boolean;
+  desktopActive: boolean; initiativeReason?: string }>();
 const emit = defineEmits<{ action: [WalkAction]; save: [ProfilePatch]; refresh: [] }>();
 const obstacle = reactive({ x: 0, y: 0, width: 120, height: 100 });
 const obstacles = computed(() => props.profile.walk_obstacles ?? []);
@@ -14,7 +15,9 @@ const restriction = computed(() => {
     const observe = configured(overlay.topmost) && configured(overlay.click_through) && configured(overlay.transparency);
     return observe ? 'В этом сеансе доступно сквозное наблюдение.' : overlay.detail || 'В этом сеансе доступна панель.';
   }
-  if (props.profile.look !== 'storm' || props.profile.framing !== 'full') return 'Для прогулки выбери «Бой» в полный рост.';
+  if (props.profile.framing !== 'full') return 'Для прогулки выбери вид в полный рост.';
+  if (!props.space) return 'Проверяем доступность прогулки.';
+  if (!props.space.walk_admitted_looks?.includes(props.profile.look ?? props.profile.id)) return 'Прогулка этого облика пока недоступна на этой платформе.';
   if (!props.profile.motion) return 'Для прогулки включи анимацию героини.';
   if (props.profile.walk_pinned) return 'Героиня закреплена.';
   return '';
@@ -23,6 +26,9 @@ const restriction = computed(() => {
 const mayPin = computed(() => Boolean(props.diagnostics?.overlay?.can_pin)
   || (props.desktopActive && props.diagnostics?.overlay?.selective_input === 'configured')
   || (props.profile.walk_pinned && props.diagnostics?.overlay?.selective_input === 'supported'));
+const desktopUnavailable = computed(() => props.diagnostics?.overlay?.selective_input === 'unavailable'
+  || props.diagnostics?.overlay?.selective_input === 'unverified');
+const attentionUnavailable = computed(() => desktopUnavailable.value || props.diagnostics?.cursor_attention?.supported === false);
 const obstacleFits = computed(() => {
   const work = props.space?.work;
   return work && obstacles.value.length < 16
@@ -43,14 +49,17 @@ function setWeight(key: keyof WalkWeights, value: number) {
 
 <template>
   <section class="settings-group" aria-labelledby="walk-heading">
-    <h3 id="walk-heading">Прогулки</h3>
+    <h3 id="walk-heading">Рабочий стол</h3>
     <p v-if="restriction" class="subtle" role="status">{{ restriction }}</p>
     <div class="inline-controls">
+      <button class="quiet" type="button" :disabled="busy || desktopUnavailable || Boolean(initiativeReason)"
+        @click="emit('action', 'inspect')">Осмотреться</button>
       <button class="quiet" type="button" :disabled="busy || Boolean(restriction)" @click="emit('action', 'walk')">Прогуляться</button>
       <button class="quiet" type="button" @click="emit('action', 'stop')">Стой</button>
       <button class="quiet" type="button" :disabled="busy || Boolean(restriction)" @click="emit('action', 'home')">Домой</button>
       <button class="quiet" type="button" @click="emit('action', 'corner')">Вернуть в угол</button>
     </div>
+    <p v-if="initiativeReason && initiativeReason !== restriction" class="subtle" role="status">{{ initiativeReason }}</p>
     <label class="switch-field"><span>Гулять самостоятельно</span>
       <input type="checkbox" role="switch" :checked="profile.walk_auto" :disabled="busy"
         @change="emit('action', 'auto')" />
@@ -72,10 +81,18 @@ function setWeight(key: keyof WalkWeights, value: number) {
       <input type="checkbox" role="switch" :checked="profile.overlay_touch" :disabled="busy"
         @change="emit('save', { overlay_touch: ($event.target as HTMLInputElement).checked })" />
     </label>
+    <label class="switch-field"><span>Замечать курсор</span>
+      <input type="checkbox" role="switch" :checked="profile.overlay_attention === true" :disabled="busy || attentionUnavailable"
+        @change="emit('save', { overlay_attention: ($event.target as HTMLInputElement).checked })" />
+    </label>
+    <p v-if="attentionUnavailable && !desktopUnavailable" class="subtle">В этой системе внимание к курсору недоступно.</p>
     <label class="switch-field"><span>Перенос за силуэт</span>
       <input type="checkbox" role="switch" :checked="profile.overlay_drag !== false" :disabled="busy"
         @change="emit('save', { overlay_drag: ($event.target as HTMLInputElement).checked })" />
     </label>
+    <p v-if="!desktopUnavailable && (profile.overlay_touch || profile.overlay_drag !== false)" class="subtle">
+      Для переноса потяни за одежду. Чтобы погладить, задержи нажатие на волосах и проведи туда и обратно.
+    </p>
     <details>
       <summary>Привычки в покое</summary>
       <div class="field-grid">

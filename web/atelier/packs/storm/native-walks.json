@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "looks": {
+    "storm": {
+      "sha256": "afc888c0b16e4ff3da47aecbb643ba3c928b3f1d83943dc38bd4c9dbe30174f6",
+      "platforms": ["windows", "linux", "macos"],
+      "legacy": true
+    }
+  }
+}

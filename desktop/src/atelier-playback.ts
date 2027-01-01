@@ -1,10 +1,12 @@
-import { clipDuration, completeSeries, frameAt, selectClip } from '../../web/atelier/packages.js';
-import type { AtelierClip, AtelierView } from '../../web/atelier/packages.js';
+import { clipDuration, completeSeries, findExactClip, frameAt, neutralLook } from '../../web/atelier/packages.js';
+import type { AtelierClip, AtelierPhase, AtelierView } from '../../web/atelier/packages.js';
 import type { AnimationFrame } from './director';
 
 type Frame = NonNullable<ReturnType<typeof frameAt>>;
 type Part = { clip: AtelierClip; starts: number; stop: number; loop: boolean };
 type DrawFrame = { frame: Frame; clip?: AtelierClip; offsetMs: number };
+type ClipDiagnostic = { key: string; revision: string; found: boolean; joined: boolean; playable: boolean;
+  reason: 'ready' | 'missing' | 'incompatible' };
 
 const neutral = 'neutral';
 
@@ -31,15 +33,16 @@ function hash(value: string) {
   return result;
 }
 
-function compatible(view: AtelierView, action: string, phase: string, pose: string, variant?: string) {
-  const candidates = view.clips.filter((clip) => clip.action === action && clip.phase === phase && clip.from === pose);
-  return candidates.find((clip) => clip.variant === variant) ?? candidates[0];
+function compatible(view: AtelierView, action: string, phase: AtelierPhase, pose: string, variant?: string) {
+  if (variant !== undefined) return findExactClip(view, action, variant, phase, { from: pose });
+  return view.clips.find((clip) => clip.action === action && clip.phase === phase && clip.from === pose);
 }
 
 export function createAtelierTimeline(view: AtelierView) {
-  const idle = selectClip(view, 'idle', 'hold');
+  const idle = compatible(view, 'idle', 'hold', neutral);
   let plan: Part[] = [];
   let previous = '';
+  let diagnostic: ClipDiagnostic | undefined;
 
   function activeAt(time: number) {
     return plan.find((candidate) => candidate.starts <= time && time < candidate.stop);
@@ -53,6 +56,12 @@ export function createAtelierTimeline(view: AtelierView) {
     const key = `${animation?.epoch}/${animation?.serial}/${action}/${phase}/${variant ?? ''}`;
     if (previous === key) return;
     previous = key;
+    const resourcePhase = phase === 'sequence' ? 'in' : phase;
+    const resource = variant !== undefined ? findExactClip(view, action, variant, resourcePhase) : null;
+    diagnostic = variant === undefined ? undefined : {
+      key: `${action}/${variant}/${resourcePhase}`, revision: `${animation?.epoch ?? 0}/${animation?.serial ?? 0}`,
+      found: Boolean(resource), joined: false, playable: false, reason: resource ? 'incompatible' : 'missing',
+    };
     const displayed = activeAt(stamp) ?? activeAt(now);
     // Audio state controls every speech frame. A new command cannot inherit a talk pose or its safe point.
     const active = displayed?.clip.action === 'talk' ? undefined : displayed;
@@ -70,7 +79,7 @@ export function createAtelierTimeline(view: AtelierView) {
       if (!current.loop) start = current.stop;
     }
 
-    const series = completeSeries(view, action);
+    const series = phase === 'sequence' ? completeSeries(view, action, variant) : null;
     if (phase === 'sequence' && series && pose === series.in.from) {
       append(series.in);
       append(series.hold);
@@ -78,30 +87,58 @@ export function createAtelierTimeline(view: AtelierView) {
       append(series.hold);
     } else if (phase === 'micro' && pose !== neutral && active) {
       const waiting = action === 'think.compare' || action === 'think.reflect';
-      const micro = (waiting && compatible(view, 'wait_long', 'micro', pose, action.split('.')[1]))
+      const micro = (waiting && variant === undefined && compatible(view, 'wait_long', 'micro', pose, action.split('.')[1]))
         || compatible(view, action, 'micro', pose, variant);
-      if (micro && micro.to === pose) append(micro);
+      if (!micro || micro.to !== pose) return;
       const returnAction = active.clip.action === 'wait_long'
         ? (active.clip.variant === 'compare' ? 'think.compare' : 'think.reflect')
         : active.clip.action;
-      const hold = compatible(view, returnAction, 'hold', pose, active.clip.variant);
-      if (hold) append(hold);
+      const hold = compatible(view, returnAction, 'hold', pose,
+        active.clip.action === 'wait_long' ? undefined : active.clip.variant);
+      if (!hold) return;
+      append(micro);
+      append(hold);
     } else if (phase === 'ready' || phase === 'out') {
-      const exit = compatible(view, action, phase, pose, variant)
-        ?? (active && compatible(view, active.clip.action, phase, pose, active.clip.variant));
-      if (exit) append(exit);
-    } else if (action !== 'idle') {
+      const exit = compatible(view, action, phase, pose,
+        variant ?? (active?.clip.action === action ? active.clip.variant : undefined));
+      if (exit?.to === neutral) append(exit);
+      else if (exit && phase === 'ready') {
+        const settle = view.clips.find((clip) => clip.phase === 'out' && clip.from === exit.to && clip.to === neutral);
+        if (settle) {
+          append(exit);
+          append(settle);
+        }
+      }
+    } else if (phase !== 'sequence') {
       const exit = pose !== neutral && active
         ? compatible(view, active.clip.action, 'out', pose, active.clip.variant) : undefined;
-      if (exit) append(exit);
-      const from = exit?.to ?? pose;
-      const candidates = view.clips.filter((clip) => clip.action === action && clip.phase === phase && clip.from === from);
-      const requested = candidates.find((clip) => clip.variant === variant)
-        ?? candidates[hash(`${animation?.requestId ?? ''}/${animation?.serial ?? 0}`) % candidates.length];
-      if (requested) append(requested);
+      if (action === 'idle') {
+        if (exit) append(exit);
+      } else {
+        if (pose !== neutral && (action === 'look' || action === 'touch')) return;
+        const from = exit?.to ?? pose;
+        const requested = variant !== undefined
+          ? action === 'look' && phase === 'once'
+            ? neutralLook(view, variant) : compatible(view, action, phase, from, variant)
+          : (() => {
+            const candidates = view.clips.filter((clip) => clip.action === action && clip.phase === phase && clip.from === from);
+            return candidates[hash(`${animation?.requestId ?? ''}/${animation?.serial ?? 0}`) % candidates.length];
+          })();
+        if (requested && (action !== 'look' || requested.to === from)) {
+          if (exit) append(exit);
+          append(requested);
+        }
+      }
     }
-    if (!next.at(-1)?.loop && idle) append(idle);
+    const last = next.at(-1);
+    if (!last?.loop) {
+      if ((last?.clip.to ?? pose) !== neutral) return;
+      if (idle) append(idle);
+    }
     plan = next;
+    if (diagnostic && resource && next.some(({ clip, starts }) => clip === resource && starts >= stamp)) {
+      diagnostic = { ...diagnostic, joined: true, playable: true, reason: 'ready' };
+    }
   }
 
   function draw(animation: AnimationFrame | undefined, now: number): DrawFrame {
@@ -111,7 +148,7 @@ export function createAtelierTimeline(view: AtelierView) {
     const offsetMs = offsetAt(active, now);
     const elapsed = now - active.starts;
     if (active.loop) {
-      const variation = active.clip.action !== 'talk' && elapsed >= 6000 &&
+      const variation = (active.clip.action === 'idle' || active.clip.action.startsWith('think.')) && elapsed >= 6000 &&
         view.clips.filter((clip) => clip.action === active.clip.action && clip.phase === 'micro'
         && clip.from === active.clip.to && clip.to === clip.from);
       if (variation && variation.length) {
@@ -127,5 +164,5 @@ export function createAtelierTimeline(view: AtelierView) {
     return { frame: frameAt(active.clip, offsetMs) ?? { path: view.still }, clip: active.clip, offsetMs };
   }
 
-  return { draw };
+  return { draw, diagnostic: () => diagnostic };
 }

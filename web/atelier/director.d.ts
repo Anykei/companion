@@ -1,7 +1,9 @@
 import type { AtelierPhase } from './packages.js';
 
 export type Gesture = 'wave' | 'shy' | 'joy' | 'point' | 'think';
-export type Clip = 'off' | 'still' | 'idle' | 'talk' | Gesture;
+export type LookDirection = 'left' | 'right' | 'up' | 'down';
+export type ContactVariant = 'stroke' | 'ear' | 'tail';
+export type Clip = 'off' | 'still' | 'idle' | 'talk' | 'touch' | Gesture;
 export type Cue = 'none' | 'dots' | 'sweat';
 export type DirectionPhase = AtelierPhase | 'sequence';
 export interface PublicTurn { first: number | null; last: number | null; pointed: boolean }
@@ -39,7 +41,8 @@ export function createDirector(): {
   queueSpeech(ticket: SpeechTicket): boolean;
   speechPlayback(event: SpeechPlayback): boolean;
   stopSpeech(): boolean;
-  touch(epoch: number, time: number, clip: Gesture, duration: number): boolean;
+  touch(epoch: number, time: number, clip: Gesture | 'touch', duration: number,
+    variant?: LookDirection | ContactVariant, initiative?: boolean): boolean;
   cancelTouch(): void;
   sample(time: number): Direction;
 };

@@ -66,6 +66,7 @@ export interface GameSessionStatus {
   profile: GameProfile;
   count_results: boolean;
   user_paused?: boolean;
+  desktop_blocked?: boolean;
   revision: number;
   diagnostic?: GameDiagnostic | null;
   candidate?: GameCandidate | null;
@@ -198,6 +199,7 @@ export interface Profile extends AvatarSettings {
   walk_weights?: WalkWeights;
   overlay_touch?: boolean;
   overlay_drag?: boolean;
+  overlay_attention?: boolean;
   cooler_left?: number;
   policy?: PersonaPolicy;
 }
@@ -205,16 +207,19 @@ export interface Profile extends AvatarSettings {
 export type ProfilePatch = Partial<Pick<Profile,
   'name' | 'address' | 'tone' | 'detail' | 'notes' | 'look' | 'framing' | 'motion' | 'auto' | 'romance' | 'show_score'
   | 'walk_auto' | 'walk_pinned' | 'walk_home' | 'pinned_anchor' | 'idle_activities' | 'idle_sleep'
-  | 'walk_obstacles' | 'walk_weights' | 'overlay_touch' | 'overlay_drag'>>;
+  | 'walk_obstacles' | 'walk_weights' | 'overlay_touch' | 'overlay_drag' | 'overlay_attention'>>;
 
 export interface ScreenPoint { x: number; y: number }
 export interface ScreenRect extends ScreenPoint { width: number; height: number }
 export interface WalkHome extends ScreenPoint { monitor: string }
 export interface WalkObstacle extends ScreenRect { monitor: string }
 export interface WalkWeights { idle: number; activity: number; walk: number }
-export type WalkAction = 'walk' | 'stop' | 'home' | 'pin' | 'auto' | 'anchor' | 'corner' | 'panel';
+export type WalkAction = 'walk' | 'stop' | 'suspend' | 'inspect' | 'home' | 'pin' | 'auto' | 'anchor' | 'corner' | 'panel';
 export type WalkProfilePatch = Pick<ProfilePatch, 'walk_home' | 'pinned_anchor' | 'walk_pinned' | 'walk_auto'>;
 export interface WalkPreferences {
+  initiative?: PersonaPolicy['initiative'];
+  tone?: Profile['tone'];
+  attention?: boolean;
   busy: boolean;
   speech_busy?: boolean;
   reduced: boolean;
@@ -243,6 +248,7 @@ export interface OverlaySpace {
   cursor?: ScreenPoint | null;
   epoch: number;
   interactive: boolean;
+  walk_admitted_looks: string[];
 }
 
 export type SilhouetteRect = [number, number, number, number];
@@ -338,6 +344,7 @@ export interface Diagnostics {
   mode: Mode;
   click_through: boolean;
   overlay?: OverlayDiagnostics;
+  cursor_attention?: { supported: boolean; active: boolean; polls: number; looks: number };
   utterance_available?: boolean;
   capture_available: boolean;
   capture_window: boolean;

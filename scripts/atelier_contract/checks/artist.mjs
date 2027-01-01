@@ -10,7 +10,7 @@ const flags = process.argv.slice(2);
 if (flags.some(f=>!['--walk','--eyes','--extra','--all'].includes(f))) throw Error('Use --walk, --eyes, --extra or --all');
 const load = name => import(pathToFileURL(resolve(name)).href);
 const {validateManifest,geometryAt}=await load('web/atelier/packages.js');
-const {walkingSeries,planWalk,sampleWalk}=await load('desktop/src/walk-plan.ts');
+const {walkingSeries,planWalk,sampleWalk,usesNativeSupportLine}=await load('desktop/src/walk-plan.ts');
 const json = name => JSON.parse(readFileSync(name,'utf8'));
 const root = 'web/atelier/packs/';
 const inventory = json(root+'catalogs.json').assets;
@@ -29,6 +29,8 @@ function walk(look,view) {
   if (!same(tracks.map(s=>s.direction).sort(),sideList)) missing('walk',look+': need left and right');
   for(const series of tracks){
     const id=look+'/'+series.direction;
+    if(!usesNativeSupportLine(series))missing('walk',id+': base.y changes on the native horizontal route');
+    if([series.in,series.hold,series.out].some(c=>c.motionSampling!=='frame'))missing('walk',id+': frame-sampled motion required');
     const route=planWalk({series:[series],scale:0.5,start:[960,810],area:{x:0,y:0,width:1920,height:1080},
       sceneEpoch:1,startedAt:0,routeId:'audit',cycles:2});
     if(!route||route.cycles!==2){missing('walk',id+': invalid route');continue}

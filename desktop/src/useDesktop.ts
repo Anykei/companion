@@ -1,8 +1,9 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import { actionDuration, isAnimatedLook } from '../../web/atelier/assets.js';
-import { loadPack } from '../../web/atelier/packages.js';
-import { createDirector, samePlayback, sceneNow, touchReaction } from './director';
-import type { AnimationFrame, Clip, Gesture, PublicTurn } from './director';
+import { clipDuration, loadPack } from '../../web/atelier/packages.js';
+import type { AtelierClip } from '../../web/atelier/packages.js';
+import { createDirector, planContact, samePlayback, sceneNow } from './director';
+import type { AnimationFrame, Clip, Contact, Gesture, LookDirection, PublicTurn } from './director';
 import { avatarSettings, buildMessages, compareExample, greeting, newConversation, newId } from './domain';
 import type { Attachment, Conversation, Exchange } from './domain';
 import { checkImageFile, fromCapturePreview } from './image';
@@ -35,7 +36,7 @@ const defaultSettings = (): Settings => ({ character: 'nika', model: '', overlay
 const intervalSeconds = (milliseconds: number) => `${(milliseconds / 1000).toFixed(2).replace('.', ',')} с`;
 const moodForClip: Record<Clip, Mood> = {
   off: 'idle', still: 'idle', idle: 'idle', think: 'thinking', talk: 'talking',
-  point: 'point', wave: 'wave', joy: 'happy', shy: 'warm',
+  point: 'point', wave: 'wave', joy: 'happy', shy: 'warm', touch: 'idle',
 };
 const strictPolicy: PersonaPolicy = { initiative: 'off', touch: 'off', waiting: 'still' };
 const framings: Framing[] = ['head', 'torso', 'full'];
@@ -162,6 +163,16 @@ export function useDesktop() {
     && sceneMotion.value && sceneAnimated.value && touchPolicy.value !== 'off');
   const gameChat = () => chat.value.mode === 'game' || chat.value.mode === 'defeat';
   const playingGame = () => gameChat() || gameActive.value;
+  const gameBlocksDesktop = computed(() => gameChat() || (gameSession.value?.desktop_blocked ?? gameActive.value));
+  const desktopInitiativeReason = computed(() => {
+    if (gameBlocksDesktop.value) return 'Занятия приостановлены игровой сессией.';
+    if (reducedMotion.value) return 'В системе включено уменьшение движения.';
+    if (!sceneMotion.value) return 'Анимация героини выключена.';
+    if (cooler.value || restrainedMood.value) return 'Йоруичи сейчас отдыхает от инициативных действий.';
+    if (policy.value.initiative === 'off') return 'Инициатива выключена в настройках характера.';
+    if (readingReply.value || active.value) return 'Йоруичи занята текущим ответом.';
+    return '';
+  });
   const readingReply = computed(() => Boolean(pendingReply.value || utterance.value?.source.kind === 'reply'));
   const replyHint = computed(() => {
     if (settings.value.speech_mode !== 'speech') return 'Реплики выключены. Ответ будет в диалоге.';
@@ -248,7 +259,7 @@ export function useDesktop() {
       restrained: cooler.value || restrainedMood.value || profile.value?.tone === 'calm' || chat.value.mode === 'defeat',
       bright: companion.value?.mood.state === 'joy' || profile.value?.tone === 'playful',
       busy: Boolean(active.value || readingReply.value || preparing.value || captureBusy.value || pendingCrop.value
-        || prompt.value || chat.value.draft.trim() || automatic && (inputBusy.value || walkMenuOpen.value)
+        || prompt.value || chat.value.draft.trim() || automatic && (inputBusy.value || mode.value === 'panel' && walkMenuOpen.value)
         || mode.value === 'hidden' || mode.value === 'panel' && !panelVisible.value),
     });
     if (!selected) return;
@@ -320,6 +331,7 @@ export function useDesktop() {
     director.display({ hide, reduce: reducedMotion.value || !sceneMotion.value || !sceneAnimated.value, wait: waiting.value, quiet, effects: !quiet });
     if (!gesturesAvailable.value && gesturesEnabled.value) {
       gesturesEnabled.value = false;
+      pendingContact = undefined;
       director.cancelTouch();
     }
     sampleAnimation();
@@ -327,6 +339,7 @@ export function useDesktop() {
 
   function resetAnimationScene() {
     clearTimeout(thoughtTimer);
+    pendingContact = undefined;
     markAnswerReady(pendingReply.value);
     pendingReply.value = undefined;
     stopUtterance(undefined, true);
@@ -339,19 +352,47 @@ export function useDesktop() {
     animationDisplay();
   }
 
-  function animate(action: Gesture) {
+  function animate(action: Gesture, direction?: LookDirection) {
     if (readingReply.value) return;
-    if (director.touch(epoch, sceneNow(), action, actionDuration(moodForClip[action]))) sampleAnimation();
+    const directed = direction && packageView.value?.clips.find((clip) =>
+      clip.action === 'look' && clip.phase === 'once' && clip.from === 'neutral' && clip.variant === direction);
+    if (direction && !directed) return;
+    const duration = directed ? clipDuration(directed) : actionDuration(moodForClip[action]);
+    if (director.touch(epoch, sceneNow(), action, duration, direction)) sampleAnimation();
   }
 
-  function gesture(action: Gesture) {
-    if (!gesturesEnabled.value || !gesturesAvailable.value) return;
-    const reaction = touchReaction(action, touchPolicy.value, restrainedMood.value);
-    if (reaction) animate(reaction);
+  let pendingContact: object | undefined;
+
+  async function gesture(contact: Contact, prepare?: (clip: AtelierClip) => Promise<boolean>) {
+    if (!gesturesEnabled.value || !gesturesAvailable.value || readingReply.value || active.value || pendingContact) return;
+    const ticket = animation.value;
+    const view = packageView.value;
+    const policy = touchPolicy.value;
+    const mood = companion.value?.mood.state ?? 'steady';
+    const contactPlan = planContact(contact, { policy, mood, look: sceneLook.value, framing: effectiveFraming.value, view });
+    if (!contactPlan) return;
+    if (!contactPlan.clip) {
+      if (contactPlan.gesture !== 'touch' && !contactPlan.variant) animate(contactPlan.gesture);
+      return;
+    }
+    if (prepare) {
+      const request = {};
+      pendingContact = request;
+      const ready = await prepare(contactPlan.clip);
+      if (pendingContact !== request) return;
+      pendingContact = undefined;
+      if (!ready || animation.value !== ticket || packageView.value !== view || policy !== touchPolicy.value
+          || mood !== (companion.value?.mood.state ?? 'steady') || readingReply.value || active.value
+          || !gesturesEnabled.value || !gesturesAvailable.value || disposed) return;
+    }
+    if (contactPlan.duration && director.touch(epoch, sceneNow(), contactPlan.gesture, contactPlan.duration, contactPlan.variant)) {
+      sampleAnimation();
+    }
   }
 
   function setGesturesEnabled(enabled: boolean) {
     if (!enabled && gesturesEnabled.value) {
+      pendingContact = undefined;
       director.cancelTouch();
       sampleAnimation();
     }
@@ -1309,11 +1350,14 @@ export function useDesktop() {
     return { avatar, name: current.name, view: '2d', mood: mood.value, animation: animation.value,
       scale: settings.value.overlay_scale, reply_ready: Boolean(answerReady.value),
       walk: {
-        busy: speechBusy || walkMenuOpen.value || chat.value.mode === 'game' || gameActive.value,
+        busy: speechBusy || mode.value === 'panel' && walkMenuOpen.value || gameBlocksDesktop.value,
         speech_busy: speechBusy,
         reduced: reducedMotion.value || !current.motion,
         quiet: cooler.value || restrainedMood.value || chat.value.mode === 'defeat',
         touch: current.overlay_touch ? touchPolicy.value : 'off',
+        attention: current.overlay_attention === true && policy.value.initiative !== 'off',
+        initiative: policy.value.initiative,
+        tone: current.tone,
         mood: companion.value?.mood.state ?? 'steady',
         walk_auto: current.walk_auto === true,
         walk_pinned: current.walk_pinned === true,
@@ -1370,7 +1414,11 @@ export function useDesktop() {
       return;
     }
     try {
-      if ((action === 'walk' || action === 'home') && mode.value !== 'desktop') {
+      if (action === 'inspect' && desktopInitiativeReason.value) {
+        announce(desktopInitiativeReason.value);
+        return;
+      }
+      if ((action === 'walk' || action === 'home' || action === 'inspect') && mode.value !== 'desktop') {
         walkMenuOpen.value = false;
         if (await setMode('desktop') !== 'desktop') return;
       }
@@ -1516,6 +1564,6 @@ export function useDesktop() {
     applyCompanion, refreshCompanion,
     addFiles, capture, captureSources, selectCaptureSource, cancelCapture, acceptCrop, cancelCrop, reorder, setMode,
     updateSettings, markCapability, verifyVision, configureShortcut, position, quit,
-    walkAction, walkMenuOpen, overlaySpace, refreshOverlaySpace,
+    walkAction, walkMenuOpen, overlaySpace, refreshOverlaySpace, desktopInitiativeReason,
   };
 }

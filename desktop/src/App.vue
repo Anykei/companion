@@ -13,10 +13,15 @@ import WalkSettings from './WalkSettings.vue';
 import { avatarSettings, chatModes, moodLabels, scenarioLabels } from './domain';
 import type { Exchange } from './domain';
 import { hasGestureZones } from './gesture-zones';
+import type { Contact } from './director';
 import { useDesktop } from './useDesktop';
 import type { CharacterId, ChatMode, Framing, Profile, ProfilePatch, Scenario, SpeechCorner, WalkAction } from './types';
 
 const state = reactive(useDesktop());
+const stageAvatar = ref<InstanceType<typeof Avatar>>();
+function gesture(contact: Contact) {
+  void state.gesture(contact, (clip) => stageAvatar.value?.prepareReaction(clip) ?? Promise.resolve(false));
+}
 const page = ref<'chat' | 'profile' | 'persona' | 'system' | 'game'>('chat');
 const draft = ref<Profile>();
 const visibleProfile = computed(() => draft.value ?? state.profile);
@@ -67,7 +72,7 @@ function game() {
 }
 
 function walkControl(action: WalkAction) {
-  if (action === 'walk' || action === 'home') closePage();
+  if (action === 'walk' || action === 'home' || action === 'inspect') closePage();
   void state.walkAction(action);
 }
 
@@ -227,10 +232,10 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
             </div>
             <button type="button" class="quiet stage-edit" :disabled="busyHere || page === 'profile'" @click="edit">Настроить</button>
           </div>
-          <Avatar v-if="displayAvatar && visibleProfile" :key="state.character?.id" :settings="displayAvatar" :name="visibleProfile.name"
+          <Avatar v-if="displayAvatar && visibleProfile" ref="stageAvatar" :key="state.character?.id" :settings="displayAvatar" :name="visibleProfile.name"
             view="2d" :framing="state.effectiveFraming" :animation="state.animation"
             :interactive="canTouchLook && state.gesturesEnabled" :active="state.mode === 'panel'" effects
-            @gesture="state.gesture" />
+            @gesture="gesture" />
           <p v-else class="stage-placeholder" role="status">{{ state.loading ? 'Запуск локальной службы…' : 'Героини загружаются из локальной службы.' }}</p>
           <p v-if="state.utterance && state.mode === 'panel'" class="stage-utterance" :class="{ 'stage-utterance--thought': state.utterance.kind === 'thought' }"
             role="status">{{ state.utterance.caption }}</p>
@@ -328,7 +333,7 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
         </section>
         <WalkSettings v-if="state.profile" :profile="state.profile" :diagnostics="state.diagnostics" :space="state.overlaySpace"
           :busy="state.profileBusy" @action="walkControl" @save="state.saveProfile(state.profile!.id, $event)"
-          :desktop-active="state.mode === 'desktop'" @refresh="state.refreshOverlaySpace" />
+          :desktop-active="state.mode === 'desktop'" :initiative-reason="state.desktopInitiativeReason" @refresh="state.refreshOverlaySpace" />
       </SystemSettings>
 
       <section v-else class="workspace chat" aria-labelledby="chat-heading">

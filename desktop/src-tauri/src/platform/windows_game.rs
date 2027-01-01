@@ -98,7 +98,7 @@ impl GameWindow {
     }
 }
 
-fn input_desktop() -> bool {
+pub(crate) fn input_desktop() -> bool {
     let Ok(input) = (unsafe { OpenInputDesktop(Default::default(), false, DESKTOP_READOBJECTS) })
     else {
         return false;

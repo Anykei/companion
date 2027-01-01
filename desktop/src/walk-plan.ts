@@ -1,4 +1,4 @@
-import { clipDuration, frameAt, geometryAt, poseTime } from '../../web/atelier/packages.js';
+import { clipDuration, frameAt, geometryAt, motionSeries, poseTime } from '../../web/atelier/packages.js';
 import type { AtelierClip, AtelierFrame, AtelierGeometry, AtelierView } from '../../web/atelier/packages.js';
 
 export type WalkPoint = readonly [number, number];
@@ -112,11 +112,9 @@ export function walkingSeries(view?: AtelierView): WalkSeries[] {
     const direction = entry.direction;
     if (entry.action !== 'walk' || entry.phase !== 'in' || entry.from !== 'neutral'
         || (direction !== 'left' && direction !== 'right')) continue;
-    const compatible = (phase: WalkPhase) => view.clips.find((clip) => clip.action === 'walk'
-      && clip.phase === phase && clip.variant === entry.variant && clip.direction === direction && clip.from === entry.to);
-    const hold = compatible('hold');
-    const out = compatible('out');
-    if (!hold || !out || hold.to !== entry.to || out.to !== 'neutral') continue;
+    const series = motionSeries(view, 'walk', entry.variant, { to: `walk_${direction}`, direction });
+    if (!series) continue;
+    const { hold, out } = series;
     if (![entry, hold, out].every((clip) => hasMotion(view, clip))) continue;
     if (!hold.motion!.some(([, , support]) => support === 'left')
         || !hold.motion!.some(([, , support]) => support === 'right')
@@ -124,6 +122,13 @@ export function walkingSeries(view?: AtelierView): WalkSeries[] {
     tracks.push({ view, variant: entry.variant, direction, in: entry, hold, out });
   }
   return tracks;
+}
+
+export function usesNativeSupportLine(series: WalkSeries): boolean {
+  // The host window is tied to one horizontal line. A moving base would require a canvas offset and mask translation.
+  const y = series.view.anchors.base?.[1];
+  return Number.isFinite(y) && [series.in, series.hold, series.out].every((clip) =>
+    (clip.geometry ?? []).every(({ anchors }) => !anchors?.base || anchors.base[1] === y));
 }
 
 export function motionAt(clip: AtelierClip, offsetMs: number): { displacement: number; support: Support } {
@@ -367,8 +372,11 @@ export interface IdleActivity {
 }
 
 export function idleActivities(view: AtelierView, base: WalkPoint, scale: number, area: WalkRect,
-  obstacles: readonly WalkRect[], preferences: { activities: boolean; sleep: boolean; quiet: boolean; joy: boolean }): IdleActivity[] {
+  obstacles: readonly WalkRect[], preferences: {
+    activities: boolean; sleep: boolean; quiet: boolean; joy: boolean; tone?: 'calm' | 'balanced' | 'playful';
+  }, cursor?: WalkPoint): IdleActivity[] {
   const candidates: IdleActivity[] = [];
+  const reserved = withCursor(obstacles, cursor);
   for (const entry of view.clips) {
     const { action, variant } = entry;
     if (entry.phase !== 'in' || entry.from !== 'neutral') continue;
@@ -380,8 +388,10 @@ export function idleActivities(view: AtelierView, base: WalkPoint, scale: number
     const out = partners.find((clip) => clip.phase === 'out' && clip.from === entry.to && clip.to === 'neutral');
     if (!hold || !out || (action === 'sit' && !hold.geometry?.some(({ anchors }) => anchors?.seat))) continue;
     const clips: IdleActivity['clips'] = [entry, hold, out];
-    if (!viewFits(view, base, scale, area, obstacles, clips)) continue;
-    const weight = action === 'sleep' ? 0.35 : preferences.joy && variant === 'glove' ? 3 : 1;
+    if (!viewFits(view, base, scale, area, reserved, clips)) continue;
+    const weight = action === 'sleep' ? 0.35
+      : (preferences.joy || preferences.tone === 'playful') && ['glove', 'yarn', 'hair'].includes(variant) ? 3
+        : preferences.tone === 'calm' && (variant === 'book' || action === 'sit') ? 3 : 1;
     candidates.push({ id: `${action}.${variant}`, clips, weight });
   }
   return candidates;
@@ -413,4 +423,56 @@ export function chooseIdle(weights: Record<IdleAction, number>, allowed: { activ
   const sample = Math.min(1 - Number.EPSILON, Math.max(0, random())) * total;
   if (sample < rest) return 'rest';
   return sample < rest + activity ? 'activity' : walk > 0 ? 'walk' : 'rest';
+}
+
+export interface InterestWalk {
+  direction: WalkDirection;
+  homeX?: number;
+  cycles: number;
+}
+
+export type DesktopInterest =
+  | { kind: 'rest' }
+  | { kind: 'look'; direction: WalkDirection }
+  | { kind: 'activity'; direction: WalkDirection; activity: IdleActivity }
+  | { kind: 'walk'; direction: WalkDirection; path: InterestWalk };
+
+export function chooseDesktopInterest({
+  start, area, cursor, paths, home, activities, weights, previousIdle, previousActivity, inspect, fitsDestination,
+}: {
+  start: WalkPoint;
+  area: WalkRect;
+  cursor?: WalkPoint;
+  paths?: WalkOptions;
+  home?: WalkPoint;
+  activities: readonly IdleActivity[];
+  weights: Record<IdleAction, number>;
+  previousIdle?: IdleAction;
+  previousActivity?: string;
+  inspect?: boolean;
+  fitsDestination?: (point: WalkPoint) => boolean;
+}, random = Math.random): DesktopInterest {
+  const rightIsClear = cursor ? cursor[0] <= start[0] : start[0] <= area.x + area.width / 2;
+  const direction = rightIsClear ? 'right' : 'left';
+  const freshActivities = activities.filter(({ id }) => id !== previousActivity);
+  const selected = chooseIdle(weights, { activity: freshActivities.length > 0, walk: Boolean(paths) }, previousIdle, random);
+  if (selected === 'walk' && paths) {
+    // A homeward stop can be a point of interest, but only on the current level and within a short route.
+    const homeward = home && Math.abs(home[1] - start[1]) <= 3 ? planWalk({ ...paths, homeX: home[0] }) : null;
+    if (homeward && homeward.cycles <= 2 && (!fitsDestination || fitsDestination(homeward.end))) {
+      return { kind: 'walk', direction: homeward.direction,
+        path: { direction: homeward.direction, homeX: home?.[0], cycles: homeward.cycles } };
+    }
+    for (const side of [direction, direction === 'left' ? 'right' : 'left'] as const) {
+      const short = planWalk({ ...paths, direction: side, cycles: 2, maxCycles: 2 });
+      if (short && (!fitsDestination || fitsDestination(short.end))) {
+        return { kind: 'walk', direction: short.direction, path: { direction: short.direction, cycles: short.cycles } };
+      }
+    }
+  }
+  if (selected !== 'rest' || inspect) {
+    const activity = pickIdleActivity(freshActivities, undefined, random);
+    if (activity) return { kind: 'activity', direction, activity };
+  }
+  return inspect ? { kind: 'look', direction } : { kind: 'rest' };
 }

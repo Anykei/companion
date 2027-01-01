@@ -5,6 +5,7 @@ import Avatar from './Avatar.vue';
 import { ipc } from './ipc';
 import type { Mode, OverlayState } from './types';
 import type { Silhouette } from './silhouette';
+import { useOverlayAttention } from './useOverlayAttention';
 import { useOverlayWalk } from './useOverlayWalk';
 
 const state = ref<OverlayState>();
@@ -12,7 +13,9 @@ const mode = ref<Mode>('panel');
 const visible = ref(document.visibilityState === 'visible');
 const revision = ref<number>();
 const avatar = ref<InstanceType<typeof Avatar>>();
-const walk = useOverlayWalk(state, mode, visible, revision);
+const walk = useOverlayWalk(state, mode, visible, revision, (clip) => avatar.value?.prepareReaction(clip) ?? Promise.resolve(false));
+const attention = useOverlayAttention(state, mode, visible, revision, walk.attend, walk.attentionBlocked,
+  { tracking: walk.edgeSeated, update: walk.edgeSector });
 let disposed = false;
 let receivedState = false;
 let receivedMode = false;
@@ -59,24 +62,30 @@ function sendAnchor() {
   });
 }
 
+watch(walk.isCarrying, sendAnchor);
+
 function presented(shown: Silhouette) {
   lastShown = shown;
   walk.present(shown);
+  attention.present(shown);
   sendAnchor();
 }
 
+function hitAt(x: number, y: number) {
+  return avatar.value?.silhouetteHit(x, y);
+}
+
 function press(event: PointerEvent) {
-  const hit = avatar.value?.silhouetteHit(event.clientX, event.clientY);
-  if (hit) walk.press(event, hit);
+  walk.press(event, hitAt(event.clientX, event.clientY));
 }
 
 function move(event: PointerEvent) {
-  walk.move(event);
+  walk.move(event, hitAt(event.clientX, event.clientY), hitAt);
   sendAnchor();
 }
 
 function release(event: PointerEvent, cancelled = false) {
-  void walk.release(event, cancelled);
+  void walk.release(event, cancelled, hitAt(event.clientX, event.clientY));
   sendAnchor();
 }
 

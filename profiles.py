@@ -35,7 +35,7 @@ DesktopOffset = Annotated[float, Field(strict=True, ge=0, le=65_536)]
 DesktopExtent = Annotated[float, Field(strict=True, gt=0, le=65_536)]
 WALK_FIELDS = frozenset({
     "walk_auto", "walk_pinned", "walk_home", "walk_obstacles", "walk_weights", "overlay_touch", "overlay_drag",
-    "pinned_anchor", "idle_activities", "idle_sleep",
+    "pinned_anchor", "idle_activities", "idle_sleep", "overlay_attention",
 })
 
 
@@ -84,6 +84,7 @@ class Changes(BaseModel):
     walk_weights: WalkWeights = Field(default_factory=WalkWeights)
     overlay_touch: StrictBool = False
     overlay_drag: StrictBool = True
+    overlay_attention: StrictBool = False
     look: str = Field(default="nika", pattern=r"^[a-z][a-z0-9_]{0,31}$")
     auto: StrictBool = True
     romance: StrictBool = False

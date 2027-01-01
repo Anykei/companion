@@ -4,10 +4,11 @@ const portrait = $("portrait");
 const canvas = $("portraitCanvas");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const legacyMoods = {think: "thinking", joy: "happy", shy: "warm", wave: "wave", point: "point"};
-let atelierAssets, packages, sceneClock, director, browserAvatar;
+let atelierAssets, packages, contacts, sceneClock, director, browserAvatar;
 let portraitRequest, packageState, displayed, sceneEpoch, visualTurn;
 let sceneTimer, statusTimer, lastCue, greetingTimer, pointerStart;
 let framingChange;
+let contactRequest;
 
 function hideGreeting() {
   clearTimeout(greetingTimer);
@@ -27,9 +28,18 @@ function greet(zone) {
   const p = profile();
   const reserved = state().policy.touch === "reserved";
   avatarGesture(reserved ? "think" : gesture);
+  showGreeting(p, reserved);
+}
+
+function showGreeting(p, reserved) {
   $("greeting").textContent = greetings[p.id][reserved ? 0 : levelOf(p.score) - 1];
   $("greeting").hidden = false;
   greetingTimer = setTimeout(hideGreeting, 3300);
+}
+
+function contactPoint(event) {
+  const hit = browserAvatar?.contactAt(event.clientX, event.clientY);
+  return hit ? {...hit, id: event.pointerId, x: event.clientX, y: event.clientY, t: event.timeStamp} : null;
 }
 
 function updatePortraitInput() {
@@ -41,20 +51,27 @@ function updatePortraitInput() {
 }
 
 $("stageBox").addEventListener("pointerdown", event => {
-  const zone = event.isPrimary && event.button === 0 && event.target === canvas && canGreet() ?
-    browserAvatar?.zoneAt(event.clientX, event.clientY) : null;
-  pointerStart = zone ? {x: event.clientX, y: event.clientY, id: event.pointerId, time: performance.now(), zone} : null;
+  if (pointerStart || !event.isPrimary || event.button !== 0 || event.target !== canvas || !canGreet()) {
+    pointerStart = null;
+    return;
+  }
+  const point = contactPoint(event);
+  if (point) pointerStart = [point];
 });
 $("stageBox").addEventListener("pointermove", event => {
-  if (pointerStart?.id === event.pointerId &&
-      Math.hypot(event.clientX - pointerStart.x, event.clientY - pointerStart.y) >= 6) pointerStart = null;
+  if (pointerStart?.[0].id !== event.pointerId) return;
+  const point = contactPoint(event);
+  if (!point || pointerStart.length >= 512) pointerStart = null;
+  else pointerStart.push(point);
 });
 $("stageBox").addEventListener("pointerup", event => {
-  if (!pointerStart || pointerStart.id !== event.pointerId) return;
-  const {x, y, time, zone} = pointerStart;
+  if (pointerStart?.[0].id !== event.pointerId) return;
+  const trace = pointerStart;
   pointerStart = null;
-  if (Math.hypot(event.clientX - x, event.clientY - y) < 6 && performance.now() - time < 280 &&
-      browserAvatar.zoneAt(event.clientX, event.clientY) === zone) greet(zone);
+  const last = contactPoint(event);
+  if (!last) return;
+  const kind = contacts.contactKind([...trace, last], {interactive: canGreet()});
+  if (kind) void reactToContact({kind, zone: trace[0].zone, side: trace[0].side});
 });
 for (const event of ["pointercancel", "lostpointercapture", "pointerleave"])
   $("stageBox").addEventListener(event, () => { pointerStart = null; });
@@ -147,7 +164,7 @@ function avatarClip(view, command, now) {
     }
     return {clip: series[phase] ?? null, stampMs};
   }
-  return {clip: packages.selectClip(view, action, phase), stampMs};
+  return {clip: packages.selectClip(view, action, phase, command.variant), stampMs};
 }
 
 function drawPortrait() {
@@ -230,6 +247,33 @@ function avatarGesture(gesture) {
   drawPortrait();
 }
 
+async function reactToContact(contact) {
+  if (!canGreet() || contactRequest || !$("greeting").hidden) return;
+  if (reducedMotion.matches || !profile().motion) {
+    if (contact.kind === "tap") greet(contact.zone);
+    return;
+  }
+  const {pack, framing, look} = displayed ?? {};
+  const view = pack?.views[framing];
+  const chat = state();
+  const policy = chat.policy.touch;
+  const mood = chat.coolerLeft > 0 ? "cooler" : chat.semanticMood?.state ?? "steady";
+  const plan = contacts.planContact(contact, {policy, mood, look: look?.id, framing, view});
+  if (!plan?.clip) return;
+  const request = {version: sceneEpoch, serial: director.sample(sceneClock()).serial};
+  contactRequest = request;
+  const ready = await browserAvatar.prepareClip(plan.clip);
+  if (contactRequest !== request) return;
+  contactRequest = null;
+  if (!ready || !canGreet() || reducedMotion.matches || !profile().motion || document.hidden
+      || sceneEpoch !== request.version || pack !== displayed?.pack || framing !== displayed.framing
+      || state().policy.touch !== policy || (state().coolerLeft > 0 ? "cooler" : state().semanticMood?.state ?? "steady") !== mood
+      || director.sample(sceneClock()).serial !== request.serial) return;
+  if (!director.touch(sceneEpoch, sceneClock(), plan.gesture, plan.duration, plan.variant)) return;
+  drawPortrait();
+  showGreeting(profile(), policy === "reserved");
+}
+
 function refreshStreamStatus() {
   clearTimeout(statusTimer);
   const status = $("streamStatus");
@@ -252,6 +296,7 @@ function refreshStreamStatus() {
 
 function beginAvatarTurn(requestId, comparison) {
   hideGreeting();
+  contactRequest = null;
   pointerStart = null;
   sceneEpoch = director.reset();
   visualTurn = {requestId, started: sceneClock(), last: null};
@@ -278,6 +323,7 @@ function endAvatarTurn(requestId, outcome) {
 
 function resetAvatar() {
   hideGreeting();
+  contactRequest = null;
   visualTurn = null;
   pointerStart = null;
   sceneEpoch = director.reset();
@@ -315,11 +361,12 @@ reducedMotion.addEventListener("change", drawPortrait);
 window.addEventListener("resize", drawPortrait);
 
 Promise.all([import("./atelier/assets.js"), import("./atelier/packages.js"), import("./atelier/director.js"),
-  import("./avatar-scene.js")]).then(([assets, packApi, timing, painter]) => {
+  import("./avatar-scene.js"), import("./atelier/contact.js")]).then(([assets, packApi, timing, painter, contactApi]) => {
   atelierAssets = assets;
   packages = packApi;
   sceneClock = timing.sceneNow;
   director = timing.createDirector();
+  contacts = contactApi;
   browserAvatar = new painter.AvatarScene(canvas);
   return init();
 }).catch(error => {

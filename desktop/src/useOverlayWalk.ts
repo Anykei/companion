@@ -1,18 +1,24 @@
 import { onBeforeUnmount, shallowRef, watch } from 'vue';
 import type { Ref } from 'vue';
-import { clipDuration, frameAt, geometryAt, loadPack } from '../../web/atelier/packages.js';
+import { clipDuration, frameAt, geometryAt, loadPack, neutralLook } from '../../web/atelier/packages.js';
 import type { AtelierClip, AtelierView, Point } from '../../web/atelier/packages.js';
-import { createDirector, sceneNow, tapGesture, touchReaction, touchZone } from './director';
-import type { AnimationFrame } from './director';
+import { createDirector, planContact, sceneNow } from './director';
+import type { AnimationFrame, Contact, LookDirection } from './director';
+import { beginDesktopGesture, desktopContactCooldown } from './desktop-gesture';
 import { errorText, ipc } from './ipc';
 import type { FrameDrawing, Silhouette } from './silhouette';
 import { windowPoint } from './silhouette';
+import { useOverlayEdge } from './useOverlayEdge';
 import type { Mode, OverlayFrame, OverlaySpace, OverlayState, ScreenPoint, WalkAction } from './types';
-import { chooseIdle, idleActivities, idleDelay, pickIdleActivity, planWalk, routeClearAhead, sampleWalk, walkingSeries } from './walk-plan';
-import type { WalkRoute } from './walk-plan';
+import { chooseDesktopInterest, idleActivities, idleDelay, pickIdleActivity, planWalk, routeClearAhead, sampleWalk, usesNativeSupportLine, walkingSeries } from './walk-plan';
+import type { IdleActivity, InterestWalk, WalkOptions, WalkPoint, WalkRoute } from './walk-plan';
 
-type WalkLease = { route: WalkRoute; sceneEpoch: number; space: OverlaySpace; dx: number; y: number; lastSample: number; automatic: boolean };
-type DragLease = { routeId: string; epoch: number; origin: ScreenPoint; space: OverlaySpace };
+type WalkLease = {
+  route: WalkRoute; sceneEpoch: number; space: OverlaySpace; dx: number; y: number;
+  lastSample: number; automatic: boolean; pursue: boolean;
+};
+type DragLease = { routeId: string; epoch: number; sceneEpoch: number; origin: ScreenPoint; space: OverlaySpace };
+type PointerHit = { zone: string | null; canvas: Silhouette };
 type Grip = {
   id: number;
   holder: HTMLElement;
@@ -20,20 +26,27 @@ type Grip = {
   pointer: ScreenPoint;
   frame: FrameDrawing;
   layout: Silhouette['layout'];
+  source: Silhouette;
+  trace: ReturnType<typeof beginDesktopGesture>;
+  context: string;
+  side?: 'left' | 'right';
   carry?: { enter: AtelierClip; hold: AtelierClip; out: AtelierClip; started: number; anchor: Point };
   zone: string | null;
-  moved: boolean;
   released: boolean;
-  timer?: ReturnType<typeof setTimeout>;
+  dragging?: Promise<void>;
   motion?: DragLease;
 };
-type Activity = { clips: AtelierClip[]; start: number };
-type FramePacket = { frame: OverlayFrame; visible: Silhouette['mask']; accepted?: () => void };
+type Activity = { clips: AtelierClip[]; start: number; initiative?: boolean; finished?: () => void };
+type WalkCommand = 'walk' | 'home' | 'inspect';
+type FramePacket = { frame: OverlayFrame; visible: Silhouette['mask']; edge?: Silhouette;
+  accepted?: () => void; settled?: (accepted: boolean) => void };
 export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<Mode>, visible: Ref<boolean>,
-  revision?: Ref<number | undefined>) {
+  revision?: Ref<number | undefined>, prepareReaction?: (clip: AtelierClip) => Promise<boolean>) {
   const localAnimation = shallowRef<AnimationFrame>();
   const currentView = shallowRef<AtelierView>();
+  const attentionBlocked = shallowRef(true);
   const reaction = createDirector();
+  const edge = useOverlayEdge(() => idle());
   const reactionEpoch = reaction.reset();
   let room: OverlaySpace | undefined;
   let roomQuery: Promise<OverlaySpace | undefined> | undefined;
@@ -41,6 +54,11 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   let silhouette: Silhouette | undefined;
   let route: WalkLease | undefined;
   let grip: Grip | undefined;
+  const pointerHeld = shallowRef(false);
+  const carrying = shallowRef(false);
+  const contactReady = desktopContactCooldown();
+  let preparingContact: object | undefined;
+  let contactUntil = -Infinity;
   let activity: Activity | undefined;
   let previousIdle: 'rest' | 'activity' | 'walk' = 'rest';
   let previousActivity: string | undefined;
@@ -59,19 +77,32 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   let restoreRetry: ReturnType<typeof setTimeout> | undefined;
   const firstAnchor = new Map<string, ScreenPoint>();
   let menuOpen = false;
-  let lastOrigin: ScreenPoint | undefined;
+  let menuSelection: WalkCommand | undefined;
   let lastSentMask: Silhouette['mask'] | undefined;
   let lastSentEpoch: number | undefined;
   let lastSentBase: ScreenPoint | undefined;
-  let earlyCommand: { home: boolean; expires: number } | undefined;
+  let earlyCommand: { command: WalkCommand; expires: number } | undefined;
   let viewport = { width: window.innerWidth, height: window.innerHeight, ratio: window.devicePixelRatio };
 
   const sceneEpoch = () => state.value?.animation?.epoch ?? 0;
+  const pointerContext = () => JSON.stringify([sceneEpoch(), revision?.value, roomGeneration,
+    state.value?.avatar.id, state.value?.avatar.look, state.value?.avatar.framing, state.value?.scale]);
   const inOverlay = () => visible.value && (mode.value === 'desktop' || mode.value === 'observe');
   const inDesktop = () => mode.value === 'desktop' && visible.value;
   const canAct = () => inDesktop() && !menuOpen && state.value?.walk && !state.value.walk.busy && !state.value.walk.reduced;
-  const canWalk = () => canAct() && !state.value?.walk?.walk_pinned && !state.value?.walk?.quiet
-    && state.value?.avatar.framing === 'full' && state.value.avatar.look === 'storm';
+  const canWalkSettings = () => canAct() && !edge.active.value && !state.value?.walk?.walk_pinned && !state.value?.walk?.quiet
+    && state.value?.avatar.id === 'yoruichi' && state.value.avatar.framing === 'full';
+  const canWalk = () => Boolean(canWalkSettings() && state.value?.avatar.look
+    && room?.walk_admitted_looks?.includes(state.value.avatar.look));
+  const canInitiate = () => canAct() && state.value?.walk?.initiative !== 'off' && !state.value?.walk?.quiet;
+  const neutral = () => {
+    const clip = silhouette?.frame.clip;
+    return Boolean(silhouette?.mask.length && (!clip
+      || clip.action === 'idle' && clip.from === 'neutral' && clip.to === 'neutral'));
+  };
+  const readyForInterest = () => Boolean(canInitiate() && room?.interactive && neutral() && !grip && !route && !starting
+    && !activity && !localAnimation.value && !preparingContact && !edge.active.value);
+  const canAttendEdge = () => canInitiate() && edge.seated.value && !edge.glancing.value && !grip;
   const idleAllowed = () => {
     const settings = state.value?.walk;
     return settings && (settings.walk_auto || settings.idle_activities || settings.idle_sleep);
@@ -81,63 +112,68 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     console.warn('Прогулка Йоруичи:', errorText(error));
   }
 
+  function noticeAvailability() { attentionBlocked.value = !readyForInterest() && !canAttendEdge(); }
+
+  function cancelLocalContact() {
+    preparingContact = undefined;
+    contactUntil = -Infinity;
+    clearTimeout(reactionTimer);
+    localAnimation.value = undefined;
+    reaction.cancelTouch();
+  }
+
   function stopLease() {
     const active = route;
     route = undefined;
+    const waiting = queued;
     queued = undefined;
+    waiting?.settled?.(false);
     if (active) void ipc.endOverlayMotion(active.space.epoch, active.route.routeId).catch(() => undefined);
   }
 
   function cancelGrip() {
     const held = grip;
     grip = undefined;
+    pointerHeld.value = false;
+    carrying.value = false;
     if (!held) return;
-    clearTimeout(held.timer);
+    if (held.motion && queued?.frame.routeId === held.motion.routeId) {
+      queued.settled?.(false);
+      queued = undefined;
+    }
     if (held.holder.hasPointerCapture(held.id)) held.holder.releasePointerCapture(held.id);
     if (held.motion) void ipc.endOverlayMotion(held.motion.epoch, held.motion.routeId).catch(() => undefined);
   }
 
-  function stop() {
+  function suspend() {
+    void edge.cancel();
     generation++;
     earlyCommand = undefined;
+    menuSelection = undefined;
+    clearTimeout(idleTimer);
     stopLease();
-    cancelGrip();
     activity = undefined;
-    clearTimeout(reactionTimer);
-    localAnimation.value = undefined;
-    reaction.cancelTouch();
+    cancelLocalContact();
+    noticeAvailability();
+  }
+
+  function stop() {
+    suspend();
+    cancelGrip();
+    noticeAvailability();
   }
 
   function idle() {
     clearTimeout(idleTimer);
-    if (!canAct() || !idleAllowed() || grip || route || starting || activity || localAnimation.value) return;
+    noticeAvailability();
+    if (!canInitiate() || !idleAllowed() || grip || route || starting || activity || localAnimation.value
+        || preparingContact || edge.active.value) return;
     const delay = idleDelay(Math.random);
     const deadline = sceneNow() + delay;
     idleTimer = setTimeout(async () => {
       if (sceneNow() - deadline > 1000) { idle(); return; }
-      if (!canAct() || !idleAllowed() || grip || route || starting) return;
-      const token = generation;
-      await getRoom();
-      const settings = state.value?.walk;
-      if (token !== generation || !settings || !canAct() || !idleAllowed() || grip || route || starting) {
-        idle();
-        return;
-      }
-      const candidates = activityCandidates();
-      const weights = settings.walk_weights;
-      const selected = chooseIdle({ rest: weights.idle, activity: weights.activity, walk: weights.walk },
-        { activity: candidates.length > 0, walk: settings.walk_auto && Boolean(canWalk()) }, previousIdle, Math.random);
-      previousIdle = selected;
-      if (selected === 'walk') await walk(false, true);
-      if (selected === 'activity') {
-        const next = pickIdleActivity(candidates, previousActivity, Math.random);
-        if (next) {
-          previousActivity = next.id;
-          const [enter, hold, out] = next.clips;
-          activity = { clips: [enter, hold, hold, out], start: sceneNow() };
-        }
-      }
-      if (!route && !activity) idle();
+      if (!readyForInterest() || !idleAllowed()) { idle(); return; }
+      await inspect(false);
     }, delay);
   }
 
@@ -166,25 +202,38 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
 
   const sceneGeometry = [mode, visible, sceneEpoch, () => state.value?.avatar.id,
     () => state.value?.avatar.look, () => state.value?.avatar.framing, () => state.value?.scale];
-  watch(revision ? [...sceneGeometry, revision] : sceneGeometry, resetTransport);
+  watch(revision ? [...sceneGeometry, revision] : sceneGeometry, resetTransport, { flush: 'sync' });
   watch([() => state.value?.walk?.busy, () => state.value?.walk?.reduced, () => state.value?.walk?.quiet,
     () => state.value?.walk?.walk_pinned, () => state.value?.walk?.walk_auto, () => state.value?.walk?.overlay_drag,
-    () => state.value?.walk?.idle_activities, () => state.value?.walk?.idle_sleep],
+    () => state.value?.walk?.idle_activities, () => state.value?.walk?.idle_sleep, () => state.value?.walk?.initiative],
   () => {
-    if (state.value?.walk?.reduced || (!canAct() && !grip)) stop();
-    else if (!canWalk()) stopLease();
-    if (grip && !state.value?.walk?.overlay_drag && grip.moved) cancelGrip();
+    if (!canAct() && !grip) stop();
+    else if (route?.automatic && (!canWalk() || !state.value?.walk?.walk_auto)
+        || activity?.initiative && (!canInitiate() || !idleAllowed()) || starting && !canInitiate()) suspend();
+    else if (route && !canWalk()) stopLease();
+    if (grip && !state.value?.walk?.overlay_drag && grip.trace.intent() === 'drag') cancelGrip();
     idle();
   }, { flush: 'sync' });
 
-  watch([() => state.value?.avatar.look, () => state.value?.avatar.id], async ([look, id], _, onCleanup) => {
+  watch([() => state.value?.avatar.look, () => state.value?.avatar.id, () => state.value?.avatar.framing],
+    async ([look, id, framing], _, onCleanup) => {
     let active = true;
     onCleanup(() => { active = false; });
     currentView.value = undefined;
     if (!look || !id) return;
     const pack = await loadPack(look, id);
-    if (active) currentView.value = pack?.views.full;
+    if (active) {
+      currentView.value = pack?.views[framing ?? 'full'];
+      noticeAvailability();
+    }
   }, { immediate: true });
+
+  watch(localAnimation, noticeAvailability, { flush: 'sync' });
+  watch([() => state.value?.walk?.touch, () => state.value?.walk?.mood], () => {
+    if (!preparingContact && sceneNow() >= contactUntil) return;
+    cancelLocalContact();
+    idle();
+  }, { flush: 'sync' });
 
   async function getRoom() {
     if (!inOverlay()) return;
@@ -286,32 +335,40 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     }
   }
 
-  async function walk(home = false, automatic = false) {
+  function surroundings(context: OverlaySpace, shown: Silhouette, view: AtelierView, automatic: boolean) {
+    const stored = state.value?.walk?.walk_home;
+    const home = stored?.monitor === context.monitor ? stored
+      : firstAnchor.get(`${state.value?.avatar.id}/${context.monitor}`);
+    const { x, scale, width } = shown.layout;
+    const base = windowPoint(shown.layout, shown.placementBase ?? shown.base);
+    const right = Math.max(0, context.size.width - x - width * scale);
+    const area = { ...context.work, x: context.work.x + x, width: context.work.width - x - right };
+    const start: WalkPoint = [context.origin.x + base.x, context.origin.y + base.y];
+    const cursor: WalkPoint | undefined = automatic && context.cursor ? [context.cursor.x, context.cursor.y] : undefined;
+    const obstacles = state.value?.walk?.walk_obstacles.filter(({ monitor }) => monitor === context.monitor) ?? [];
+    const paths: WalkOptions = { series: walkingSeries(view).filter(usesNativeSupportLine), area, obstacles, cursor, start, scale,
+      routeId: crypto.randomUUID(), sceneEpoch: sceneEpoch(), startedAt: sceneNow() + 120 };
+    return { home, paths };
+  }
+
+  async function walk(home = false, automatic = false, interest?: InterestWalk) {
     if (!canWalk() || grip || route || starting || activity || !currentView.value || !silhouette) return;
     starting = true;
     const token = ++generation;
     const view = currentView.value;
+    noticeAvailability();
     try {
       const context = await getRoom();
       const shown = silhouette;
-      if (!context?.interactive || !shown || token !== generation || !canWalk() || grip) return;
-      const stored = state.value?.walk?.walk_home;
-      const target = stored?.monitor === context.monitor ? stored
-        : firstAnchor.get(`${state.value?.avatar.id}/${context.monitor}`);
-      if (home && (!target || Math.abs(target.y - context.origin.y - shown.layout.y - shown.base[1] * shown.layout.scale) > 3)) return;
-      const { x, y, scale, width } = shown.layout;
-      const right = Math.max(0, context.size.width - x - width * scale);
-      const area = { ...context.work, x: context.work.x + x, width: context.work.width - x - right };
-      const start: [number, number] = [context.origin.x + x + shown.base[0] * scale,
-        context.origin.y + y + shown.base[1] * scale];
-      const routeId = crypto.randomUUID();
-      const proposal = planWalk({ series: walkingSeries(view), area,
-        obstacles: state.value?.walk?.walk_obstacles.filter(({ monitor }) => monitor === context.monitor),
-        cursor: automatic && context.cursor ? [context.cursor.x, context.cursor.y] : undefined,
-        start, scale, homeX: home ? target?.x : undefined,
-        cycles: state.value?.walk?.mood === 'joy' ? 4 : 2,
-        routeId, sceneEpoch: sceneEpoch(), startedAt: sceneNow() + 120,
-      });
+      if (!context?.interactive || !shown || token !== generation || !canWalk() || grip
+          || automatic && (!canInitiate() || !state.value?.walk?.walk_auto)) return;
+      const { home: target, paths } = surroundings(context, shown, view, automatic);
+      if (home && (!target || Math.abs(target.y - paths.start[1]) > 3)) return;
+      const { x } = shown.layout;
+      const proposal = planWalk({ ...paths, homeX: interest?.homeX ?? (home ? target?.x : undefined),
+        direction: interest?.direction, cycles: interest?.cycles ?? (state.value?.walk?.mood === 'joy' ? 4 : 2),
+        maxCycles: interest?.cycles });
+      if (interest && proposal && proposal.cycles > interest.cycles) return;
       if (!proposal) return;
       const positions = proposal.parts.flatMap((part) => [0, part.lengthMs,
         ...(part.clip.motion?.map(([at]) => at) ?? []), ...(part.clip.geometry?.map(({ atMs }) => atMs) ?? [])]
@@ -320,25 +377,114 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
         .map((at) => sampleWalk(proposal, proposal.startedAt + part.startsMs + at).origin[0] - x));
       const minX = Math.max(context.work.x, Math.floor(Math.min(...positions)));
       const maxX = Math.min(context.work.x + context.work.width - context.size.width, Math.ceil(Math.max(...positions)));
-      await ipc.beginOverlayMotion(context.epoch, routeId, sceneEpoch(), 'walk',
+      await ipc.beginOverlayMotion(context.epoch, proposal.routeId, sceneEpoch(), 'walk',
         { minX, maxX }, automatic);
-      if (token !== generation || !canWalk()) { await ipc.endOverlayMotion(context.epoch, routeId); return; }
+      if (token !== generation || !canWalk()) {
+        await ipc.endOverlayMotion(context.epoch, proposal.routeId);
+        return;
+      }
       route = { route: proposal, sceneEpoch: sceneEpoch(), space: context, dx: x,
-        y: context.origin.y, lastSample: sceneNow(), automatic };
+        y: context.origin.y, lastSample: sceneNow(), automatic, pursue: Boolean(interest) };
     } catch (error) { showError(error); }
-    finally { starting = false; if (!route) idle(); }
+    finally {
+      starting = false;
+      if (!route && interest && token === generation && readyForInterest()) activityHere();
+      idle();
+    }
   }
 
-  function activityCandidates() {
-    const view = currentView.value;
-    const shown = silhouette;
-    const context = room;
+  function activityCandidates(view = currentView.value, shown = silhouette, context = room, destination?: WalkPoint) {
     const settings = state.value?.walk;
     if (!view || !shown || !context || !settings || state.value?.avatar.framing !== 'full') return [];
-    const base = windowPoint(shown.layout, shown.base);
-    return idleActivities(view, [context.origin.x + base.x, context.origin.y + base.y], shown.layout.scale,
-      context.work, settings.walk_obstacles.filter(({ monitor }) => monitor === context.monitor),
-      { activities: settings.idle_activities, sleep: settings.idle_sleep, quiet: settings.quiet, joy: settings.mood === 'joy' });
+    const base = windowPoint(shown.layout, shown.placementBase ?? shown.base);
+    const cursor = context.cursor;
+    return idleActivities(view, destination ?? [context.origin.x + base.x, context.origin.y + base.y],
+      shown.layout.scale, context.work,
+      settings.walk_obstacles.filter(({ monitor }) => monitor === context.monitor),
+      { activities: settings.idle_activities, sleep: settings.idle_sleep, quiet: settings.quiet,
+        joy: settings.mood === 'joy', tone: settings.tone }, cursor ? [cursor.x, cursor.y] : undefined);
+  }
+
+  function startActivity(selected: IdleActivity) {
+    previousActivity = selected.id;
+    const [enter, hold, out] = selected.clips;
+    activity = { clips: [enter, hold, hold, out], start: sceneNow(), initiative: true };
+    noticeAvailability();
+  }
+
+  function activityHere() {
+    const candidates = activityCandidates().filter(({ id }) => id.startsWith('activity.') && id !== previousActivity);
+    const selected = pickIdleActivity(candidates);
+    if (selected) startActivity(selected);
+  }
+
+  function glanceClip(direction: LookDirection) {
+    return neutralLook(currentView.value, direction);
+  }
+
+  function attend(direction: LookDirection) {
+    if (canAttendEdge()) return edge.attend(direction);
+    const clip = glanceClip(direction);
+    if (!readyForInterest() || !clip) return false;
+    const time = sceneNow();
+    const duration = clipDuration(clip);
+    if (!reaction.touch(reactionEpoch, time, 'think', duration, direction, true)) return false;
+    clearTimeout(idleTimer);
+    localAnimation.value = reaction.sample(time);
+    reactionTimer = setTimeout(() => { localAnimation.value = undefined; idle(); }, duration);
+    noticeAvailability();
+    return true;
+  }
+
+  async function inspect(immediate: boolean) {
+    if (!readyForInterest()) return;
+    clearTimeout(idleTimer);
+    starting = true;
+    const token = ++generation;
+    noticeAvailability();
+    let finished: (() => void) | undefined;
+    try {
+      const context = await getRoom();
+      const shown = silhouette;
+      const settings = state.value?.walk;
+      const view = currentView.value;
+      if (token !== generation || !context?.interactive || !shown || !neutral() || !settings || !view || !canInitiate() || grip) return;
+      const { home, paths } = surroundings(context, shown, view, true);
+      const weights = settings.walk_weights;
+      const activities = activityCandidates(view, shown, context);
+      const choice = chooseDesktopInterest({
+        ...paths, home: home ? [home.x, home.y] : undefined,
+        paths: settings.walk_auto && canWalk() && (!immediate || settings.idle_activities) ? paths : undefined,
+        activities: immediate ? activities.filter(({ id }) => !id.startsWith('sleep.')) : activities,
+        fitsDestination: settings.idle_activities ? (point) => activityCandidates(view, shown, context, point)
+          .some(({ id }) => id.startsWith('activity.') && id !== previousActivity) : undefined,
+        weights: { rest: weights.idle, activity: weights.activity, walk: weights.walk },
+        previousIdle, previousActivity, inspect: immediate,
+      });
+      if (choice.kind !== 'look') previousIdle = choice.kind;
+      if (choice.kind === 'rest') return;
+      if (choice.kind === 'activity') {
+        finished = () => {
+          if (token !== generation || !canInitiate() || grip) return;
+          const current = activityCandidates().find(({ id }) => id === choice.activity.id);
+          if (current) startActivity(current);
+        };
+      }
+      if (choice.kind === 'walk') {
+        finished = () => {
+          if (token === generation && canInitiate() && !grip) void walk(false, true, choice.path);
+        };
+      }
+      const glance = choice.kind !== 'activity' || immediate ? glanceClip(choice.direction) : undefined;
+      if (glance) {
+        activity = { clips: [glance], start: sceneNow(), initiative: true, finished };
+        finished = undefined;
+      }
+    } finally {
+      starting = false;
+      finished?.();
+      idle();
+    }
   }
 
   function frameAtActivity(now: number): FrameDrawing | undefined {
@@ -349,20 +495,20 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
       if (elapsed < length) return { frame: frameAt(clip, elapsed), clip, offsetMs: elapsed };
       elapsed -= length;
     }
+    const finished = activity.finished;
     activity = undefined;
+    finished?.();
     idle();
   }
 
   function sample(now: number): FrameDrawing | undefined {
+    if (edge.active.value) return edge.sample(now);
     if (grip) {
       const motion = grip.motion;
-      const { start, pointer, carry, layout } = grip;
-      const drawn = carry ? carryFrame(carry, now) : grip.frame;
-      const anchor = carry && currentView.value && geometryAt(currentView.value, drawn.clip, drawn.offsetMs).anchors.grip;
-      const dx = carry && anchor ? (carry.anchor[0] - anchor[0]) * layout.scale : 0;
-      const dy = carry && anchor ? (carry.anchor[1] - anchor[1]) * layout.scale : 0;
-      const origin = motion ? place({ x: motion.origin.x + pointer.x - start.x + dx,
-        y: motion.origin.y + pointer.y - start.y + dy }, motion.space) : undefined;
+      if (grip.released) return { ...(silhouette?.frame ?? grip.frame), motion: undefined };
+      if (!motion && (now < contactUntil || !canAct())) return;
+      const drawn = grip.carry ? carryFrame(grip.carry, now) : grip.frame;
+      const origin = motion ? dragOrigin(grip, motion, drawn) : undefined;
       return { ...drawn, motion: motion && origin ? { routeId: motion.routeId, epoch: motion.epoch, origin } : undefined };
     }
     if (route) {
@@ -390,14 +536,22 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     return { frame: frameAt(clip, offsetMs), clip, offsetMs };
   }
 
+  function dragOrigin(pressed: Grip, motion: DragLease, drawn: FrameDrawing) {
+    const carry = pressed.carry;
+    const anchor = carry && currentView.value && geometryAt(currentView.value, drawn.clip, drawn.offsetMs).anchors.grip;
+    const dx = carry && anchor ? (carry.anchor[0] - anchor[0]) * pressed.layout.scale : 0;
+    const dy = carry && anchor ? (carry.anchor[1] - anchor[1]) * pressed.layout.scale : 0;
+    return place({ x: motion.origin.x + pressed.pointer.x - pressed.start.x + dx,
+      y: motion.origin.y + pressed.pointer.y - pressed.start.y + dy }, motion.space);
+  }
+
   function moveStill(pressed: Grip) {
     const motion = pressed.motion;
     const shown = silhouette;
-    if (!motion || !shown?.still) return;
-    const origin = place({ x: motion.origin.x + pressed.pointer.x - pressed.start.x,
-      y: motion.origin.y + pressed.pointer.y - pressed.start.y }, motion.space);
+    if (!motion || !shown?.still || pressed.released) return;
+    const origin = dragOrigin(pressed, motion, shown.frame);
     queued = {
-      frame: { epoch: motion.epoch, sceneEpoch: sceneEpoch(), frame: ++number, routeId: motion.routeId, origin,
+      frame: { epoch: motion.epoch, sceneEpoch: motion.sceneEpoch, frame: ++number, routeId: motion.routeId, origin,
         baseOffset: windowPoint(shown.layout, shown.placementBase ?? shown.base) },
       visible: shown.mask,
     };
@@ -412,16 +566,21 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     const { frame, visible } = packet;
     const current = roomGeneration;
     if (lastSentMask !== visible || lastSentEpoch !== frame.epoch) frame.mask = visible;
-    void ipc.presentOverlayFrame(frame).then(() => {
-      if (current !== roomGeneration || frame.epoch !== room?.epoch) return;
+    void ipc.presentOverlayFrame(frame).then(async () => {
+      if (current !== roomGeneration || frame.epoch !== room?.epoch) {
+        packet.settled?.(false);
+        return;
+      }
       if (frame.mask !== undefined) {
         lastSentMask = visible;
         lastSentEpoch = frame.epoch;
       }
       lastSentBase = frame.baseOffset;
-      if (frame.origin && grip?.motion?.routeId === frame.routeId) lastOrigin = frame.origin;
+      if (packet.edge) await edge.presented(packet.edge, frame.frame);
+      packet.settled?.(true);
       packet.accepted?.();
     }).catch(() => {
+      packet.settled?.(false);
       if (current !== roomGeneration) return;
       lastSentMask = undefined;
       lastSentBase = undefined;
@@ -435,143 +594,257 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   function present(shown: Silhouette) {
     if (!inOverlay()) return;
     silhouette = shown;
+    noticeAvailability();
+    if (grip?.released) return;
     const context = room;
     if (!context || !matchesViewport(context)) return;
-    if (!shown.frame.motion) void restoreHome(context, shown);
+    if (!shown.frame.motion && !edge.active.value) void restoreHome(context, shown);
     if (!inDesktop() || !context.interactive) return;
     const moves = shown.frame.motion;
     const baseOffset = windowPoint(shown.layout, shown.placementBase ?? shown.base);
-    if (!moves && shown.mask === lastSentMask && context.epoch === lastSentEpoch
+    if (!moves && !edge.changedPosition(shown) && shown.mask === lastSentMask && context.epoch === lastSentEpoch
         && lastSentBase?.x === baseOffset.x && lastSentBase.y === baseOffset.y) return;
     const packet: FramePacket = {
       frame: { epoch: moves?.epoch ?? context.epoch, sceneEpoch: sceneEpoch(), frame: ++number,
         routeId: moves?.routeId, origin: moves?.origin, baseOffset },
       visible: shown.mask,
+      edge: shown.frame.edge ? shown : undefined,
     };
     if (moves?.done) packet.accepted = () => {
-      if (route?.route.routeId !== moves.routeId) return;
+      const active = route;
+      if (active?.route.routeId !== moves.routeId) return;
       stopLease();
-      void getRoom().then(() => idle());
+      if (!active.pursue) {
+        void getRoom().then(() => idle());
+        return;
+      }
+      const token = generation;
+      starting = true;
+      noticeAvailability();
+      void getRoom().then((context) => {
+        starting = false;
+        if (context?.interactive && context.epoch === active.space.epoch
+            && token === generation && canInitiate() && !grip) activityHere();
+        idle();
+      });
     };
     else if (!moves && shown.mask.length && earlyCommand) packet.accepted = () => {
       const request = earlyCommand;
       earlyCommand = undefined;
-      if (request && sceneNow() < request.expires) void walk(request.home);
+      if (request && sceneNow() < request.expires) {
+        if (request.command === 'inspect') void inspect(true);
+        else void walk(request.command === 'home');
+      }
     };
     queued = packet;
     drain();
   }
 
   async function startDrag(pressed: Grip) {
-    if (pressed.moved || !state.value?.walk?.overlay_drag) return;
-    pressed.moved = true;
-    clearTimeout(pressed.timer);
+    if (pressed !== grip || !state.value?.walk?.overlay_drag) return;
+    cancelLocalContact();
+    if (edge.active.value) await edge.cancel(false);
     const context = await getRoom();
-    if (!context?.interactive || pressed !== grip || pressed.released) return;
+    if (!context?.interactive || pressed !== grip || pressed.context !== pointerContext()
+        || !inDesktop() || !state.value?.walk?.overlay_drag) return;
     const routeId = crypto.randomUUID();
+    const epoch = sceneEpoch();
     try {
-      await ipc.beginOverlayMotion(context.epoch, routeId, sceneEpoch(), 'drag');
-      if (pressed !== grip || pressed.released) await ipc.endOverlayMotion(context.epoch, routeId);
-      else {
-        pressed.motion = { routeId, epoch: context.epoch, origin: context.origin, space: context };
-        const view = currentView.value;
-        if (view && state.value?.avatar.framing === 'full' && !state.value.walk?.reduced && !state.value.walk?.quiet) {
-          const enter = view.clips.find(({ action, phase, from }) => action === 'carry' && phase === 'in' && from === 'neutral');
-          const hold = view.clips.find(({ action, phase, from, variant }) =>
-            action === 'carry' && phase === 'hold' && from === enter?.to && variant === enter?.variant);
-          const out = view.clips.find(({ action, phase, from, to, variant }) =>
-            action === 'carry' && phase === 'out' && from === hold?.to && to === 'neutral' && variant === enter?.variant);
-          const anchor = geometryAt(view, pressed.frame.clip, pressed.frame.offsetMs).anchors.grip;
-          if (enter && hold && out && anchor) pressed.carry = { enter, hold, out, anchor, started: sceneNow() };
-        }
-        moveStill(pressed);
+      await ipc.beginOverlayMotion(context.epoch, routeId, epoch, 'drag');
+      if (pressed !== grip || pressed.context !== pointerContext() || !inDesktop() || !state.value?.walk?.overlay_drag) {
+        await ipc.endOverlayMotion(context.epoch, routeId);
+        return;
       }
-    } catch (error) { showError(error); }
+      pressed.motion = { routeId, epoch: context.epoch, sceneEpoch: epoch, origin: context.origin, space: context };
+      carrying.value = true;
+      const view = currentView.value;
+      const pose = pressed.frame.clip;
+      if (view && state.value.avatar.framing === 'full' && canAct() && !state.value.walk?.quiet && !pressed.released
+          && (!pose || pose.action === 'idle' && pose.from === 'neutral' && pose.to === 'neutral')) {
+        const enter = view.clips.find(({ action, phase, from }) => action === 'carry' && phase === 'in' && from === 'neutral');
+        const hold = view.clips.find(({ action, phase, from, variant }) =>
+          action === 'carry' && phase === 'hold' && from === enter?.to && variant === enter?.variant);
+        const out = view.clips.find(({ action, phase, from, to, variant }) =>
+          action === 'carry' && phase === 'out' && from === hold?.to && to === 'neutral' && variant === enter?.variant);
+        const anchor = geometryAt(view, pose, pressed.frame.offsetMs).anchors.grip;
+        if (enter && hold && out && anchor) pressed.carry = { enter, hold, out, anchor, started: sceneNow() };
+      }
+      moveStill(pressed);
+    } catch (error) { if (grip === pressed) showError(error); }
   }
 
-  function press(event: PointerEvent, hit: { zone: string | null; canvas: Silhouette }) {
-    if (!inDesktop() || grip || !event.isPrimary || event.button !== 0 || !state.value?.walk) return;
-    if (!state.value.walk.overlay_drag && state.value.walk.touch === 'off') return;
+  function press(event: PointerEvent, hit?: PointerHit) {
+    if (grip) {
+      if (event.pointerId !== grip.id || event.button !== 0 || !event.isPrimary) {
+        cancelGrip();
+        idle();
+      }
+      return;
+    }
+    if (!inDesktop() || !hit || !event.isPrimary || event.button !== 0 || !state.value?.walk
+        || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const touch = Boolean(canAct()) && !edge.active.value && state.value.walk.touch !== 'off';
+    const drag = state.value.walk.overlay_drag === true;
+    if (!drag && !touch) return;
     const holder = event.currentTarget as HTMLElement;
     try { holder.setPointerCapture(event.pointerId); } catch { return; }
     if (!holder.hasPointerCapture(event.pointerId)) return;
     const point = { x: event.screenX, y: event.screenY };
-    stop();
-    const pressed: Grip = { id: event.pointerId, holder, zone: hit.zone, frame: { ...hit.canvas.frame, motion: undefined }, layout: hit.canvas.layout,
-      start: point, pointer: point, moved: false, released: false };
-    grip = pressed;
-    lastOrigin = undefined;
-    if (state.value.walk.overlay_drag) pressed.timer = setTimeout(() => { void startDrag(pressed); }, 280);
+    const side = hit.canvas.face ? event.clientX < hit.canvas.face.x ? 'left' : 'right' : undefined;
+    if (edge.active.value) edge.interrupt();
+    else if (sceneNow() >= contactUntil) stop();
+    grip = { id: event.pointerId, holder, zone: hit.zone, side, frame: { ...hit.canvas.frame, motion: undefined },
+      layout: hit.canvas.layout, source: hit.canvas, start: point, pointer: point, released: false, context: pointerContext(),
+      trace: beginDesktopGesture({ ...point, time: event.timeStamp, zone: hit.zone },
+        { touch, drag, scale: state.value?.scale }) };
+    pointerHeld.value = true;
     idle();
   }
 
-  function move(event: PointerEvent) {
-    const pressed = grip;
-    if (!pressed || pressed.id !== event.pointerId) return;
+  function trackPointer(pressed: Grip, event: PointerEvent, hit?: PointerHit) {
     pressed.pointer = { x: event.screenX, y: event.screenY };
-    if (Math.hypot(pressed.pointer.x - pressed.start.x, pressed.pointer.y - pressed.start.y) >= 6) {
-      if (state.value?.walk?.overlay_drag) void startDrag(pressed);
-      else pressed.moved = true;
+    if (pressed.trace.sample({ ...pressed.pointer, time: event.timeStamp, zone: hit?.zone ?? null }) === 'drag') {
+      pressed.dragging ??= startDrag(pressed);
     }
+  }
+
+  function move(event: PointerEvent, hit?: PointerHit, hitAt?: (x: number, y: number) => PointerHit | undefined) {
+    const pressed = grip;
+    if (!pressed || pressed.released || pressed.id !== event.pointerId) return;
+    if (!(event.buttons & 1) || !pressed.holder.hasPointerCapture(pressed.id)) {
+      cancelGrip();
+      idle();
+      return;
+    }
+    if (hitAt) {
+      for (const point of event.getCoalescedEvents?.() ?? []) {
+        trackPointer(pressed, point, hitAt(point.clientX, point.clientY));
+      }
+    }
+    trackPointer(pressed, event, hit);
     moveStill(pressed);
   }
 
-  async function release(event: PointerEvent, cancelled = false) {
-    const pressed = grip;
-    if (!pressed || pressed.id !== event.pointerId) return;
-    const shown = silhouette;
+  async function placeGrip(pressed: Grip) {
+    await pressed.dragging;
+    const motion = pressed.motion;
+    if (pressed !== grip || pressed.context !== pointerContext() || !motion) return;
+    const shown = silhouette ?? pressed.source;
+    const origin = dragOrigin(pressed, motion, shown.frame);
+    const baseOffset = windowPoint(shown.layout, shown.placementBase ?? shown.base);
+    const accepted = await new Promise<boolean>((settled) => {
+      queued = { frame: { epoch: motion.epoch, sceneEpoch: motion.sceneEpoch, frame: ++number,
+        routeId: motion.routeId, origin, baseOffset }, visible: shown.mask, settled };
+      drain();
+    });
+    if (pressed !== grip) return;
     const character = state.value?.avatar.id;
-    pressed.released = true;
-    grip = undefined;
-    clearTimeout(pressed.timer);
-    if (pressed.holder.hasPointerCapture(pressed.id)) pressed.holder.releasePointerCapture(pressed.id);
-    if (pressed.motion) {
-      try { await ipc.endOverlayMotion(pressed.motion.epoch, pressed.motion.routeId, !cancelled && Boolean(lastOrigin)); }
-      catch (error) { showError(error); return; }
+    try {
+      if (accepted && canAct() && revision?.value !== undefined && currentView.value && state.value?.avatar.look
+          && await edge.attach(currentView.value, state.value.avatar.look, shown,
+            { epoch: motion.epoch, sceneEpoch: motion.sceneEpoch, revision: revision.value }, motion.routeId)) {
+        pressed.motion = undefined;
+        return;
+      }
+      await ipc.endOverlayMotion(motion.epoch, motion.routeId, accepted);
+      pressed.motion = undefined;
+      if (!accepted || pressed !== grip || pressed.context !== pointerContext() || !inDesktop() || !character) return;
+      const home = { monitor: motion.space.monitor, x: origin.x + baseOffset.x, y: origin.y + baseOffset.y };
+      await ipc.walkProfile(character, { walk_home: home });
+      if (pressed !== grip || !inDesktop()) return;
+      if (!state.value?.walk?.walk_pinned) {
+        const slot = `${character}/${home.monitor}`;
+        homed.add(slot);
+        firstAnchor.set(slot, home);
+      }
+      if (pressed.carry && canAct()) {
+        const { enter, hold, out } = pressed.carry;
+        if (shown.frame.clip === hold) activity = { clips: [out], start: sceneNow() };
+        else if (shown.frame.clip === enter) activity = { clips: [enter, out], start: sceneNow() - shown.frame.offsetMs };
+      }
+    } catch (error) { if (pressed === grip) showError(error); }
+  }
+
+  async function release(event: PointerEvent, cancelled = false, hit?: PointerHit) {
+    const pressed = grip;
+    if (!pressed || pressed.released || pressed.id !== event.pointerId) return;
+    if (cancelled || !pressed.holder.hasPointerCapture(pressed.id)) {
+      cancelGrip();
+      idle();
+      return;
     }
-    if (pressed.moved) {
-      const context = await getRoom();
-      if (!cancelled && character && character === state.value?.avatar.id && context && shown && pressed.motion && lastOrigin) {
-        const base = windowPoint(shown.layout, shown.placementBase ?? shown.base);
-        const home = { monitor: context.monitor, x: context.origin.x + base.x, y: context.origin.y + base.y };
-        if (!state.value.walk?.walk_pinned) {
-          const slot = `${character}/${context.monitor}`;
-          homed.add(slot);
-          firstAnchor.set(slot, home);
-        }
-        try { await ipc.walkProfile(character, { walk_home: home }); } catch (error) { showError(error); }
-      }
-      if (!cancelled && canAct() && shown?.frame.clip?.to === pressed.carry?.hold.to && pressed.carry) {
-        activity = { clips: [pressed.carry.out], start: sceneNow() };
-      }
-    } else if (!cancelled && canAct() && state.value?.walk && state.value.walk.touch !== 'off' && pressed.zone) {
-      const zone = touchZone(pressed.zone);
-      const gesture = touchReaction(zone ? tapGesture(zone) : null, state.value.walk.touch, state.value.walk.quiet);
-      const time = sceneNow();
-      if (gesture && reaction.touch(reactionEpoch, time, gesture, 1200)) {
-        localAnimation.value = reaction.sample(time);
-        reactionTimer = setTimeout(() => { localAnimation.value = undefined; idle(); }, 1200);
-      }
+    trackPointer(pressed, event, hit);
+    pressed.released = true;
+    if (pressed.holder.hasPointerCapture(pressed.id)) pressed.holder.releasePointerCapture(pressed.id);
+    if (pressed.trace.intent() === 'drag') {
+      await placeGrip(pressed);
+      if (pressed === grip) cancelGrip();
+    } else {
+      grip = undefined;
+      pointerHeld.value = false;
+      const kind = pressed.trace.contact();
+      if (kind && pressed.zone) await startContact(pressed, { kind, zone: pressed.zone, side: pressed.side });
     }
     idle();
   }
 
+  async function startContact(pressed: Grip, contact: Contact) {
+    const current = state.value;
+    const walk = current?.walk;
+    const painted = silhouette?.frame.clip;
+    const contactPose = neutral() || painted?.action === 'look' && painted.from === 'neutral' && painted.to === 'neutral';
+    if (!current || !walk || pressed.context !== pointerContext() || !canAct() || !contactPose) return;
+    const view = silhouette?.view ?? currentView.value;
+    const motion = planContact(contact, { policy: walk.touch, mood: walk.mood, look: current.avatar.look ?? current.avatar.id,
+      framing: current.avatar.framing, view, specialAllowed: neutral() });
+    if (!motion?.clip || motion.duration === undefined
+        || !contactReady(sceneNow(), contact.zone, Boolean(localAnimation.value || preparingContact))) return;
+    if (prepareReaction) {
+      const ticket = {};
+      preparingContact = ticket;
+      idle();
+      const ready = await prepareReaction(motion.clip);
+      if (preparingContact !== ticket) return;
+      preparingContact = undefined;
+      if (!ready || grip || pressed.context !== pointerContext() || !canAct() || silhouette?.view !== view
+          || state.value?.walk?.touch !== walk.touch || state.value.walk?.mood !== walk.mood) return;
+    }
+    const time = sceneNow();
+    const duration = motion.duration;
+    if (!reaction.touch(reactionEpoch, time, motion.gesture, duration, motion.variant)) return;
+    contactUntil = time + duration;
+    localAnimation.value = reaction.sample(time);
+    reactionTimer = setTimeout(() => { localAnimation.value = undefined; idle(); }, duration);
+  }
+
   async function menu() {
-    if (!inDesktop()) return;
+    if (!inDesktop() || menuOpen) return;
     stop();
     menuOpen = true;
+    noticeAvailability();
     clearTimeout(idleTimer);
     try { await ipc.walkMenu(); }
     catch (error) { showError(error); }
-    finally { menuOpen = false; idle(); }
+    finally {
+      menuOpen = false;
+      const selected = menuSelection;
+      menuSelection = undefined;
+      if (selected) void action(selected);
+      else idle();
+    }
   }
 
   async function action(command: WalkAction) {
+    if (command === 'suspend') { suspend(); return; }
     if (command === 'stop' || command === 'corner' || command === 'anchor') { stop(); idle(); return; }
-    if (command === 'walk' || command === 'home') {
-      if (canWalk() && (!lastSentMask?.length || lastSentEpoch !== room?.epoch)) {
-        earlyCommand = { home: command === 'home', expires: sceneNow() + 4000 };
-      } else await walk(command === 'home');
+    if (command === 'walk' || command === 'home' || command === 'inspect') {
+      if (menuOpen) { menuSelection = command; return; }
+      const allowed = command === 'inspect' ? canInitiate() : room ? canWalk() : canWalkSettings();
+      if (!allowed) return;
+      if (!lastSentMask?.length || lastSentEpoch !== room?.epoch) {
+        earlyCommand = { command, expires: sceneNow() + 4000 };
+      } else if (command === 'inspect') await inspect(true);
+      else await walk(command === 'home');
       return;
     }
     const current = state.value;
@@ -591,6 +864,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     clearTimeout(restoreRetry);
   });
   window.addEventListener('resize', viewportChanged);
-  return { action, sample, present, press, move, release, menu, localAnimation,
-    isCarrying: () => Boolean(grip?.moved) };
+  return { action, sample, present, press, move, release, menu, localAnimation, attentionBlocked, attend,
+    edgeSeated: edge.seated, edgeSector: edge.sector,
+    pointerBusy: () => pointerHeld.value, isCarrying: () => carrying.value };
 }

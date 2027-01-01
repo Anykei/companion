@@ -151,6 +151,7 @@ pub(crate) struct Status {
     profile: Profile,
     count_results: bool,
     user_paused: bool,
+    desktop_blocked: bool,
     diagnostic: Option<Diagnostic>,
     candidate: Option<CandidateView>,
     candidates: u64,
@@ -178,6 +179,7 @@ struct Data {
     candidates: u64,
     auto_enabled: bool,
     auto_game: Option<&'static str>,
+    desktop_latch: bool,
     auto_scene: Option<super::game_detector::GameScene>,
     auto_bounds: Option<super::game_detector::FrameBounds>,
     auto_pending: Option<auto::Pending>,
@@ -205,6 +207,15 @@ impl Data {
             && (!self.auto_enabled || self.auto_game.is_some())
     }
 
+    fn blocks_desktop_initiative(&self) -> bool {
+        self.game_active() || self.auto_enabled && self.desktop_latch
+    }
+
+    fn assign_auto_game(&mut self, game_id: Option<&'static str>) {
+        self.auto_game = game_id;
+        self.desktop_latch |= game_id.is_some();
+    }
+
     fn invalidate(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.pending = None;
@@ -228,6 +239,7 @@ impl Data {
         self.user_paused = false;
         self.auto_enabled = false;
         self.auto_game = None;
+        self.desktop_latch = false;
         #[cfg(windows)]
         {
             self.tickets = None;
@@ -264,6 +276,7 @@ impl Data {
             profile: self.profile,
             count_results: self.count_results,
             user_paused: self.user_paused,
+            desktop_blocked: self.blocks_desktop_initiative(),
             diagnostic,
             candidates: self.candidates,
             auto_enabled: self.auto_enabled,
@@ -489,13 +502,13 @@ pub(super) fn menu_action(app: &AppHandle, id: &str) -> bool {
     true
 }
 
-pub(crate) fn game_active(app: &AppHandle) -> bool {
+pub(crate) fn blocks_desktop_initiative(app: &AppHandle) -> bool {
     app.state::<Desktop>()
         .game
         .data
         .lock()
         .unwrap()
-        .game_active()
+        .blocks_desktop_initiative()
 }
 
 pub(super) fn stop(app: &AppHandle, reason: Option<&'static str>) {
@@ -844,7 +857,7 @@ pub(super) fn game_session_start(
             )
         };
         // Taking the selection above releases the full preview before the worker receives its zone.
-        let _ = walk::dispatch(app, walk::Action::Stop);
+        walk::suspend_initiative(app);
         publish(app, true);
         let handle = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -1295,6 +1308,19 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_activity_waits_for_stop_after_a_recognized_game_loses_its_target() {
+        let mut data = Data { auto_enabled: true, phase: Phase::Paused, ..Data::default() };
+        assert!(!data.blocks_desktop_initiative());
+        data.assign_auto_game(Some("war_thunder"));
+        assert!(data.blocks_desktop_initiative());
+        data.user_paused = true;
+        data.assign_auto_game(None);
+        assert!(data.blocks_desktop_initiative());
+        data.stop(None);
+        assert!(!data.blocks_desktop_initiative());
+    }
 
     #[test]
     fn physical_crop_limits_four_edges_without_applying_dpi() {

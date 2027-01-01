@@ -507,7 +507,8 @@ pub(super) fn publish_utterance(
         || !state.accepts_priority(&utterance.source)
         || (reduced && utterance.kind == Kind::Thought)
         || (busy && matches!(utterance.source, Source::Match { .. }))
-        || state.anchor.as_ref().is_some_and(|anchor| anchor.carrying)
+        || (!matches!(utterance.source, Source::Reply { .. })
+            && state.anchor.as_ref().is_some_and(|anchor| anchor.carrying))
         || !state.remember(&utterance, scene)
     {
         return Ok(false);
@@ -580,8 +581,9 @@ pub(super) fn present_utterance_anchor(
     let carry = anchor.carrying;
     state.anchor = Some(anchor);
     let pending = state.pending.is_some();
+    let reply = state.pending.as_ref().is_some_and(|pending| matches!(pending.utterance.source, Source::Reply { .. }));
     drop(state);
-    if carry {
+    if carry && !reply {
         reject_pending(app, None);
     } else if pending {
         refresh(app);
@@ -804,9 +806,12 @@ pub(super) fn refresh(app: &AppHandle) {
         else {
             return;
         };
-        let Some(anchor) = state.anchor.as_ref().filter(|anchor| !anchor.carrying) else {
+        let Some(anchor) = state.anchor.as_ref() else {
             return;
         };
+        if anchor.carrying && (!matches!(pending.utterance.source, Source::Reply { .. }) || pending.reported) {
+            return;
+        }
         (
             pending.utterance.clone(),
             anchor.clone(),

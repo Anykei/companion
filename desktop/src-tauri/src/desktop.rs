@@ -24,6 +24,10 @@ use tokio_util::sync::CancellationToken;
 
 #[path = "capture.rs"]
 mod capture;
+#[path = "cursor_attention.rs"]
+mod cursor_attention;
+#[path = "edge_attachment.rs"]
+mod edge_attachment;
 #[path = "game_detector.rs"]
 mod game_detector;
 #[path = "game_session.rs"]
@@ -66,6 +70,7 @@ struct WindowState {
     overlay_creation_failed: bool,
     desktop_placed: bool,
     walk: walk::WalkState,
+    edge: Option<edge_attachment::Lease>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -90,6 +95,8 @@ struct Desktop {
     shortcut: Mutex<ShortcutStatus>,
     shortcut_update: tokio::sync::Mutex<()>,
     capture: capture::CaptureState,
+    attention: cursor_attention::Attention,
+    edge: edge_attachment::Transport,
     game: game_session::GameState,
     shutdown: CancellationToken,
     geometry_ready: AtomicBool,
@@ -107,6 +114,7 @@ pub struct Diagnostics {
     mode: Mode,
     click_through: bool,
     utterance_available: bool,
+    cursor_attention: cursor_attention::AttentionDiagnostics,
     overlay: OverlayDiagnostics,
     capture_available: bool,
     capture_may_save_file: bool,
@@ -720,6 +728,7 @@ async fn desktop_diagnostics(app: AppHandle) -> Diagnostics {
         click_through: support.click_through == OverlayCapability::Configured
             || (mode.mode == Mode::Panel && detail.is_none()),
         utterance_available,
+        cursor_attention: cursor_attention::diagnostics(&app),
         overlay: OverlayDiagnostics {
             support,
             readiness,
@@ -859,6 +868,7 @@ fn menu_action(app: &AppHandle, id: &str) {
     }
     let action = match id {
         "walk-run" => Some(walk::Action::Walk),
+        "walk-inspect" => Some(walk::Action::Inspect),
         "walk-stop" => Some(walk::Action::Stop),
         "walk-home" => Some(walk::Action::Home),
         "walk-pin" => Some(walk::Action::Pin),
@@ -1122,6 +1132,11 @@ pub fn run() {
             utterance::utterance_painted,
             overlay_snapshot,
             overlay_ready,
+            cursor_attention::set_cursor_attention,
+            edge_attachment::edge_fixture_available,
+            edge_attachment::attach_overlay_edge,
+            edge_attachment::present_overlay_edge,
+            edge_attachment::detach_overlay_edge,
             move_overlay,
             walk::get_overlay_space,
             walk::begin_overlay_motion,
@@ -1168,6 +1183,8 @@ pub fn run() {
             }
             main_window(app.handle())?.show()?;
             tauri::async_runtime::spawn(start(app.handle().clone()));
+            tauri::async_runtime::spawn(cursor_attention::run(app.handle().clone()));
+            tauri::async_runtime::spawn(edge_attachment::run(app.handle().clone()));
             let handle = app.handle().clone();
             let shutdown = app.state::<Desktop>().shutdown.clone();
             tauri::async_runtime::spawn(async move {

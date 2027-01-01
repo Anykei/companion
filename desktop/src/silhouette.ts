@@ -1,4 +1,4 @@
-import type { AtelierClip, AtelierFrame, AtelierGeometry, Point } from '../../web/atelier/packages.js';
+import type { AtelierClip, AtelierFrame, AtelierGeometry, AtelierView, Point } from '../../web/atelier/packages.js';
 import type { ScreenPoint, ScreenRect, SilhouetteRect } from './types';
 
 export interface CanvasLayout {
@@ -14,9 +14,11 @@ export interface FrameDrawing {
   clip?: AtelierClip;
   offsetMs: number;
   motion?: { routeId: string; epoch: number; origin: ScreenPoint; done?: boolean };
+  edge?: { id: string; support: 'grip' | 'seat'; anchor: Point };
 }
 
 export interface Silhouette {
+  view?: AtelierView;
   layout: CanvasLayout;
   base: Point;
   placementBase?: Point;

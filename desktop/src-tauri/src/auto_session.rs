@@ -554,7 +554,7 @@ fn update_source(
             data.auto_binding = None;
             data.count_results = false;
         }
-        data.auto_game = game_id;
+        data.assign_auto_game(game_id);
         data.source_name = match game_id {
             Some("synthetic") => Some("Синтетический стенд".into()),
             Some("war_thunder") => Some("War Thunder".into()),
@@ -568,10 +568,11 @@ fn update_source(
         data.reason = reason;
     }
     let revision = data.revision;
+    let newly_detected = change && game_id.is_some();
     drop(data);
     if change {
-        if phase == Phase::Watching {
-            let _ = walk::dispatch(app, walk::Action::Stop);
+        if newly_detected {
+            walk::suspend_initiative(app);
         }
         publish(app, true);
     }

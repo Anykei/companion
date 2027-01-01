@@ -1,4 +1,7 @@
+mod build_walk_admission;
+
 fn main() {
+    build_walk_admission::verify();
     let commands = &[
         "get_characters",
         "get_profiles",
@@ -38,6 +41,11 @@ fn main() {
         "utterance_painted",
         "overlay_snapshot",
         "overlay_ready",
+        "set_cursor_attention",
+        "edge_fixture_available",
+        "attach_overlay_edge",
+        "present_overlay_edge",
+        "detach_overlay_edge",
         "move_overlay",
         "get_overlay_space",
         "begin_overlay_motion",

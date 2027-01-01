@@ -16,6 +16,8 @@ pub use adapter::{
     ApprovedClient, AutoTarget, Candidate, FixtureTarget, GameCapture, GameGeometry, GameWindow,
     approve_client, game_preview, inspect_foreground, list_sources,
 };
+#[cfg(windows)]
+pub(crate) use adapter::input_desktop;
 #[cfg(target_os = "linux")]
 pub use adapter::{PortalShortcut, bind_portal_shortcut};
 pub use adapter::{capture_info, capture_once, session_description, wayland};

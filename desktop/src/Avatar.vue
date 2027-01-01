@@ -4,8 +4,8 @@ import { actionForMood, actionUrl, effectUrl, isAnimatedLook, portraitUrl, still
 import { clipDuration, completeSeries, frameAt, geometryAt, loadPack, zoneAt } from '../../web/atelier/packages.js';
 import type { AtelierClip, AtelierPack, AtelierView } from '../../web/atelier/packages.js';
 import { createAtelierTimeline } from './atelier-playback';
-import { classifyTouch, samePlayback, sceneNow, touchZone } from './director';
-import type { AnimationFrame, Clip, Gesture, GesturePoint, PlaybackTicket } from './director';
+import { contactKind, samePlayback, sceneNow } from './director';
+import type { AnimationFrame, Clip, Contact, GesturePoint, PlaybackTicket } from './director';
 import { gestureZone, hasGestureZones } from './gesture-zones';
 import type { AvatarSettings, Framing, Mood, View } from './types';
 import { artworkPoint, canvasLayout, protectedFace, silhouetteMask, silhouetteTop, windowPoint } from './silhouette';
@@ -26,7 +26,7 @@ const props = withDefaults(defineProps<{
   overlayGeometry?: boolean;
   frameOverride?: (now: number) => FrameDrawing | undefined;
 }>(), { active: true, interactive: false, effects: false });
-const emit = defineEmits<{ gesture: [Gesture]; greet: []; unavailable: []; present: [Silhouette] }>();
+const emit = defineEmits<{ gesture: [Contact]; greet: []; unavailable: []; present: [Silhouette] }>();
 const geometryEnabled = computed(() => props.nativeSilhouette || props.overlayGeometry);
 
 const spriteWidth = 576;
@@ -54,7 +54,7 @@ const displayedClip = computed<Clip>(() => {
   if (props.nativeSilhouette || view.value && framing.value !== 'torso') return 'still';
   return animated.value && motion.value && !restingGesturePose.value ? requestedClip.value : 'still';
 });
-const moodForClip = { idle: 'idle', think: 'thinking', talk: 'talking', point: 'point', wave: 'wave', joy: 'happy', shy: 'warm' } as const;
+const moodForClip = { idle: 'idle', think: 'thinking', talk: 'talking', point: 'point', wave: 'wave', joy: 'happy', shy: 'warm', touch: 'idle' } as const;
 const failedSources = ref(new Set<string>());
 const imageSrc = computed(() => {
   const clip = displayedClip.value;
@@ -110,8 +110,11 @@ let run = 0;
 let alpha: { ticket: Playback; pixels: Uint8ClampedArray } | undefined;
 let trace: { ticket: Playback; points: GesturePoint[]; element: HTMLElement } | undefined;
 let canvasTicket: Playback | undefined;
-let painted: Pick<FrameDrawing, 'frame' | 'clip' | 'offsetMs'> & { view: AtelierView } | undefined;
+let painted: Pick<FrameDrawing, 'frame' | 'clip' | 'offsetMs' | 'edge'> & { view: AtelierView } | undefined;
 let frameLoop = 0;
+let prepareCanvasReaction: ((clip: AtelierClip) => Promise<boolean>) | undefined;
+
+function prepareReaction(clip: AtelierClip) { return prepareCanvasReaction?.(clip) ?? Promise.resolve(false); }
 
 function emitSilhouette(element: HTMLElement, current: AtelierView, drawing: FrameDrawing,
   mask: Silhouette['mask'], layout = canvasLayout(element.getBoundingClientRect(), ...current.size)) {
@@ -121,7 +124,7 @@ function emitSilhouette(element: HTMLElement, current: AtelierView, drawing: Fra
   if (!base) return;
   const speech = speak ? windowPoint(layout, speak) : fx ? windowPoint(layout, fx) : silhouetteTop(mask);
   if (!speech) return;
-  nativeFrame = { frame: drawing, base, placementBase: current.anchors.base, mask, layout, speech,
+  nativeFrame = { view: current, frame: drawing, base, placementBase: current.anchors.base, mask, layout, speech,
     face: head ? windowPoint(layout, head) : undefined, faceBounds: protectedFace(layout, geometry, mask),
     still: element instanceof HTMLImageElement };
   emit('present', nativeFrame);
@@ -144,10 +147,12 @@ function silhouetteHit(x: number, y: number) {
   const current = view.value;
   if (!point || !current) return;
   const { clip, offsetMs } = nativeFrame.frame;
-  return { zone: zoneAt(geometryAt(current, clip, offsetMs).zones, ...point), canvas: nativeFrame };
+  const { zones, anchors } = geometryAt(current, clip, offsetMs);
+  const side: GesturePoint['side'] = point[0] < (anchors.face?.[0] ?? current.size[0] / 2) ? 'left' : 'right';
+  return { zone: zoneAt(zones, ...point), canvas: nativeFrame, side };
 }
 
-defineExpose({ silhouetteHit, replayStill: emitStill });
+defineExpose({ silhouetteHit, replayStill: emitStill, prepareReaction });
 
 function cancelGesture() {
   const previous = trace;
@@ -192,6 +197,7 @@ watch([canvas, view, canvasPhase, geometryEnabled, () => props.nativeSilhouette]
   const images = new Map<string, HTMLImageElement>();
   const failed = new Set<string>();
   let lastImage = '';
+  let lastSelection: ReturnType<typeof timeline.diagnostic>;
   let maskKey = '';
   let mask: Silhouette['mask'] = [];
   let lastMotion = '';
@@ -216,9 +222,19 @@ watch([canvas, view, canvasPhase, geometryEnabled, () => props.nativeSilhouette]
     return image;
   }
 
+  prepareCanvasReaction = async (clip) => {
+    if (!current.clips.includes(clip)) return false;
+    const first = imageFor(frameAt(clip, 0).path);
+    const rest = imageFor(current.still);
+    if (!first || !rest) return false;
+    try { await Promise.all([first.decode(), rest.decode()]); }
+    catch { return false; }
+    return element.isConnected && view.value === current && canvasPhase.value;
+  };
+
   function paint() {
     const now = sceneNow();
-    const next = (native && props.frameOverride?.(now)) || timeline.draw(props.animation, now);
+    const next: FrameDrawing = (native && props.frameOverride?.(now)) || timeline.draw(props.animation, now);
     const { frame, clip, offsetMs } = next;
     const leavingSpeech = painted?.clip?.action === 'talk' && clip?.action !== 'talk';
     const source = imageFor(frame.path);
@@ -234,8 +250,8 @@ watch([canvas, view, canvasPhase, geometryEnabled, () => props.nativeSilhouette]
         } else ctx!.drawImage(image, 0, 0);
         lastImage = imageKey;
       }
-      painted = { view: current!, frame, clip, offsetMs };
-    } else if (!lastImage || failed.has(frame.path) || leavingSpeech) {
+      painted = { view: current!, frame, clip, offsetMs, edge: next.edge };
+    } else if (!next.edge && clip?.action !== 'carry' && (!lastImage || failed.has(frame.path) || leavingSpeech)) {
       const path = current!.still;
       const still = imageFor(path);
       const stillKey = `${path}//`;
@@ -252,8 +268,16 @@ watch([canvas, view, canvasPhase, geometryEnabled, () => props.nativeSilhouette]
     }
     const action = painted?.clip?.action ?? 'still';
     const phase = painted?.clip?.phase ?? '';
+    const variant = painted?.clip?.variant ?? '';
     if (element!.dataset.action !== action) element!.dataset.action = action;
     if (element!.dataset.phase !== phase) element!.dataset.phase = phase;
+    if (element!.dataset.variant !== variant) element!.dataset.variant = variant;
+    const selection = timeline.diagnostic();
+    if (lastSelection !== selection) {
+      lastSelection = selection;
+      if (selection) element!.dataset.clipSelection = JSON.stringify({ look: currentPack!.lookId, view: framing.value, ...selection });
+      else delete element!.dataset.clipSelection;
+    }
     if (clip) {
       const ahead = frameAt(clip, Math.min(clipDuration(clip) - 0.001, offsetMs + 160));
       if (ahead?.path !== frame.path && ahead) imageFor(ahead.path);
@@ -275,7 +299,7 @@ watch([canvas, view, canvasPhase, geometryEnabled, () => props.nativeSilhouette]
           maskKey = key;
         }
         const drawn: FrameDrawing = image && lastImage === imageKey
-          ? next : { frame: painted.frame, clip: painted.clip, offsetMs: painted.offsetMs };
+          ? next : { frame: painted.frame, clip: painted.clip, offsetMs: painted.offsetMs, edge: painted.edge };
         const moving = drawn.motion ? `${drawn.motion.routeId}/${drawn.motion.origin.x}/${drawn.motion.origin.y}/${drawn.motion.done}` : '';
         const poseChanged = nativeFrame?.frame.clip !== drawn.clip || nativeFrame?.frame.offsetMs !== drawn.offsetMs;
         if (imageChanged || moving !== lastMotion || poseChanged) {
@@ -290,6 +314,7 @@ watch([canvas, view, canvasPhase, geometryEnabled, () => props.nativeSilhouette]
   frameLoop = requestAnimationFrame(paint);
   onCleanup(() => {
     cancelAnimationFrame(frameLoop);
+    prepareCanvasReaction = undefined;
     for (const image of images.values()) image.onerror = null;
     images.clear();
     painted = undefined;
@@ -339,10 +364,10 @@ function imageFailed(event: Event) {
 
 function currentTicket() { return canvasPhase.value ? canvasTicket : playback.value; }
 
-function packageZone(px: number, py: number) {
+function packageHit(px: number, py: number) {
   if (!painted || painted.view !== view.value) return;
-  const { zones } = geometryAt(painted.view, painted.clip, painted.offsetMs);
-  return touchZone(zoneAt(zones, px, py));
+  const { zones, anchors } = geometryAt(painted.view, painted.clip, painted.offsetMs);
+  return { zone: zoneAt(zones, px, py), faceX: anchors.face?.[0] };
 }
 
 function hit(event: PointerEvent): GesturePoint | undefined {
@@ -359,7 +384,8 @@ function hit(event: PointerEvent): GesturePoint | undefined {
   const pixel = layout && artworkPoint(layout, event.clientX, event.clientY);
   if (!pixel) return;
   const [px, py] = pixel;
-  const zone = source ? packageZone(px, py) : gestureZone(look.value, px, py);
+  const location = source ? packageHit(px, py) : { zone: gestureZone(look.value, px, py), faceX: width / 2 };
+  const zone = location?.zone;
   if (!zone) return;
   try {
     const value = source ? source.getContext('2d')?.getImageData(px, py, 1, 1).data[3]
@@ -367,7 +393,8 @@ function hit(event: PointerEvent): GesturePoint | undefined {
     if ((value ?? 0) < 16) return;
   } catch { return; }
   const scale = Math.max(0.65, Math.min(1, rect.width * 2 / width, rect.height * 2 / height));
-  return { id: event.pointerId, zone, x: x / scale, y: y / scale, t: performance.now() };
+  return { id: event.pointerId, zone, x: x / scale, y: y / scale, t: performance.now(),
+    side: px < (location?.faceX ?? width / 2) ? 'left' : 'right' };
 }
 
 function down(event: PointerEvent) {
@@ -386,7 +413,7 @@ function down(event: PointerEvent) {
 function move(event: PointerEvent) {
   if (!trace || trace.points[0].id !== event.pointerId) return;
   const point = hit(event);
-  if (!point || point.zone !== trace.points[0].zone || trace.points.length >= 512) { cancelGesture(); return; }
+  if (!point || trace.points.length >= 512) { cancelGesture(); return; }
   trace.points.push(point);
 }
 
@@ -396,8 +423,9 @@ function up(event: PointerEvent) {
   const last = hit(event);
   cancelGesture();
   if (!last || !samePlayback(finished.ticket, currentTicket())) return;
-  const action = classifyTouch([...finished.points, last], { interactive: props.interactive });
-  if (action) emit('gesture', action);
+  const kind = contactKind([...finished.points, last], { interactive: props.interactive });
+  const first = finished.points[0];
+  if (kind) emit('gesture', { kind, zone: first.zone, side: first.side });
 }
 
 function otherPointer(event: PointerEvent) {
