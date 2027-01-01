@@ -51,12 +51,19 @@ function applyChatPolicy(id, policy) {
 
 const stateOf = id => chats.get(id);
 
+function applyMatchState(chat, presentation) {
+  if (Object.hasOwn(presentation, "match")) chat.match = presentation.match;
+  if (Object.hasOwn(presentation, "match_resolution_required")) {
+    chat.matchResolutionRequired = presentation.match_resolution_required === true;
+  }
+}
+
 function applyChatPresentation(id, presentation) {
   const chat = stateOf(id);
   if (!chat) return;
   applyChatPolicy(id, presentation.policy);
   applyCompanionMood(id, presentation.mood);
-  if (presentation.match?.id) chat.match = presentation.match;
+  applyMatchState(chat, presentation);
   if (presentation.affinity_mode) chat.affinityMode = presentation.affinity_mode;
   if (Number.isInteger(presentation.cooler_left)) {
     chat.coolerLeft = presentation.cooler_left;
@@ -119,7 +126,11 @@ function toggle() {
   $("discussChoice").hidden = person.id !== "yoruichi";
   $("discussChoice").disabled = locked || Boolean(state().relatedAnswerId);
   $("discussChoice").setAttribute("aria-pressed", String(state().discussChoice));
-  $("matchOutcome").options[0].textContent = {win: "Победа учтена", loss: "Поражение учтено"}[state().match?.outcome] || "Исход матча";
+  $("matchOutcome").options[0].textContent = state().matchResolutionRequired ? "Начни следующий матч"
+    : {win: "Победа учтена", loss: "Поражение учтено"}[state().match?.outcome] || "Исход матча";
+  for (const option of $("matchOutcome").options) {
+    if (option.value === "win" || option.value === "loss") option.disabled = Boolean(state().matchResolutionRequired);
+  }
   $("relatedAnswer").hidden = !state().relatedAnswerId;
   $("unlinkAnswer").disabled = locked;
   $("toneStatus").hidden = state().coolerLeft === 0;
@@ -289,13 +300,15 @@ async function clearConversation(scenario, forgetMemory = false) {
     await profileRequest("/" + who.id + "/conversation/clear", "POST", {thread_id: previous.threadId});
     clearTimeout(previous.profileTimer);
     chats.set(who.id, {
-      ...newThread(), mode: previous.mode, scenario, companion: previous.companion, semanticMood: previous.semanticMood
+      ...newThread(), mode: previous.mode, scenario, companion: previous.companion, semanticMood: previous.semanticMood,
+      match: previous.match, matchResolutionRequired: previous.matchResolutionRequired, sceneAttempt: previous.sceneAttempt,
     });
     question.value = "";
     $("chatScenario").value = scenario;
     if (model.value) notice();
     render();
     void refreshPolicy(who);
+    if (!forgetMemory) void refreshCompanion(who);
     if (forgetMemory) {
       const current = await companionRequest(who.id);
       receiveCompanionState(who.id, await companionRequest(who.id, "/memory", "POST",
@@ -325,6 +338,7 @@ $("matchOutcome").onchange = async event => {
   event.target.value = "";
   if (!action || saving || running) return;
   const nextMatch = action === "next";
+  if (!nextMatch && state().matchResolutionRequired) return;
   if (!nextMatch && !await confirmPersona(action === "win" ? "Отметить победу?" : "Отметить поражение?",
     "Исход твоего матча на время изменит настроение героини.")) return;
   const chat = state();
@@ -343,7 +357,8 @@ $("matchOutcome").onchange = async event => {
     void refreshPolicy(who);
     const messages = {recorded: "Исход матча отмечен.", duplicate: "Результат этого матча уже учтён.",
       conflict: "Для этого матча уже указан другой исход. Начни следующий матч.",
-      stale: "Этот матч уже недоступен. Обнови его состояние."};
+      stale: "Этот матч уже недоступен. Состояние матча обновлено.",
+      unresolved: "Есть несколько прежних матчей. Начни следующий матч явной командой."};
     toast(nextMatch ? "Начат следующий матч." : messages[next.match_event?.status]);
   } catch (error) {
     notice(error.message);
@@ -419,7 +434,7 @@ async function submitMessage(sendAsIs = false) {
       const event = JSON.parse(line);
       if (event.request_id && event.request_id !== requestId) return;
       if (event.error) throw new Error(event.error);
-      if (event.policy || event.mood || event.match || Number.isInteger(event.cooler_left)) {
+      if (event.policy || event.mood || Object.hasOwn(event, "match") || Number.isInteger(event.cooler_left)) {
         chat.policyRequest++;
         applyChatPresentation(who.id, event);
       }

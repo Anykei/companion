@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 INITIAL_SCORE = 10
 RULES_VERSION = 2
 EPISODE_TTL = timedelta(days=30).total_seconds()
@@ -43,7 +43,7 @@ def _ensure_schema(db, path, characters):
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == SCHEMA_VERSION:
             return
-        if version not in (0, 1, 2, 3):
+        if version not in (0, 1, 2, 3, 4):
             raise sqlite3.DatabaseError("Unsupported Companion Lab schema version")
         existing = db.execute(
             "SELECT 1 FROM sqlite_schema WHERE name IN ('profiles', 'ratings', 'app_settings')"
@@ -54,7 +54,9 @@ def _ensure_schema(db, path, characters):
             _migrate_legacy(db, characters)
         if version < 3:
             _migrate_companion(db)
-        _migrate_matches(db)
+        if version < 4:
+            _migrate_matches(db)
+        _migrate_match_scope(db)
         db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -98,6 +100,24 @@ def _migrate_matches(db):
         character TEXT NOT NULL, epoch TEXT NOT NULL, id TEXT NOT NULL, match TEXT NOT NULL,
         action TEXT NOT NULL CHECK (action IN ('next', 'record')),
         PRIMARY KEY (character, epoch, id))""")
+
+
+def _migrate_match_scope(db):
+    db.execute("""CREATE TABLE companion_match_resolution (
+        character TEXT NOT NULL, epoch TEXT NOT NULL, PRIMARY KEY (character, epoch))""")
+    db.execute("""INSERT INTO companion_match_resolution
+        SELECT character, epoch FROM companion_matches WHERE current=1
+        GROUP BY character, epoch HAVING COUNT(*) > 1""")
+    db.execute("""UPDATE companion_matches SET current=0 WHERE current=1 AND EXISTS (
+        SELECT 1 FROM companion_match_resolution r
+        WHERE (r.character, r.epoch)=(companion_matches.character, companion_matches.epoch))""")
+    db.execute("DROP INDEX companion_current_match")
+    db.execute("""CREATE UNIQUE INDEX companion_current_match
+        ON companion_matches (character, epoch) WHERE current=1""")
+    db.execute("CREATE INDEX companion_scene_operation ON companion_scenes (character, source)")
+    db.execute("ALTER TABLE relationship_journal ADD COLUMN approval_answer_id TEXT")
+    db.execute("""CREATE UNIQUE INDEX relationship_approval
+        ON relationship_journal (character, epoch, approval_answer_id) WHERE approval_answer_id IS NOT NULL""")
 
 
 def _migrate_legacy(db, characters):
@@ -169,9 +189,13 @@ def reset_relationship(db, key):
     db.execute("""UPDATE relationships SET epoch=?, revision=revision+1, base_score=?, score=?
         WHERE character=?""", (str(uuid4()), INITIAL_SCORE, INITIAL_SCORE, key))
     db.execute("DELETE FROM memory_episodes WHERE character=?", (key,))
-    db.execute("DELETE FROM companion_scenes WHERE character=?", (key,))
+    # Keep only operation UUIDs from the previous epoch, so an older client
+    # retrying without a match ID cannot apply the old outcome after a reset.
+    db.execute("""INSERT OR IGNORE INTO companion_scenes (character, epoch, source)
+        SELECT character, epoch, id FROM companion_match_operations WHERE character=?""", (key,))
     db.execute("DELETE FROM companion_match_operations WHERE character=?", (key,))
     db.execute("DELETE FROM companion_matches WHERE character=?", (key,))
+    db.execute("DELETE FROM companion_match_resolution WHERE character=?", (key,))
     db.execute("DELETE FROM memory_revocations WHERE character=?", (key,))
     db.execute("UPDATE relationship_journal SET basis_answer_id=NULL WHERE character=?", (key,))
     bump_companion_revision(db, key)
@@ -243,6 +267,28 @@ def remember_scene(db, key, epoch, source):
         VALUES (?, ?, ?)""", (key, str(epoch), str(source))).rowcount == 1
 
 
+def _match_state(current, unresolved):
+    match = None
+    if current is not None:
+        identifier, outcome, event_id = current
+        match = {"id": UUID(identifier), "outcome": outcome, "event_id": UUID(event_id) if event_id else None}
+    return {"match": match, "match_resolution_required": unresolved}
+
+
+def _current_match(db, scope):
+    return db.execute("""SELECT id, outcome, event_id FROM companion_matches
+        WHERE character=? AND epoch=? AND current=1""", scope).fetchone()
+
+
+def _match_unresolved(db, scope):
+    return db.execute("SELECT 1 FROM companion_match_resolution WHERE character=? AND epoch=?", scope).fetchone() is not None
+
+
+def match_state(db, key, epoch):
+    scope = key, str(epoch)
+    return _match_state(_current_match(db, scope), _match_unresolved(db, scope))
+
+
 def match_action(db, key, epoch, thread, action, operation, match_id, outcome):
     scope = (key, str(epoch))
     thread, operation, match_id = (str(value) if value is not None else None
@@ -254,53 +300,53 @@ def match_action(db, key, epoch, thread, action, operation, match_id, outcome):
                    (*scope, thread, identifier))
         return identifier, None, None
 
-    current = db.execute("""SELECT id, outcome, event_id FROM companion_matches
-        WHERE character=? AND epoch=? AND thread=? AND current=1""", (*scope, thread)).fetchone()
-    if current is None:
+    current = _current_match(db, scope)
+    unresolved = _match_unresolved(db, scope)
+    if current is None and not unresolved and action != "next":
         current = create_match()
 
     def result(event=None, status=None):
-        identifier, deciding, source = current
-        value = {"match": {"id": UUID(identifier), "outcome": deciding, "event_id": UUID(source) if source else None}}
+        value = _match_state(current, unresolved)
         if status is not None:
-            identifier, deciding, source = event
-            value["match_event"] = {"status": status, "match_id": UUID(identifier), "outcome": deciding,
+            identifier, deciding, source = event or (match_id, None, None)
+            value["match_event"] = {"status": status, "match_id": UUID(identifier) if identifier else None, "outcome": deciding,
                                     "event_id": UUID(source) if source else None}
         return value
 
     if action == "current":
         return result()
-    delivered = db.execute("""SELECT o.action, m.thread, m.id, m.outcome, m.event_id
+    delivered = db.execute("""SELECT o.action, m.id, m.outcome, m.event_id
         FROM companion_match_operations o JOIN companion_matches m
         ON (o.character, o.epoch, o.match)=(m.character, m.epoch, m.id)
         WHERE o.character=? AND o.epoch=? AND o.id=?""", (*scope, operation)).fetchone()
+    old_operation = db.execute("""SELECT 1 FROM companion_scenes
+          WHERE character=? AND source=?""", (key, operation)).fetchone()
     if action == "next":
-        if delivered is None:
-            db.execute("UPDATE companion_matches SET current=0 WHERE character=? AND epoch=? AND id=?",
-                       (*scope, current[0]))
+        if delivered is None and old_operation is None:
+            db.execute("UPDATE companion_matches SET current=0 WHERE character=? AND epoch=? AND current=1", scope)
+            db.execute("DELETE FROM companion_match_resolution WHERE character=? AND epoch=?", scope)
             current = create_match()
+            unresolved = False
             db.execute("INSERT INTO companion_match_operations VALUES (?, ?, ?, ?, 'next')",
                        (*scope, operation, current[0]))
         return result()
 
     if delivered is not None:
-        previous_action, previous_thread, *previous = delivered
-        if previous_action != "record" or previous_thread != thread:
+        previous_action, *previous = delivered
+        if previous_action != "record":
             return result(current, "stale")
         status = "duplicate" if previous[1] == outcome else "conflict" if previous[1] else "stale"
         return result(previous, status)
-    event = current if match_id in (None, current[0]) else db.execute("""SELECT id, outcome, event_id
-        FROM companion_matches WHERE character=? AND epoch=? AND thread=? AND id=?""",
-        (*scope, thread, match_id)).fetchone()
-    if event is None:
+    if unresolved:
+        remember_scene(db, key, epoch, operation)
+        return result(status="unresolved")
+    if old_operation is not None or match_id not in (None, current[0]):
+        remember_scene(db, key, epoch, operation)
         return result(current, "stale")
     db.execute("INSERT INTO companion_match_operations VALUES (?, ?, ?, ?, 'record')",
-               (*scope, operation, event[0]))
-    if event[1] is not None:
-        return result(event, "duplicate" if event[1] == outcome else "conflict")
-    if event[0] != current[0] or db.execute("""SELECT 1 FROM companion_scenes
-          WHERE character=? AND epoch=? AND source=?""", (*scope, operation)).fetchone():
-        return result(event, "stale")
+               (*scope, operation, current[0]))
+    if current[1] is not None:
+        return result(current, "duplicate" if current[1] == outcome else "conflict")
     source = str(uuid4())
     db.execute("UPDATE companion_matches SET outcome=?, event_id=? WHERE character=? AND epoch=? AND id=?",
                (outcome, source, *scope, current[0]))
@@ -375,6 +421,10 @@ def record(db, key, epoch, score, *, event_id, answer_id, day, entry, apply, int
             _insert_episode(db, scope, answer_id, task, now, day, topic, tag, feeling, favorite)
             episode = answer_id, task, now.isoformat(), topic, tag, feeling, favorite
     delta = 0
+    approval = interaction.get("approval") if entry and interaction is not None else None
+    if approval and db.execute("""SELECT 1 FROM relationship_journal
+        WHERE character=? AND epoch=? AND approval_answer_id=?""", (*scope, str(approval))).fetchone():
+        approval = None
     if apply and weight:
         used, touched = db.execute("""SELECT
             COALESCE(SUM(CASE WHEN applied * ? > 0 THEN ABS(applied) ELSE 0 END), 0),
@@ -382,16 +432,24 @@ def record(db, key, epoch, score, *, event_id, answer_id, day, entry, apply, int
             FROM relationship_journal WHERE character=? AND epoch=? AND day=?
             AND invalidated=0 AND shadow=0""", (weight, tag, *scope, day)).fetchone()
         delta = _limited_delta(score, weight, used, touched)
+        if approval:
+            boosted = _limited_delta(score, weight + 1, used, touched)
+            if boosted > delta:
+                delta = boosted
+            else:
+                approval = None
+    if approval:
+        weight += 1
     position = db.execute("""SELECT COALESCE(MAX(position), 0) + 1
         FROM relationship_journal WHERE character=? AND epoch=?""", scope).fetchone()[0]
     db.execute("INSERT INTO relationship_seen VALUES (?, ?, ?, ?, ?)",
                (*scope, event_id, answer_id, digest))
     db.execute("""INSERT INTO relationship_journal
         (character, epoch, position, day, event_id, answer_id, rules_version,
-         tag, weight, applied, digest, shadow, basis_answer_id, reaction)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+         tag, weight, applied, digest, shadow, basis_answer_id, reaction, approval_answer_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (*scope, position, day, event_id, answer_id, RULES_VERSION,
-         tag, weight, delta, digest, not apply, basis, react))
+         tag, weight, delta, digest, not apply, basis, react, str(approval) if approval else None))
     if delta:
         db.execute("UPDATE relationships SET score=score+?, revision=revision+1 WHERE character=?", (delta, key))
     pulse = None
@@ -399,7 +457,7 @@ def record(db, key, epoch, score, *, event_id, answer_id, day, entry, apply, int
         pulse = (0.45, 0.24) if interaction["favorite"] else (0.24, 0.07)
     elif delta < 0 and interaction is not None:
         pulse = (-0.35, -0.28)
-    return episode, pulse
+    return episode, pulse, approval is not None
 
 
 def invalidate(db, key, epoch, base_score, answer_id, now):

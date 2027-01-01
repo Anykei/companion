@@ -47,7 +47,7 @@ function receiveCompanionState(id, next) {
   const previous = chat.companion;
   const moodChanged = chat.semanticMood?.state !== next.mood.state;
   chat.companion = next;
-  if (next.match?.id) chat.match = next.match;
+  applyMatchState(chat, next);
   if (next.affinity_mode) chat.affinityMode = next.affinity_mode;
   if (person?.id === id) {
     updateAffinityStatus();

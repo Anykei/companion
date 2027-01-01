@@ -5,11 +5,13 @@ import logging
 import os
 import re
 import sqlite3
+import unicodedata
 from collections import OrderedDict, deque
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from time import monotonic
+from typing import Literal
 from uuid import UUID, uuid4
 
 import httpx
@@ -32,6 +34,10 @@ TRY_BUILD = "Как испытать новую сборку в трениров
 GUIDED = {VERIFY: "precision", TRY_BUILD: "creativity"}
 CHOICE_INSTRUCTION = ("Помоги обсудить выбор. Дай два разных варианта отдельными строками с номерами «1.» и «2.». "
                       "Назови цену или риск каждого там, где он известен. Оставь собеседнику выбор допустимого риска.")
+OVERLAY_COMPARE_INSTRUCTION = ("Начни ответ с одного законченного самостоятельного предложения до 80 символов. "
+                               "Сохрани в нём ключевой компромисс, знаки чисел, единицы измерения, неизвестные "
+                               "значения и существенные условия. Не утверждай ничего о том, чего нет в подтверждённых "
+                               "фрагментах. Затем дай полный разбор.")
 CHOICE_OPTIONS = re.compile(r"^\s*([12])[.)]\s+(\S[^\r\n]{7,})", re.M)
 CHOICE_OWNER = re.compile(r"\b(?:реши|выбери|определи) (?:сам[аи]?|для себя)\b"
                           r"|\b(?:тебе|вам) решать\b|\b(?:сам[аи]?|самостоятельно) (?:реши|выбери)\b", re.I)
@@ -45,7 +51,6 @@ TOPIC_EVIDENCE = {
     "joke": (r"\b(?:рассмешил\w*|пошутил\w*)\b", r"\b(?:друз\w*|шутк\w*|кубик\w*)\b"),
 }
 ANALYSIS_LIMIT = 8
-ANALYSIS_ATTEMPTS = 3
 ANALYSIS_TTL = 45
 LOG = logging.getLogger(__name__)
 TONES = {"чуть сдержаннее": "cooler", "верни обычный тон": "resume_tone",
@@ -53,7 +58,12 @@ TONES = {"чуть сдержаннее": "cooler", "верни обычный �
 OUTCOMES = {"я выиграл матч": "win", "я выиграла матч": "win", "мы выиграли матч": "win",
             "я проиграл матч": "loss", "я проиграла матч": "loss", "мы проиграли матч": "loss"}
 SHORT = re.compile(r"^(?:(?:пожалуйста,? )?(?:ответь|скажи|объясни) )?(?:кратко|коротко|в двух словах)(?:[,.:!? ]|$)", re.I)
-FICTION = re.compile(r"\b(?:мой персонаж|моя героиня|в роли|от лица|npc|нпс)\b", re.I)
+ROLE_OR_QUOTE = re.compile(r"\b(?:в\s+роли|от\s+лица|цитат\w*|цитир\w*|реплик\w*\s+(?:мо\w+\s+)?"
+                           r"(?:персонаж\w*|героин\w*|npc|нпс)|(?:npc|нпс)\s+(?:сказал\w*|говорит\w*|ответил\w*))\b"
+                           r"|[«»„“”\"`]|^[—–]\s*", re.I)
+ROLE_OWNER = re.compile(r"\b(?:мой|моего|моему|моим|мо[её]м|моя|моей|мою)\s+(?:персонаж\w*|героин\w*)\b", re.I)
+FIRST_PERSON = re.compile(r"\b(?:я|мы|i|we)\b", re.I)
+Author = Literal["user", "role_or_quote", "unknown"]
 EXAMPLES = {
     "compare": ("Я сравнил два варианта в одинаковых условиях.", "Я перепроверил цифры на двух одинаковых мишенях."),
     "try": ("Я испытал новый порядок покупки на тренировке.", "Я опробовал непривычную сборку в тренировочном матче."),
@@ -75,6 +85,20 @@ class SessionClock:
         self.wall, self.tick = wall, tick
         self.current += timedelta(seconds=elapsed)
         return self.current.astimezone()
+
+
+def action_author(text: str) -> Author:
+    text = " ".join(unicodedata.normalize("NFKC", text).split())
+    if ROLE_OR_QUOTE.search(text):
+        return "role_or_quote"
+    role, player = ROLE_OWNER.search(text), FIRST_PERSON.search(text)
+    if role and (player is None or role.start() < player.start()):
+        return "role_or_quote"
+    return "user" if potential_behavior(text) else "unknown"
+
+
+def _choice_option(text):
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split()).rstrip(".!?…").rstrip()
 
 
 def _simulate_companion(draft, profile, score, preferences, options, now):
@@ -122,7 +146,7 @@ class Turn:
     instruction: str
     decision: Decision
     topic: str | None = None
-    fictional: bool = False
+    author: Author = "unknown"
     presentation: dict = field(default_factory=dict)
     advice_task: UUID | None = None
     style_hint: tuple[UUID, str] | None = None
@@ -136,6 +160,7 @@ class Answer:
     theme: UUID
     focus: str
     topic: str | None
+    alternatives: bool = False
 
 
 @dataclass
@@ -146,7 +171,6 @@ class Analysis:
     completed: datetime
     payload: dict | None = field(repr=False)
     deadline: float
-    attempts: int = 0
 
 
 @dataclass
@@ -310,6 +334,8 @@ class PersonaRuntime:
                 for episode in reversed(scene.settings["episodes"])
             ],
             "mood": self._mood(view), "policy": view["policy"],
+            "match": scene.settings["match"],
+            "match_resolution_required": scene.settings["match_resolution_required"],
         }
 
     def _affinity_mode(self, profile):
@@ -434,7 +460,8 @@ class PersonaRuntime:
                 status = match["match_event"]["status"]
                 message = {"recorded": "Результат матча учтён.", "duplicate": "Результат этого матча уже учтён.",
                            "conflict": "Для этого матча уже указан другой исход. Начни следующий матч.",
-                           "stale": "Этот матч уже недоступен. Обнови его состояние."}[status]
+                           "stale": "Этот матч уже недоступен. Состояние матча обновлено.",
+                           "unresolved": "Есть несколько прежних матчей. Начни следующий матч явной командой."}[status]
                 decision = Decision("hint", "idle", message)
             elif getattr(body, "discuss_choice", False) and key == "yoruichi" and not related:
                 advice_task = uuid4()
@@ -458,7 +485,8 @@ class PersonaRuntime:
                     raise HTTPException(409, "Этот ответ уже обработан. Отправь новый запрос.")
                 self.generating.add(request_id)
             pending = scene.arc.pending
-            approval = pending if (pending is not None and pending.answer == related and pending.thread == theme
+            approval = pending if (prior is not None and (prior.alternatives or key != "yoruichi") and pending is not None
+                                   and pending.answer == related and pending.thread == theme
                                    and pending.phase == phase_index(snapshot.score) and scene.arc.turn < pending.expires
                                    and not scene.arc.state.cooler_left) else None
             arc = deepcopy(scene.arc, {id(self.clock): self.clock})
@@ -468,9 +496,13 @@ class PersonaRuntime:
                               style_feedback=style[1] if style else None)
             presentation = {"policy": view["policy"], "cooler_left": scene.arc.state.cooler_left,
                             "mood": self._mood(view), **match}
-            instruction = view["system"] + ("\n" + CHOICE_INSTRUCTION if advice_task else "")
+            instruction = view["system"]
+            if advice_task:
+                instruction += "\n" + CHOICE_INSTRUCTION
+            elif getattr(body, "return_to_overlay", False) and body.images:
+                instruction += "\n" + OVERLAY_COMPARE_INSTRUCTION
             turn = Turn(request_id, thread, theme, person, body.model, body.mode, text, related, snapshot,
-                        instruction, decision, response_topic, bool(FICTION.search(text)), presentation,
+                        instruction, decision, response_topic, action_author(text), presentation,
                         advice_task, style, approval, scene.cooler_revision)
             scene.active = turn
         if decision.kind == "model":
@@ -485,8 +517,9 @@ class PersonaRuntime:
     def _advice(turn, reply):
         if turn.advice_task is not None:
             options = CHOICE_OPTIONS.findall(reply)
+            normalized = [_choice_option(option) for _, option in options]
             if (len(options) == 2 and [number for number, _ in options] == ["1", "2"]
-                    and options[0][1].casefold() != options[1][1].casefold()
+                    and all(normalized) and normalized[0] != normalized[1]
                     and CHOICE_OWNER.search(reply) and CHOICE_COST.search(reply)):
                 return "independence"
             return ""
@@ -520,7 +553,7 @@ class PersonaRuntime:
     def _finish_turn(self, scene, turn, reply):
         advice = self._advice(turn, reply)
         # Keep only verified answer metadata, no retained model text.
-        scene.answers[turn.id] = Answer(turn.thread, turn.theme, advice, turn.topic)
+        scene.answers[turn.id] = Answer(turn.thread, turn.theme, advice, turn.topic, bool(turn.advice_task and advice))
         if len(scene.answers) > 64:
             old_id, _ = scene.answers.popitem(last=False)
             scene.feedback.pop(old_id, None)
@@ -532,12 +565,12 @@ class PersonaRuntime:
         event = scene.arc.event("done", turn.id, text=turn.text, day=now.date())
         remaining = scene.arc.state.cooler_left
         scene.arc.finish(event, thread=turn.theme, reply_focus=advice, related_answer_id=turn.related,
-                         topic=turn.topic, mode=turn.mode, fictional=turn.fictional)
+                         topic=turn.topic, mode=turn.mode, fictional=turn.author != "user")
         if turn.cooler_revision != scene.cooler_revision or not turn.presentation["cooler_left"]:
             scene.arc.state.cooler_left = remaining
         turn.presentation["cooler_left"] = scene.arc.state.cooler_left
         if len(scene.pending) < ANALYSIS_LIMIT:
-            payload = None if not self.affinity_enabled or not turn.snapshot.auto or turn.fictional else assessment_request(
+            payload = None if not self.affinity_enabled or not turn.snapshot.auto or turn.author != "user" else assessment_request(
                 scene.arc.p, turn.text, self.appraisal_model or turn.model, score=turn.snapshot.score)
             scene.pending.append(Analysis(turn, event, scene.arc.mood()[0], now, payload,
                                           monotonic() + ANALYSIS_TTL))
@@ -555,7 +588,6 @@ class PersonaRuntime:
     def _start_analysis(self, scene):
         if not self.closing and not self.generating and scene.job is None and scene.pending:
             analysis = scene.pending[0]
-            analysis.attempts += 1
             task = asyncio.create_task(self._analyse(scene, analysis))
             self.analysis_tasks.add(task)
             task.add_done_callback(self.analysis_tasks.discard)
@@ -565,7 +597,7 @@ class PersonaRuntime:
         result = None
         remaining = analysis.deadline - monotonic()
         if analysis.payload is not None:
-            if remaining > 0 and analysis.attempts <= ANALYSIS_ATTEMPTS:
+            if remaining > 0:
                 try:
                     timeout = min(8, remaining)
                     async with asyncio.timeout(timeout):
@@ -576,19 +608,23 @@ class PersonaRuntime:
                 except (httpx.HTTPError, TimeoutError, ValueError, IndexError, KeyError, TypeError, RecursionError):
                     LOG.info("Companion appraisal skipped: unavailable result")
             else:
-                LOG.info("Companion appraisal skipped: expired retry budget")
+                LOG.info("Companion appraisal skipped: queue deadline expired")
         async with scene.lock:
             if scene.job is asyncio.current_task():
-                scene.job = None
-                if self.generating:
-                    return
-                scene.pending.popleft()
-                await self._settle(scene, analysis, result)
+                try:
+                    if self.generating:
+                        return
+                    scene.pending.popleft()
+                    await self._settle(scene, analysis, result)
+                finally:
+                    scene.job = None
                 self._start_analysis(scene)
 
     @staticmethod
     def _episode_topic(turn, appraisal):
-        if turn.topic or appraisal is None or turn.fictional or not potential_behavior(turn.text):
+        if turn.author != "user" or appraisal is None:
+            return None
+        if turn.topic:
             return turn.topic
         matches = [topic for topic, cues in TOPIC_EVIDENCE.items()
                    if all(re.search(cue, turn.text, re.I) for cue in cues)]
@@ -601,19 +637,20 @@ class PersonaRuntime:
         if not self._consistent_scope(turn.snapshot, current):
             return
         approval = turn.approved_choice
-        qualified = (approval is not None and approval.phase == phase_index(current.score)
-                     and scene.feedback.get(approval.answer) not in {"undo", "cooler"})
-        weights = action_weights(scene.arc.p, current.score, approval.focus if qualified else None)
+        qualified = (approval is not None and scene.arc.pending == approval and approval.phase == phase_index(current.score)
+                     and scene.feedback.get(approval.answer) == "like")
+        weights = action_weights(scene.arc.p, current.score)
         if (turn.mode in {"game", "rpg", "defeat"} and appraisal is not None
                 and appraisal.tag in {"contempt", "recklessness"}):
             appraisal = None
-        candidate = _entry(analysis.event, appraisal, weights) if self.affinity_enabled and current.auto and not turn.fictional else None
+        candidate = _entry(analysis.event, appraisal, weights) if self.affinity_enabled and current.auto and turn.author == "user" else None
+        bonus = approval.answer if qualified and candidate is not None and candidate.tag == approval.focus else None
         topic = self._episode_topic(turn, appraisal)
         try:
             stored = await run_in_threadpool(
                 profiles.record_companion, turn.person, current, event_id=analysis.event.event_id,
                 answer_id=turn.id, entry=candidate, task=turn.theme, topic=topic,
-                mood=analysis.mood, now=analysis.completed, apply=self.apply_affinity,
+                mood=analysis.mood, now=analysis.completed, apply=self.apply_affinity, approval=bonus,
             )
         except (sqlite3.Error, OSError):
             stored = None
@@ -621,8 +658,7 @@ class PersonaRuntime:
             LOG.info("Companion appraisal skipped: stale or unavailable storage")
             return
         scene.snapshot = stored.snapshot
-        if (candidate is not None and qualified and candidate.tag == approval.focus
-                and scene.arc.pending == approval):
+        if stored.approval_used and scene.arc.pending == approval:
             scene.arc.pending = None
         if stored.pulse is not None:
             scene.arc.add_pulse(turn.id, *stored.pulse)

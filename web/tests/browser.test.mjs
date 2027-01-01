@@ -194,13 +194,21 @@ test('browser reuses the current match and opens verified choice advice', {timeo
   await page.getByText('Результат этого матча уже учтён.', {exact: true}).waitFor();
   const first = posts.filter(item => item.path === '/api/chat').at(-1).body;
   assert.match(first.match_id, /^[0-9a-f-]{36}$/);
+  await page.getByLabel('Ситуация диалога').selectOption('game');
+  await page.getByLabel('Тема задачи').selectOption('try');
+  await page.getByRole('button', {name: 'Отправить', exact: true}).waitFor();
+  await send(page, 'Мы проиграли матч');
+  await page.getByText('Результат этого матча уже учтён.', {exact: true}).waitFor();
+  const afterTopic = posts.filter(item => item.path === '/api/chat').at(-1).body;
+  assert.equal(afterTopic.match_id, first.match_id);
+  assert.notEqual(afterTopic.thread_id, first.thread_id);
   await match.selectOption('next');
   await page.getByText('Начат следующий матч.', {exact: true}).waitFor();
   await send(page, 'Мы проиграли матч');
   await page.getByText('Результат матча учтён.', {exact: true}).waitFor();
   const second = posts.filter(item => item.path === '/api/chat').at(-1).body;
   assert.notEqual(first.match_id, second.match_id);
-  assert.equal(first.thread_id, second.thread_id);
+  assert.equal(afterTopic.thread_id, second.thread_id);
 
   await page.getByRole('button', {name: 'Обсудить мой выбор', exact: true}).click();
   await page.getByRole('button', {name: 'Отправить', exact: true}).click();

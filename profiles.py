@@ -149,6 +149,7 @@ class CompanionSettlement:
     snapshot: RelationshipSnapshot
     episode: "Episode | None"
     pulse: tuple[float, float] | None
+    approval_used: bool = False
 
 
 def _look_ids(person):
@@ -379,7 +380,7 @@ def companion_snapshot(person, *, now=None):
         persona = _persona_get(db, key)
         relationship = _relationship_snapshot(db, person, data=data, persona_revision=persona["revision"])
         return (_public(db, key, data, score=relationship.score), persona, relationship,
-                _companion_state(db, key, relationship.epoch))
+                _companion_state(db, key, relationship.epoch) | profile_storage.match_state(db, key, relationship.epoch))
 
 
 def companion_settings(person, *, now=None):
@@ -492,10 +493,12 @@ def record_relationship(person, expected, *, event_id, answer_id, day, entry, ap
         return _relationship_snapshot(db, person) if recorded else None
 
 
-def record_companion(person, expected, *, event_id, answer_id, entry, task, topic, mood, now=None, apply=False):
+def record_companion(person, expected, *, event_id, answer_id, entry, task, topic, mood, now=None, apply=False,
+                     approval=None):
     from persona.emotions import STYLES, TOPICS
 
-    if not isinstance(task, UUID) or mood not in STYLES or (topic is not None and topic not in TOPICS):
+    if (not isinstance(task, UUID) or mood not in STYLES or (topic is not None and topic not in TOPICS)
+            or approval is not None and not isinstance(approval, UUID)):
         raise ValueError("Недопустимая тема, задача или настроение.")
     now = _time(now)
     day, key = now.date(), person["id"]
@@ -511,11 +514,14 @@ def record_companion(person, expected, *, event_id, answer_id, entry, task, topi
         preferred_tag = TOPICS[topic][0] if topic else None
         eligible = (entry is not None and preferred_tag == entry.tag and persona["values"][preferred_tag] > 0)
         keys = persona["arc"][persona_core.phase_index(current.score)]["keys"]
+        confirmed = (current.auto and entry is not None and entry.tag in keys and entry.weight == 1
+                     and persona["values"][entry.tag] > 0)
         weak = eligible and persona["values"][preferred_tag] == 1 and preferred_tag not in keys
         feeling = ("relief" if mood in {"focus", "low"} else "joy" if mood == "joy"
                    else "interest" if favorite else "respect")
         interaction = {"now": now, "task": task, "topic": topic, "eligible": eligible,
-                       "weak": weak, "favorite": favorite, "feeling": feeling}
+                       "weak": weak, "favorite": favorite, "feeling": feeling,
+                       "approval": approval if confirmed else None}
         recorded = profile_storage.record(
             db, key, current.epoch, current.score, event_id=event_id, answer_id=answer_id,
             day=day, entry=entry if current.auto else None, apply=apply is True and current.auto,
@@ -523,8 +529,9 @@ def record_companion(person, expected, *, event_id, answer_id, entry, task, topi
         )
         if recorded is None:
             return None
-        episode, pulse = recorded
-        return CompanionSettlement(_relationship_snapshot(db, person), _episode(episode) if episode else None, pulse)
+        episode, pulse, approval_used = recorded
+        return CompanionSettlement(_relationship_snapshot(db, person), _episode(episode) if episode else None,
+                                   pulse, approval_used)
 
 
 def companion_scene(person, expected, source):
