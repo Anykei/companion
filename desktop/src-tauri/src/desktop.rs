@@ -1266,6 +1266,8 @@ pub fn run() {
             if let Err(error) = utterance::create(app.handle()) {
                 eprintln!("Companion Lab: utterance: {error}");
             }
+            #[cfg(all(windows, debug_assertions))]
+            crate::debug_console::watch(app.handle());
             tauri::async_runtime::spawn(start(app.handle().clone()));
             tauri::async_runtime::spawn(cursor_attention::run(app.handle().clone()));
             tauri::async_runtime::spawn(edge_attachment::run(app.handle().clone()));

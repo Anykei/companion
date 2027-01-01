@@ -20,6 +20,7 @@ const sourceMode = exe && resolve(exe).toLowerCase() === join(root, 'start-debug
 const bmChat = option === '--bm-chat';
 const avatarChat = option === '--avatar-chat' || bmChat;
 const desktopEdge = option === '--desktop-edge';
+const desktopPaint = option === '--desktop-paint';
 const demoDirectory = option === '--chat' && process.env.COMPANION_TEST_DEMO_DIR;
 const lifeDemoDirectory = option === '--desktop-life' && process.env.COMPANION_TEST_DEMO_DIR;
 const stressDesktopLife = option === '--desktop-life' && process.env.COMPANION_TEST_DESKTOP_STRESS === '1';
@@ -29,8 +30,8 @@ const gameDemoDirectory = gameFixture && process.env.COMPANION_TEST_DEMO_DIR;
 const stressGame = gameFixture && process.env.COMPANION_TEST_GAME_STRESS === '1';
 const checkAtelier = process.env.COMPANION_TEST_ATELIER === '1';
 const captureKind = option === '--capture-window' ? 'window' : option === '--capture-display' ? 'display' : undefined;
-if (process.platform !== 'win32' || !exe || (option && !avatarChat && !captureKind && !['--chat', '--auto-game', '--performance', '--focus', '--system-close', '--walk', '--walk-delivery', '--utterance', '--desktop-life', '--desktop-focus', '--desktop-edge'].includes(option))) {
-  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs start-debug.cmd|path/to/companion-lab.exe [--avatar-chat | --bm-chat | --chat | --auto-game | --desktop-life | --desktop-focus | --desktop-edge | --performance | --focus | --walk | --walk-delivery | --utterance | --system-close | --capture-window | --capture-display] [python.exe]');
+if (process.platform !== 'win32' || !exe || (option && !avatarChat && !captureKind && !['--chat', '--auto-game', '--performance', '--focus', '--system-close', '--walk', '--walk-delivery', '--utterance', '--desktop-life', '--desktop-focus', '--desktop-edge', '--desktop-paint'].includes(option))) {
+  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs start-debug.cmd|path/to/companion-lab.exe [--avatar-chat | --bm-chat | --chat | --auto-game | --desktop-life | --desktop-focus | --desktop-edge | --desktop-paint | --performance | --focus | --walk | --walk-delivery | --utterance | --system-close | --capture-window | --capture-display] [python.exe]');
 }
 
 class LauncherExited extends Error {}
@@ -1365,13 +1366,13 @@ async function windowTarget(label, match) {
 async function openPanel(env) {
   appProcessId = undefined;
   launcher = sourceMode
-    ? spawn('cmd.exe', ['/d', '/c', 'start-debug.cmd'], { cwd: root, env, windowsHide: true, stdio: ['ignore', 'inherit', 'inherit'] })
+    ? spawn(process.execPath, ['scripts/start_debug.mjs'], { cwd: root, env, windowsHide: true, stdio: ['ignore', 'inherit', 'inherit'] })
     : spawn(resolve(exe), [], { cwd: isolated, env, stdio: ['ignore', 'ignore', 'inherit'] });
   launcher.on('error', (error) => { console.error(String(error)); });
   panel = await windowTarget('main window', (target) => target.type === 'page' && target.title === 'Companion Lab');
   appProcessId = sourceMode ? (await processTree(launcher.pid)).find(({ ProcessName }) => ProcessName === 'companion-lab')?.Id : launcher.pid;
   assert.ok(appProcessId, 'The debug application must be owned by this test launcher.');
-  if (!avatarChat && !desktopEdge) await waitFor(panel, 'Yoruichi profile', has(yoruichiPortrait));
+  if (!avatarChat && !desktopEdge && !desktopPaint) await waitFor(panel, 'Yoruichi profile', has(yoruichiPortrait));
 }
 
 async function waitForDesktop() {
@@ -1406,7 +1407,7 @@ function desktopActions(overlay) {
     await waitFor(panel, 'native violet actions strip', has('.avatar-actions'));
     const observed = await panel.js("({ focus: document.hasFocus(), width: innerWidth, height: innerHeight, color: getComputedStyle(document.querySelector('.avatar-actions')).backgroundColor })");
     assert.deepEqual(observed, { focus: false, width: 270, height: 48, color: 'rgb(40, 35, 55)' });
-    if (process.env.COMPANION_TEST_ACTION_PAINT === '1') {
+    if (desktopPaint || process.env.COMPANION_TEST_ACTION_PAINT === '1') {
       const { panelPaint } = await pointer([['panel_paint']]);
       assert.ok(panelPaint.client.every((size, axis) =>
         Math.abs(size - [observed.width, observed.height][axis] * panelPaint.scale) <= 1),
@@ -1613,14 +1614,22 @@ try {
     await verifyBmChat();
   } else if (avatarChat) {
     await verifyAvatarChat();
-  } else if (desktopEdge) {
+  } else if (desktopEdge || desktopPaint) {
     const overlay = await windowTarget('Desktop overlay', (target) => target.url.endsWith('/overlay.html'));
     await waitForDesktop();
     const { openActions, pickAction } = desktopActions(overlay);
     await openActions();
     await pickAction('Настройки');
-    await verifyDesktopEdge({ panel, python: resolve(python), fixtures, root, appProcessId, invoke, windowTarget,
-      chooseFraming, button, checkAtelierFrame, setMotionPreference, until });
+    if (desktopEdge) {
+      await verifyDesktopEdge({ panel, python: resolve(python), fixtures, root, appProcessId, invoke, windowTarget,
+        chooseFraming, button, checkAtelierFrame, setMotionPreference, until });
+    } else {
+      const close = '[aria-label="Закрыть настройки приложения"]';
+      await waitFor(panel, 'settings appeared', has(close));
+      await panel.js(`document.querySelector(${JSON.stringify(close)}).click()`);
+      await waitFor(panel, 'settings dismissed', `!${has(close)}`);
+      await openActions();
+    }
   } else {
   const cast = await panel.js("[...document.querySelectorAll('.cast button')].map(button => button.textContent.trim())");
   assert.ok(cast.length === 0 || cast.length === 1 && cast[0] === 'Йоруичи');
