@@ -15,12 +15,13 @@ async function observePaint(overlay, roll, until) {
         probe.frames.set(this.canvas, { path: new URL(asset.src).pathname, coordinates });
       }
     };
-    Math.random = () => ${roll};
+    if (${roll !== undefined}) Math.random = () => ${roll ?? 0};
     new MutationObserver(() => {
       const { lifeState: phase, lifeAction: action } = document.querySelector('.overlay')?.dataset ?? {};
       if (!phase || !action || probe.states.at(-1)?.phase === phase && probe.states.at(-1)?.action === action) return;
       const frame = probe.frames.get(document.querySelector(${JSON.stringify(portrait)}));
       probe.states.push({ phase, action, frame, time: performance.now() });
+      if (probe.states.length > 64) probe.states.shift();
     }).observe(document, { subtree: true, attributes: true, attributeFilter: ['data-life-state', 'data-life-action'] });
   })()`;
   const previousDocument = await overlay.js('performance.timeOrigin');
@@ -39,6 +40,7 @@ export async function verifyDesktopIdle({ panel, invoke, windowTarget, until, se
   const look = process.env.COMPANION_TEST_IDLE_LOOK ?? 'yoruichi';
   const framing = process.env.COMPANION_TEST_IDLE_FRAMING ?? 'full';
   const expected = process.env.COMPANION_TEST_IDLE_EXPECT ?? 'activity';
+  const secondActivityRequired = expected === 'activity' && process.env.COMPANION_TEST_IDLE_SECOND === '1';
   assert.ok(['storm', 'yoruichi', 'yoruichi_cat'].includes(look), 'Unknown Yoruichi look.');
   assert.ok(['head', 'torso', 'full'].includes(framing), 'Unknown Yoruichi framing.');
   assert.ok(['activity', 'walk'].includes(expected), 'Unknown independent action.');
@@ -54,7 +56,7 @@ export async function verifyDesktopIdle({ panel, invoke, windowTarget, until, se
     if (warnings.length > 10) warnings.shift();
   });
   await overlay.send('Runtime.enable');
-  await observePaint(overlay, expected === 'walk' ? 0.99 : 0, until);
+  await observePaint(overlay, expected === 'walk' ? 0.99 : secondActivityRequired ? undefined : 0, until);
   await setMotionPreference(overlay, 'no-preference');
 
   const snapshot = () => invoke(overlay, 'overlay_snapshot');
@@ -167,24 +169,31 @@ export async function verifyDesktopIdle({ panel, invoke, windowTarget, until, se
   let movement = 0;
   let firstGlance;
   let firstActivity;
+  let secondActivity;
+  let firstCompleted;
   const stationary = (action) => /^(activity\.|sit\.|think\.|life\.solo$)/.test(action);
-  const deadline = started + 30_000;
+  const deadline = started + (secondActivityRequired ? 120_000 : 30_000);
   do {
     latest = await sample();
     if (latest.frame && latest.action === 'idle') frames.add(JSON.stringify(latest.frame));
     if (latest.action) actions.add(latest.action);
     const visibleStates = latest.states?.filter(({ phase, time, frame }) => phase === 'shown' && time >= since && frame) ?? [];
     firstGlance = visibleStates.find(({ action }) => action === 'look');
-    firstActivity = visibleStates.find(({ action }) => expected === 'walk' ? action === 'walk' : stationary(action));
+    const activities = visibleStates.filter(({ action }) => expected === 'walk' ? action === 'walk' : stationary(action));
+    [firstActivity, secondActivity] = activities;
+    firstCompleted = firstActivity && latest.states?.find(state => state.time > firstActivity.time
+      && state.phase === 'completed' && state.action === firstActivity.action);
     if (latest.action === 'walk') {
       const room = await space();
       movement = Math.max(movement, Math.abs(room.origin.x - firstRoom.origin.x));
     }
-    if (frames.size > 1 && firstGlance && firstActivity && (expected !== 'walk' || movement > 100)) break;
+    if (frames.size > 1 && firstGlance && firstActivity && (!secondActivityRequired || secondActivity)
+        && (expected !== 'walk' || movement > 100)) break;
     await sleep(220);
   } while (Date.now() < deadline);
   const report = { look, framing, expected, elapsedMs: Date.now() - started, idleFrames: frames.size, actions: [...actions], movement,
     glanceMs: firstGlance && Math.round(firstGlance.time - since), activityMs: firstActivity && Math.round(firstActivity.time - since),
+    secondAfterCompletionMs: firstCompleted && secondActivity && Math.round(secondActivity.time - firstCompleted.time),
     states: latest?.states, visibility: latest?.visibility, warnings };
   console.log('Native idle animation and independent activity', JSON.stringify(report));
   assert.ok(frames.size > 1, 'The native overlay stayed on one resting frame.');
@@ -192,6 +201,10 @@ export async function verifyDesktopIdle({ panel, invoke, windowTarget, until, se
   assert.ok(firstGlance.time - since <= 8000, 'Independent orientation took more than eight seconds.');
   assert.ok(firstActivity, `No independent ${expected} reached actual native presentation.`);
   assert.ok(firstActivity.time - since <= 25000, 'Independent activity took more than 25 seconds.');
+  if (secondActivityRequired) {
+    assert.ok(firstCompleted && secondActivity, 'A second local activity never appeared.');
+    assert.ok(secondActivity.time - firstCompleted.time <= 90_000, 'The interval between activities exceeded 90 seconds.');
+  }
   if (expected === 'walk') assert.ok(movement > 100, 'The native overlay did not walk far enough.');
   if (attentionInSettings?.supported) {
     assert.equal(attentionInSettings.active, false, 'Cursor attention must pause while settings are open.');

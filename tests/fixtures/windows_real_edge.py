@@ -67,6 +67,27 @@ def main(kind):
     def dwm_rect(window, kind):
         area = wintypes.RECT()
         return coords(area) if frame_bounds(window, kind, ctypes.byref(area), ctypes.sizeof(area)) == 0 else None
+
+    def clear_browser_popups(window):
+        process = number()
+        owner_of(window, ctypes.byref(process))
+        last_popup = time.monotonic()
+        deadline = last_popup + 4
+        closed = set()
+        while time.monotonic() < deadline:
+            for candidate in visible_windows(user):
+                if next_window(candidate, 4) != window:
+                    continue
+                owner = number()
+                owner_of(candidate, ctypes.byref(owner))
+                if owner.value == process.value:
+                    last_popup = time.monotonic()
+                    if candidate not in closed:
+                        closed.add(candidate)
+                        post(candidate, 0x0010, 0, 0)
+            if time.monotonic() - last_popup >= 1.4:
+                return
+            time.sleep(0.15)
     with tempfile.TemporaryDirectory(prefix="companion-real-edge-", ignore_cleanup_errors=True) as storage:
         root = Path(storage)
         name = f"CompanionEdge-{uuid.uuid4().hex[:12]}"
@@ -112,12 +133,23 @@ def main(kind):
                     check(work.right - work.left >= width and work.bottom - work.top >= round(580 * scale),
                           "The monitor does not have enough room for the test window.")
                     show(window, 9)
-                    check(set_pos(window, None, work.right - width - round(30 * scale),
-                                  work.bottom - height - round(95 * scale), width, height, 0x0040),
+                    enlarged = request["scale"] >= 2
+                    bottom_margin = 230 if enlarged else 95
+                    left = work.left + round(80 * scale) if enlarged else work.right - width - round(30 * scale)
+                    check(set_pos(window, None, left,
+                                  work.bottom - height - round(bottom_margin * scale), width, height, 0x0040),
                           "Could not place the test window.")
+                    if kind == "edge":
+                        clear_browser_popups(window)
                     focus(window)
                 elif action == "minimize":
                     show(window, 6)
+                elif action == "move":
+                    area = wintypes.RECT()
+                    check(rect(window, ctypes.byref(area)), "Test window has no bounds.")
+                    distance = round(30 * window_dpi(window) / 96)
+                    check(set_pos(window, None, area.left, area.top - distance, 0, 0, 0x0015),
+                          "Could not move the test window.")
                 time.sleep(0.12)
                 edge = wintypes.RECT()
                 if frame_bounds(window, 9, ctypes.byref(edge), ctypes.sizeof(edge)) != 0:
