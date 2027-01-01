@@ -4,7 +4,7 @@
   "windows": ["overlay"],
   "permissions": [
     "core:event:allow-listen", "core:event:allow-unlisten",
-    "allow-overlay-snapshot", "allow-overlay-ready", "allow-get-overlay-space",
+    "allow-overlay-snapshot", "allow-overlay-ready", "allow-get-overlay-space", "allow-present-utterance-anchor",
     "allow-begin-overlay-motion", "allow-present-overlay-frame", "allow-end-overlay-motion",
     "allow-restore-overlay-home", "allow-walk-overlay-action", "allow-walk-overlay-menu",
     "allow-walk-overlay-profile"

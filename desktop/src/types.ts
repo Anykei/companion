@@ -67,6 +67,17 @@ export interface CompanionState {
   episodes: Episode[];
   mood: CompanionMood;
   policy: PersonaPolicy;
+  affinity_mode?: 'off' | 'shadow' | 'active';
+  match?: CurrentMatch;
+  match_event?: MatchEvent;
+}
+
+export interface CurrentMatch { id: string; outcome: MatchOutcome | null; event_id: string | null }
+export interface MatchEvent {
+  status: 'recorded' | 'duplicate' | 'conflict' | 'stale';
+  match_id: string;
+  outcome: MatchOutcome | null;
+  event_id: string | null;
 }
 
 export interface CompanionPreviewOptions {
@@ -133,6 +144,9 @@ export interface Profile extends AvatarSettings {
   walk_auto?: boolean;
   walk_pinned?: boolean;
   walk_home?: WalkHome | null;
+  pinned_anchor?: WalkHome | null;
+  idle_activities?: boolean;
+  idle_sleep?: boolean;
   walk_obstacles?: WalkObstacle[];
   walk_weights?: WalkWeights;
   overlay_touch?: boolean;
@@ -143,7 +157,8 @@ export interface Profile extends AvatarSettings {
 
 export type ProfilePatch = Partial<Pick<Profile,
   'name' | 'address' | 'tone' | 'detail' | 'notes' | 'look' | 'framing' | 'motion' | 'auto' | 'romance' | 'show_score'
-  | 'walk_auto' | 'walk_pinned' | 'walk_home' | 'walk_obstacles' | 'walk_weights' | 'overlay_touch' | 'overlay_drag'>>;
+  | 'walk_auto' | 'walk_pinned' | 'walk_home' | 'pinned_anchor' | 'idle_activities' | 'idle_sleep'
+  | 'walk_obstacles' | 'walk_weights' | 'overlay_touch' | 'overlay_drag'>>;
 
 export interface ScreenPoint { x: number; y: number }
 export interface ScreenRect extends ScreenPoint { width: number; height: number }
@@ -151,9 +166,10 @@ export interface WalkHome extends ScreenPoint { monitor: string }
 export interface WalkObstacle extends ScreenRect { monitor: string }
 export interface WalkWeights { idle: number; activity: number; walk: number }
 export type WalkAction = 'walk' | 'stop' | 'home' | 'pin' | 'auto' | 'anchor' | 'corner' | 'panel';
-export type WalkProfilePatch = Pick<ProfilePatch, 'walk_home' | 'walk_pinned' | 'walk_auto'>;
+export type WalkProfilePatch = Pick<ProfilePatch, 'walk_home' | 'pinned_anchor' | 'walk_pinned' | 'walk_auto'>;
 export interface WalkPreferences {
   busy: boolean;
+  speech_busy?: boolean;
   reduced: boolean;
   quiet: boolean;
   touch: PersonaPolicy['touch'];
@@ -161,6 +177,9 @@ export interface WalkPreferences {
   walk_auto: boolean;
   walk_pinned: boolean;
   walk_home: WalkHome | null;
+  pinned_anchor: WalkHome | null;
+  idle_activities: boolean;
+  idle_sleep: boolean;
   walk_obstacles: WalkObstacle[];
   walk_weights: WalkWeights;
   overlay_drag: boolean;
@@ -184,6 +203,7 @@ export interface OverlayFrame {
   frame: number;
   routeId?: string;
   origin?: ScreenPoint;
+  baseOffset?: ScreenPoint;
   mask?: SilhouetteRect[];
 }
 
@@ -192,7 +212,34 @@ export interface Settings {
   model: string;
   overlay_scale: number;
   shortcut: string;
+  speech_mode?: 'gesture' | 'speech';
+  speech_game?: boolean;
+  speech_quiet?: boolean;
+  speech_thoughts?: boolean;
+  speech_corner?: SpeechCorner;
   vision_overrides?: Record<string, Exclude<Vision, 'unknown'>>;
+}
+
+export type SpeechCorner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right';
+export type DesktopAction = 'victory' | 'defeat' | 'next_match' | 'quiet' | 'stop_utterance' | 'stop_answer';
+export type UtteranceSource = { kind: 'match' | 'preview'; eventId: string } | { kind: 'reply' | 'thought'; requestId: string };
+export interface Utterance {
+  utteranceId: string;
+  profileId: CharacterId;
+  sceneEpoch: number;
+  source: UtteranceSource;
+  kind: 'speech' | 'thought';
+  caption: string;
+  ttlMs: number;
+  voice: false;
+  corner?: SpeechCorner;
+}
+export interface UtteranceAnchor {
+  profileId: CharacterId;
+  sceneEpoch: number;
+  speech: ScreenPoint;
+  face?: ScreenPoint;
+  carrying?: boolean;
 }
 
 export interface OverlayState {
@@ -217,6 +264,8 @@ export interface OverlayDiagnostics {
   click_through: OverlaySupport;
   selective_input: OverlaySupport;
   readiness: boolean;
+  can_pin?: boolean;
+  scale_limit?: number;
   detail?: string;
 }
 
@@ -251,6 +300,9 @@ export interface ChatRequest {
   related_answer_id?: string;
   send_as_is?: boolean;
   compare_shortcut?: boolean;
+  discuss_choice?: boolean;
+  match_id?: string;
+  return_to_overlay?: boolean;
 }
 
 export interface ChatEvent {
@@ -265,4 +317,8 @@ export interface ChatEvent {
   mood?: CompanionMood;
   cooler_left?: number;
   can_reply_to_advice?: boolean;
+  advice_task_id?: string;
+  match?: CurrentMatch;
+  match_event?: MatchEvent;
+  accepted?: boolean;
 }

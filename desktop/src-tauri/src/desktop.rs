@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, State, WebviewUrl, WebviewWindow,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
@@ -24,12 +24,16 @@ use tokio_util::sync::CancellationToken;
 
 #[path = "capture.rs"]
 mod capture;
+#[path = "utterance.rs"]
+mod utterance;
 #[path = "walk.rs"]
 mod walk;
 
 const MODE_EVENT: &str = "companion://mode";
 const OVERLAY_EVENT: &str = "companion://overlay";
 const SERVICE_EVENT: &str = "companion://service";
+const OVERLAY_WIDTH: f64 = 300.0;
+const OVERLAY_HEIGHT: f64 = 360.0;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -76,6 +80,7 @@ struct ShortcutStatus {
 #[derive(Default)]
 struct Desktop {
     window: Mutex<WindowState>,
+    utterance: Mutex<utterance::BubbleState>,
     shortcut: Mutex<ShortcutStatus>,
     shortcut_update: tokio::sync::Mutex<()>,
     capture: capture::CaptureState,
@@ -112,6 +117,9 @@ struct OverlayDiagnostics {
     #[serde(flatten)]
     support: OverlaySupport,
     readiness: bool,
+    can_pin: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scale_limit: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<&'static str>,
 }
@@ -133,8 +141,8 @@ fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
 
     let window = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
         .title("Companion Lab · Компактный режим")
-        .inner_size(300.0, 360.0)
-        .min_inner_size(180.0, 210.0)
+        .inner_size(OVERLAY_WIDTH, OVERLAY_HEIGHT)
+        .min_inner_size(1.0, 1.0)
         .max_inner_size(800.0, 950.0)
         .transparent(true)
         .background_color(tauri::webview::Color(0, 0, 0, 0))
@@ -148,9 +156,10 @@ fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
         .disable_drag_drop_handler()
         .build()?;
     let _ = window.set_visible_on_all_workspaces(true);
+    #[cfg(any(windows, target_os = "linux"))]
+    let _ = window.hide_menu();
     #[cfg(target_os = "linux")]
     {
-        let _ = window.hide_menu();
         if let Some(screen) = gtk::gdk::Screen::default() {
             let handle = app.clone();
             screen.connect_composited_changed(move |screen| {
@@ -162,6 +171,53 @@ fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
         }
     }
     Ok(())
+}
+
+fn requested_overlay_scale(view: Option<&Value>) -> f64 {
+    view.and_then(|view| view["scale"].as_f64())
+        .filter(|value| value.is_finite())
+        .unwrap_or(1.0)
+        .clamp(0.5, 2.0)
+}
+
+fn fit_overlay_scale(requested: f64, width: f64, height: f64) -> f64 {
+    requested.min(width / OVERLAY_WIDTH).min(height / OVERLAY_HEIGHT)
+}
+
+fn overlay_metrics(window: &WebviewWindow, requested: f64) -> Option<(tauri::Monitor, f64)> {
+    if platform::wayland() {
+        return None;
+    }
+    let monitor = window.current_monitor().ok().flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())?;
+    let dpi = monitor.scale_factor();
+    let size = monitor.work_area().size;
+    if !(0.5..=8.0).contains(&dpi) || size.width == 0 || size.height == 0 {
+        return None;
+    }
+    let effective = fit_overlay_scale(requested, f64::from(size.width) / dpi, f64::from(size.height) / dpi);
+    Some((monitor, effective))
+}
+
+fn resize_overlay(window: &WebviewWindow, requested: f64) -> Result<(), String> {
+    let Some((monitor, fitted)) = overlay_metrics(window, requested) else { return Ok(()) };
+    let dpi = monitor.scale_factor();
+    let work = monitor.work_area();
+    let size = PhysicalSize::new((OVERLAY_WIDTH * fitted * dpi).round() as u32,
+        (OVERLAY_HEIGHT * fitted * dpi).round() as u32);
+    let previous = window.inner_size().map_err(|error| error.to_string())?;
+    if previous == size { return Ok(()) }
+    let position = window.outer_position().map_err(|error| error.to_string())?;
+    let left = i64::from(work.position.x);
+    let top = i64::from(work.position.y);
+    let x = i64::from(position.x) + (i64::from(previous.width) - i64::from(size.width)) / 2;
+    let y = i64::from(position.y) + i64::from(previous.height) - i64::from(size.height);
+    let origin = PhysicalPosition::new(
+        x.clamp(left, left + i64::from(work.size.width.saturating_sub(size.width))) as i32,
+        y.clamp(top, top + i64::from(work.size.height.saturating_sub(size.height))) as i32,
+    );
+    window.set_size(size).map_err(|error| error.to_string())?;
+    window.set_position(origin).map_err(|error| error.to_string())
 }
 
 fn keep_on_monitor(window: &WebviewWindow, preferred: Option<PhysicalPosition<i32>>) {
@@ -232,6 +288,15 @@ fn observation_limit(
 #[cfg(test)]
 mod observation_tests {
     use super::*;
+
+    #[test]
+    fn overlay_size_keeps_proportions_and_clamps_to_the_work_area() {
+        for requested in [0.5, 1.0, 1.5, 2.0] {
+            assert_eq!(fit_overlay_scale(requested, 1920.0, 1080.0), requested);
+        }
+        assert_eq!(fit_overlay_scale(2.0, 450.0, 800.0), 1.5);
+        assert_eq!(fit_overlay_scale(2.0, 900.0, 450.0), 1.25);
+    }
 
     #[test]
     fn observation_requires_each_native_capability_and_a_ready_view() {
@@ -307,6 +372,8 @@ fn show_observation(app: &AppHandle, main: &WebviewWindow) -> Result<(), &'stati
         .map_err(|_| "Не удалось отключить фокус окна героини.")?;
     platform::enable_overlay_passthrough(&overlay)
         .map_err(|_| "Не удалось включить сквозной ввод для окна героини.")?;
+    let scale = requested_overlay_scale(desktop.window.lock().unwrap().overlay.as_ref());
+    resize_overlay(&overlay, scale).map_err(|_| "Не удалось подобрать размер окна героини.")?;
     overlay
         .set_always_on_top(true)
         .map_err(|_| "Не удалось включить верхний слой для героини.")?;
@@ -321,6 +388,7 @@ fn show_observation(app: &AppHandle, main: &WebviewWindow) -> Result<(), &'stati
 
 fn set_mode(app: &AppHandle, mode: Mode, restore: bool) -> Result<WindowMode, String> {
     let state = app.state::<Desktop>();
+    utterance::clear(app);
     if !restore {
         state.capture.invalidate();
     }
@@ -351,9 +419,10 @@ fn set_mode(app: &AppHandle, mode: Mode, restore: bool) -> Result<WindowMode, St
                         let first = !window.desktop_placed;
                         window.desktop_placed = true;
                         let preferred = window.overlay.as_ref().and_then(|view| {
-                            view["walk"]["walk_home"]["monitor"]
-                                .as_str()
-                                .map(str::to_owned)
+                            let walk = &view["walk"];
+                            let pin = (walk["walk_pinned"] == true)
+                                .then(|| walk["pinned_anchor"]["monitor"].as_str()).flatten();
+                            pin.or_else(|| walk["walk_home"]["monitor"].as_str()).map(str::to_owned)
                         });
                         (first, preferred)
                     };
@@ -432,7 +501,7 @@ fn publish_overlay(app: AppHandle, window: WebviewWindow, mut state: Value) -> R
         });
     }
     let desktop = app.state::<Desktop>();
-    let (view, clear_input) = {
+    let (view, clear_input, resize) = {
         let mut window = desktop.window.lock().unwrap();
         let WindowState {
             overlay,
@@ -442,12 +511,21 @@ fn publish_overlay(app: AppHandle, window: WebviewWindow, mut state: Value) -> R
         } = &mut *window;
         let clear_input =
             walk::accept_snapshot(walk, overlay.as_ref(), &state) && mode.mode == Mode::Desktop;
+        let scale = requested_overlay_scale(Some(&state));
+        let resize = (matches!(mode.mode, Mode::Observe | Mode::Desktop)
+            && requested_overlay_scale(overlay.as_ref()) != scale).then_some(scale);
         window.overlay = Some(state);
-        (snapshot(&window), clear_input)
+        (snapshot(&window), clear_input, resize)
     };
+    if let Some(view) = &view {
+        utterance::scene_changed(&app, view);
+    }
     if let Some(window) = app.get_webview_window("overlay") {
         if clear_input {
             let _ = platform::set_overlay_input(&window, &[]);
+        }
+        if let Some(scale) = resize {
+            resize_overlay(&window, scale)?;
         }
         app.emit_to("overlay", OVERLAY_EVENT, view)
             .map_err(|error| error.to_string())?;
@@ -492,13 +570,14 @@ fn move_overlay(app: AppHandle, direction: Direction, step: i32) -> Result<(), S
 #[tauri::command]
 async fn desktop_diagnostics(app: AppHandle) -> Diagnostics {
     let desktop = app.state::<Desktop>();
-    let (mode, readiness, creation_failed, mask_ready) = {
+    let (mode, readiness, creation_failed, mask_ready, can_pin) = {
         let window = desktop.window.lock().unwrap();
         (
             window.mode,
             window.overlay_ready,
             window.overlay_creation_failed,
             window.walk.mask_ready(),
+            window.walk.can_pin(),
         )
     };
     let shortcut = desktop.shortcut.lock().unwrap().clone();
@@ -517,6 +596,8 @@ async fn desktop_diagnostics(app: AppHandle) -> Diagnostics {
     let info = platform::capture_info().await;
     let service_error = app.state::<Service>().connection().await.err();
     let mut support = platform::overlay_support_async(&app).await;
+    let scale_limit = overlay_window(&app).ok()
+        .and_then(|window| overlay_metrics(&window, 2.0).map(|(_, scale)| scale));
     let detail = mode
         .detail
         .or_else(|| observation_limit(support, readiness, creation_failed));
@@ -539,6 +620,8 @@ async fn desktop_diagnostics(app: AppHandle) -> Diagnostics {
         overlay: OverlayDiagnostics {
             support,
             readiness,
+            can_pin,
+            scale_limit,
             detail,
         },
         capture_available: info.window || info.display,
@@ -668,6 +751,9 @@ fn toggle_from_system(app: &AppHandle) {
 }
 
 fn menu_action(app: &AppHandle, id: &str) {
+    if utterance::menu_action(app, id) {
+        return;
+    }
     let action = match id {
         "walk-run" => Some(walk::Action::Walk),
         "walk-stop" => Some(walk::Action::Stop),
@@ -702,7 +788,15 @@ fn install_menu(app: &AppHandle) -> tauri::Result<()> {
     let desktop = command("desktop", "Рабочий стол")?;
     let hide = command("hide", "Скрыть героиню")?;
     let quit = MenuItem::with_id(app, "quit", "Выйти", true, Some("CmdOrCtrl+Q"))?;
-    let tray_menu = Menu::with_items(app, &[&panel, &desktop, &observe, &hide, &quit])?;
+    let speech_commands = utterance::MENU
+        .into_iter()
+        .map(|(id, title)| command(id, title))
+        .collect::<Result<Vec<_>, _>>()?;
+    let tray_menu = Menu::with_items(app, &[&panel, &desktop, &observe, &hide])?;
+    for item in &speech_commands {
+        tray_menu.append(item)?;
+    }
+    tray_menu.append(&quit)?;
     #[cfg(target_os = "macos")]
     {
         use tauri::menu::{PredefinedMenuItem, Submenu};
@@ -710,8 +804,12 @@ fn install_menu(app: &AppHandle) -> tauri::Result<()> {
             app,
             "Companion Lab",
             true,
-            &[&panel, &desktop, &observe, &hide, &quit],
+            &[&panel, &desktop, &observe, &hide],
         )?;
+        for item in &speech_commands {
+            application.append(item)?;
+        }
+        application.append(&quit)?;
         let undo = PredefinedMenuItem::undo(app, None)?;
         let redo = PredefinedMenuItem::redo(app, None)?;
         let cut = PredefinedMenuItem::cut(app, None)?;
@@ -892,6 +990,7 @@ pub fn run() {
             ipc::set_companion_preferences,
             ipc::update_companion_memory,
             ipc::report_companion_scene,
+            ipc::companion_match,
             ipc::preview_companion,
             ipc::get_models,
             ipc::get_model_capability,
@@ -904,6 +1003,11 @@ pub fn run() {
             desktop_diagnostics,
             set_window_mode,
             publish_overlay,
+            utterance::publish_utterance,
+            utterance::clear_utterance,
+            utterance::present_utterance_anchor,
+            utterance::utterance_ready,
+            utterance::utterance_painted,
             overlay_snapshot,
             overlay_ready,
             move_overlay,
@@ -932,6 +1036,9 @@ pub fn run() {
                     .unwrap()
                     .overlay_creation_failed = true;
                 eprintln!("Companion Lab: overlay: {error}");
+            }
+            if let Err(error) = utterance::create(app.handle()) {
+                eprintln!("Companion Lab: utterance: {error}");
             }
             main_window(app.handle())?.show()?;
             tauri::async_runtime::spawn(start(app.handle().clone()));
@@ -966,8 +1073,18 @@ pub fn run() {
                 ) {
                     walk::ensure_visible(window.app_handle());
                 }
+                if matches!(event, WindowEvent::Moved(_)) {
+                    let app = window.app_handle().clone();
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || utterance::refresh(&handle));
+                }
                 store_geometry(window, event);
-            } else {
+            } else if window.label() == utterance::WINDOW {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    utterance::clear(window.app_handle());
+                }
+            } else if window.label() == "main" {
                 match event {
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
@@ -1004,6 +1121,7 @@ pub fn run() {
                 return;
             }
             handle.state::<Streams>().cancel_all();
+            utterance::clear(handle);
             state.shutdown.cancel();
             state.capture.invalidate();
             #[cfg(target_os = "linux")]

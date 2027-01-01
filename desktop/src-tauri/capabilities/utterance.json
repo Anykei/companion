@@ -1,0 +1,9 @@
+{
+  "identifier": "utterance",
+  "description": "Render a short local caption in a passive window",
+  "windows": ["utterance"],
+  "permissions": [
+    "core:event:allow-listen", "core:event:allow-unlisten",
+    "allow-utterance-ready", "allow-utterance-painted"
+  ]
+}

@@ -1,0 +1,56 @@
+:root {
+  font: 14px/18px system-ui, sans-serif;
+  color: #fff3f3;
+  background: transparent;
+}
+
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
+.bubble {
+  --surface: #231524;
+  --edge: #a78ba9;
+  position: absolute;
+  /* The WebView measures the text before GTK maps the window. */
+  inset: 9px auto auto 9px;
+  width: 250px;
+  height: 76px;
+  box-sizing: border-box;
+  display: grid;
+  align-content: center;
+  padding: 8px 13px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.bubble[hidden] { display: none; }
+.bubble[data-kind='thought'] { --surface: #292738; --edge: #9c9bb4; color: #f0ecfc; }
+
+.bubble::before {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-left: 1px solid var(--edge);
+  border-bottom: 1px solid var(--edge);
+  transform: rotate(45deg);
+  background: var(--surface);
+  content: '';
+}
+
+.bubble[data-tail='left']::before { left: -6px; top: calc(50% - 5px); }
+.bubble[data-tail='right']::before { right: -6px; top: calc(50% - 5px); transform: rotate(225deg); }
+.bubble[data-tail='top']::before { top: -6px; left: calc(50% - 5px); transform: rotate(135deg); }
+.bubble[data-tail='bottom']::before { bottom: -6px; left: calc(50% - 5px); transform: rotate(315deg); }
+
+.caption {
+  position: relative;
+  margin: 0;
+  overflow-wrap: anywhere;
+}

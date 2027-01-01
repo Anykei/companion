@@ -13,7 +13,7 @@ import { avatarSettings, chatModes, moodLabels, scenarioLabels } from './domain'
 import type { Exchange } from './domain';
 import { hasGestureZones } from './gesture-zones';
 import { useDesktop } from './useDesktop';
-import type { CharacterId, ChatMode, Framing, Profile, ProfilePatch, Scenario, WalkAction } from './types';
+import type { CharacterId, ChatMode, Framing, Profile, ProfilePatch, Scenario, SpeechCorner, WalkAction } from './types';
 
 const state = reactive(useDesktop());
 const page = ref<'chat' | 'profile' | 'persona' | 'system'>('chat');
@@ -128,6 +128,11 @@ function submitKey(event: KeyboardEvent) {
   void state.submit();
 }
 
+function discussChoice() {
+  state.discussChoice();
+  questionInput.value?.focus();
+}
+
 function example(value: string) {
   state.chat.draft = value;
   state.chat.compareDraft = undefined;
@@ -208,7 +213,9 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
             :interactive="canTouchLook && state.gesturesEnabled" :active="state.mode === 'panel'" effects
             @gesture="state.gesture" />
           <p v-else class="stage-placeholder" role="status">{{ state.loading ? 'Запуск локальной службы…' : 'Героини загружаются из локальной службы.' }}</p>
-          <p v-if="state.greetingText" class="stage-message" role="status">{{ state.greetingText }}</p>
+          <p v-if="state.utterance && state.mode === 'panel'" class="stage-utterance" :class="{ 'stage-utterance--thought': state.utterance.kind === 'thought' }"
+            role="status">{{ state.utterance.caption }}</p>
+          <p v-else-if="state.greetingText" class="stage-message" role="status">{{ state.greetingText }}</p>
           <p v-else-if="visibleProfile && state.effectiveFraming !== state.preferredFraming" class="stage-message" role="status">
             Выбранный вид недоступен. Сейчас показан вид «{{ framingLabels[state.effectiveFraming] }}».
           </p>
@@ -253,9 +260,45 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
       <SystemSettings v-else-if="page === 'system'" :settings="state.settings" :diagnostics="state.diagnostics" :has-model="Boolean(state.model)"
         :vision="state.vision" @close="closePage" @scale="state.updateSettings({ overlay_scale: $event })" @move="state.position"
         @shortcut="state.configureShortcut" @refresh="state.getDiagnostics" @quit="state.quit" @verify="state.verifyVision" @vision="state.markCapability">
+        <section class="settings-group" aria-labelledby="speech-settings">
+          <h3 id="speech-settings">Реплики рядом с героиней</h3>
+          <div class="inline-controls" role="group" aria-label="Вид реакции">
+            <button type="button" class="quiet" :aria-pressed="state.settings.speech_mode !== 'speech'"
+              @click="state.updateSettings({ speech_mode: 'gesture' })">Только жест</button>
+            <button type="button" class="quiet" :aria-pressed="state.settings.speech_mode === 'speech'"
+              @click="state.updateSettings({ speech_mode: 'speech' })">Реплики</button>
+          </div>
+          <label class="switch-field"><span>Тишина</span><input type="checkbox" role="switch" :checked="state.settings.speech_quiet"
+            @change="state.updateSettings({ speech_quiet: ($event.target as HTMLInputElement).checked })" /></label>
+          <label class="switch-field"><span>Мысли при долгом ожидании</span><input type="checkbox" role="switch"
+            :checked="state.settings.speech_thoughts !== false" :disabled="state.settings.speech_mode !== 'speech'"
+            @change="state.updateSettings({ speech_thoughts: ($event.target as HTMLInputElement).checked })" /></label>
+          <label class="switch-field"><span>Комментарии в игре</span><input type="checkbox" role="switch" :checked="state.settings.speech_game"
+            @change="state.updateSettings({ speech_game: ($event.target as HTMLInputElement).checked })" /></label>
+          <label v-if="state.settings.speech_game" class="field">Угол для комментариев
+            <select :value="state.settings.speech_corner ?? 'top_left'"
+              @change="state.updateSettings({ speech_corner: ($event.target as HTMLSelectElement).value as SpeechCorner })">
+              <option value="top_left">Верхний левый</option><option value="top_right">Верхний правый</option>
+              <option value="bottom_left">Нижний левый</option><option value="bottom_right">Нижний правый</option>
+            </select>
+          </label>
+          <div class="inline-controls">
+            <button type="button" class="quiet" :disabled="Boolean(state.active || state.settings.speech_quiet)" @click="state.previewUtterance">Проверить</button>
+            <button type="button" class="quiet" :disabled="!state.utterance" @click="state.stopUtterance()">Остановить реплику</button>
+          </div>
+        </section>
+        <section class="settings-group" aria-labelledby="match-settings">
+          <h3 id="match-settings">Матч</h3>
+          <p v-if="state.chat.match?.outcome" role="status">{{ state.chat.match.outcome === 'win' ? 'Победа отмечена' : 'Поражение отмечено' }}</p>
+          <div class="inline-controls">
+            <button type="button" class="quiet" :disabled="!state.profile || state.sceneBusy" @click="state.reportOutcome('win')">Победа</button>
+            <button type="button" class="quiet" :disabled="!state.profile || state.sceneBusy" @click="state.reportOutcome('loss')">Поражение</button>
+            <button type="button" class="quiet" :disabled="!state.profile || state.sceneBusy || Boolean(state.active)" @click="state.nextMatch">Следующий матч</button>
+          </div>
+        </section>
         <WalkSettings v-if="state.profile" :profile="state.profile" :diagnostics="state.diagnostics" :space="state.overlaySpace"
           :busy="state.profileBusy" @action="walkControl" @save="state.saveProfile(state.profile!.id, $event)"
-          @refresh="state.refreshOverlaySpace" />
+          :desktop-active="state.mode === 'desktop'" @refresh="state.refreshOverlaySpace" />
       </SystemSettings>
 
       <section v-else class="workspace chat" aria-labelledby="chat-heading">
@@ -289,15 +332,15 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
             @click="state.giveFeedback(feedbackItem, 'resume_tone')">Вернуть обычный тон</button>
         </div>
         <div v-if="gameScene && state.companion" class="chat-context match-context" role="group" aria-label="Исход матча">
-          <template v-if="state.chat.match?.confirmed">
+          <template v-if="state.chat.match?.outcome">
             <p role="status">{{ state.chat.match.outcome === 'win' ? 'Победа отмечена' : 'Поражение отмечено' }}</p>
-            <button type="button" class="quiet" :disabled="attachmentBusy || Boolean(state.active)" @click="state.chat.match = undefined">Следующий матч</button>
+            <button type="button" class="quiet" :disabled="attachmentBusy || Boolean(state.active)" @click="state.nextMatch">Следующий матч</button>
           </template>
           <template v-else>
             <span>Исход матча</span>
-            <button v-if="!state.chat.match || state.chat.match.outcome === 'win'" type="button" class="quiet"
+            <button type="button" class="quiet"
               :disabled="attachmentBusy || Boolean(state.active)" @click="state.reportOutcome('win')">Победа</button>
-            <button v-if="!state.chat.match || state.chat.match.outcome === 'loss'" type="button" class="quiet"
+            <button type="button" class="quiet"
               :disabled="attachmentBusy || Boolean(state.active)" @click="state.reportOutcome('loss')">Поражение</button>
           </template>
         </div>
@@ -329,6 +372,10 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
                 <button v-if="item.canReplyToAdvice" class="quiet" type="button" :disabled="Boolean(state.active)"
                   @click="reply(item)">Ответить на совет</button>
               </div>
+              <small v-if="item.state === 'complete' && state.character?.id === 'yoruichi' && state.companion?.affinity_mode" class="subtle">
+                {{ state.companion.affinity_mode === 'off' ? 'Автооценка выключена' : state.companion.affinity_mode === 'shadow'
+                  ? 'Оценка пробная, балл не меняется' : 'Автооценка учитывает подтверждённые поступки' }}
+              </small>
             </div>
           </article>
         </div>
@@ -337,7 +384,12 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
         <form class="composer" @submit.prevent="state.submit()">
           <div v-if="state.chat.relatedAnswerId" class="chat-link">
             <span>Ответ на совет</span>
-            <button type="button" class="quiet" aria-label="Снять привязку к совету" @click="state.chat.relatedAnswerId = undefined">×</button>
+            <button v-if="state.chat.missingAdvice" type="button" class="quiet" @click="state.retryAsNew">Отправить как новый вопрос</button>
+            <button type="button" class="quiet" aria-label="Снять привязку к совету" @click="state.chat.relatedAnswerId = undefined; state.chat.missingAdvice = undefined">×</button>
+          </div>
+          <div v-else-if="state.chat.discussChoice" class="chat-link">
+            <span>Обсуждение выбора</span>
+            <button type="button" class="quiet" aria-label="Закрыть обсуждение выбора" @click="state.chat.discussChoice = undefined">×</button>
           </div>
           <div v-if="state.chat.attachments.length" class="attachments" aria-label="Подтверждённые фрагменты">
             <div v-for="(attachment, index) in state.chat.attachments" :key="`${index}-${attachment.label}`" class="attachment">
@@ -357,6 +409,8 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
           <div class="composer-actions">
             <input ref="fileInput" type="file" accept="image/png,image/jpeg,image/webp" hidden @change="fileChange" />
             <button class="quiet" type="button" :disabled="!state.profile || attachmentBusy || state.chat.attachments.length >= 2" @click="openFiles()">Добавить файл</button>
+            <button v-if="state.character?.id === 'yoruichi' && !state.chat.relatedAnswerId && !state.chat.discussChoice" class="quiet"
+              type="button" :disabled="attachmentBusy" @click="discussChoice">Обсудить мой выбор</button>
             <button v-if="state.captureBusy" class="quiet" type="button" @click="state.cancelCapture()">Отменить захват</button>
             <template v-else>
               <button v-for="(label, kind) in { window: 'Снять окно', display: 'Снять дисплей' }" :key="kind"
@@ -369,6 +423,9 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
             <button v-if="!state.active && state.chat.bypass" class="quiet" type="button"
               :disabled="!state.chat.draft.trim() || attachmentBusy || state.profileBusy || Boolean(state.serviceError)"
               @click="state.submit(true)">Отправить как есть</button>
+            <button v-if="!state.active && state.chat.attachments.length" class="quiet" type="button"
+              :disabled="!state.chat.draft.trim() || attachmentBusy || state.profileBusy || Boolean(state.serviceError)"
+              @click="state.submit(false, true)">Спросить и вернуться к героине</button>
             <button v-if="!state.active" class="primary" type="submit" :disabled="!state.profile || !state.chat.draft.trim() || attachmentBusy || state.profileBusy || Boolean(state.serviceError)">
               {{ target && (target.state === 'error' || target.state === 'cancelled') && target.question === state.chat.draft.trim() ? 'Повторить' : 'Отправить' }} <span aria-hidden="true">↑</span>
             </button>

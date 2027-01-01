@@ -2,19 +2,27 @@
 import { computed, reactive } from 'vue';
 import type { Diagnostics, OverlaySpace, Profile, ProfilePatch, WalkAction, WalkWeights } from './types';
 
-const props = defineProps<{ profile: Profile; diagnostics?: Diagnostics; space?: OverlaySpace; busy: boolean }>();
+const props = defineProps<{ profile: Profile; diagnostics?: Diagnostics; space?: OverlaySpace; busy: boolean; desktopActive: boolean }>();
 const emit = defineEmits<{ action: [WalkAction]; save: [ProfilePatch]; refresh: [] }>();
 const obstacle = reactive({ x: 0, y: 0, width: 120, height: 100 });
 const obstacles = computed(() => props.profile.walk_obstacles ?? []);
 const weights = computed(() => props.profile.walk_weights ?? { idle: 55, activity: 25, walk: 20 });
 const restriction = computed(() => {
-  const support = props.diagnostics?.overlay?.selective_input;
-  if (support === 'unavailable' || support === 'unverified') return 'В этом сеансе доступно наблюдение.';
-  if (props.profile.look !== 'storm' || props.profile.framing !== 'full') return 'Для прогулки выбери Storm в полный рост.';
+  const overlay = props.diagnostics?.overlay;
+  if (overlay?.selective_input === 'unavailable' || overlay?.selective_input === 'unverified') {
+    const configured = (capability: string) => capability === 'supported' || capability === 'configured';
+    const observe = configured(overlay.topmost) && configured(overlay.click_through) && configured(overlay.transparency);
+    return observe ? 'В этом сеансе доступно сквозное наблюдение.' : overlay.detail || 'В этом сеансе доступна панель.';
+  }
+  if (props.profile.look !== 'storm' || props.profile.framing !== 'full') return 'Для прогулки выбери «Бой» в полный рост.';
   if (!props.profile.motion) return 'Для прогулки включи анимацию героини.';
   if (props.profile.walk_pinned) return 'Героиня закреплена.';
   return '';
 });
+
+const mayPin = computed(() => Boolean(props.diagnostics?.overlay?.can_pin)
+  || (props.desktopActive && props.diagnostics?.overlay?.selective_input === 'configured')
+  || (props.profile.walk_pinned && props.diagnostics?.overlay?.selective_input === 'supported'));
 const obstacleFits = computed(() => {
   const work = props.space?.work;
   return work && obstacles.value.length < 16
@@ -48,8 +56,17 @@ function setWeight(key: keyof WalkWeights, value: number) {
         @change="emit('action', 'auto')" />
     </label>
     <label class="switch-field"><span>Закрепить здесь</span>
-      <input type="checkbox" role="switch" :checked="profile.walk_pinned" :disabled="busy"
-        @change="emit('action', 'pin')" />
+      <input type="checkbox" role="switch" :checked="profile.walk_pinned" :disabled="busy || !mayPin"
+        @change="($event.target as HTMLInputElement).checked = Boolean(profile.walk_pinned); emit('action', 'pin')" />
+    </label>
+    <p v-if="!mayPin && !restriction" class="subtle">Чтобы закрепить положение, открой рабочий стол и вызови меню героини.</p>
+    <label class="switch-field"><span>Занятия на месте</span>
+      <input type="checkbox" role="switch" :checked="profile.idle_activities" :disabled="busy"
+        @change="emit('save', { idle_activities: ($event.target as HTMLInputElement).checked })" />
+    </label>
+    <label class="switch-field"><span>Дремать в покое</span>
+      <input type="checkbox" role="switch" :checked="profile.idle_sleep" :disabled="busy"
+        @change="emit('save', { idle_sleep: ($event.target as HTMLInputElement).checked })" />
     </label>
     <label class="switch-field"><span>Касания на рабочем столе</span>
       <input type="checkbox" role="switch" :checked="profile.overlay_touch" :disabled="busy"

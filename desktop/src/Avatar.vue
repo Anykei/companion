@@ -4,11 +4,11 @@ import { actionForMood, actionUrl, effectUrl, isAnimatedLook, portraitUrl, still
 import { clipDuration, completeSeries, frameAt, geometryAt, loadPack, zoneAt } from '../../web/atelier/packages.js';
 import type { AtelierClip, AtelierPack, AtelierView } from '../../web/atelier/packages.js';
 import { createAtelierTimeline } from './atelier-playback';
-import { classifyTouch, samePlayback, sceneNow, spritePoint } from './director';
-import type { AnimationFrame, Clip, Gesture, GesturePoint, PlaybackTicket, Zone } from './director';
+import { classifyTouch, samePlayback, sceneNow, touchZone } from './director';
+import type { AnimationFrame, Clip, Gesture, GesturePoint, PlaybackTicket } from './director';
 import { gestureZone, hasGestureZones } from './gesture-zones';
 import type { AvatarSettings, Framing, Mood, View } from './types';
-import { artworkPoint, canvasLayout, silhouetteMask } from './silhouette';
+import { artworkPoint, canvasLayout, silhouetteMask, silhouetteTop, windowPoint } from './silhouette';
 import type { FrameDrawing, Silhouette } from './silhouette';
 
 const props = withDefaults(defineProps<{
@@ -23,9 +23,11 @@ const props = withDefaults(defineProps<{
   effects?: boolean;
   retry?: number;
   nativeSilhouette?: boolean;
+  overlayGeometry?: boolean;
   frameOverride?: (now: number) => FrameDrawing | undefined;
 }>(), { active: true, interactive: false, effects: false });
 const emit = defineEmits<{ gesture: [Gesture]; greet: []; unavailable: []; present: [Silhouette] }>();
+const geometryEnabled = computed(() => props.nativeSilhouette || props.overlayGeometry);
 
 const spriteWidth = 576;
 const spriteHeight = 512;
@@ -114,15 +116,18 @@ let frameLoop = 0;
 function emitSilhouette(element: HTMLElement, current: AtelierView, drawing: FrameDrawing,
   mask: Silhouette['mask'], layout = canvasLayout(element.getBoundingClientRect(), ...current.size)) {
   if (!layout) return;
-  const base = geometryAt(current, drawing.clip, drawing.offsetMs).anchors.base;
+  const { base, speech: speak, fx, face: head } = geometryAt(current, drawing.clip, drawing.offsetMs).anchors;
   if (!base) return;
-  nativeFrame = { frame: drawing, base, mask, layout, still: element instanceof HTMLImageElement };
+  const speech = speak ? windowPoint(layout, speak) : fx ? windowPoint(layout, fx) : silhouetteTop(mask);
+  if (!speech) return;
+  nativeFrame = { frame: drawing, base, mask, layout, speech,
+    face: head ? windowPoint(layout, head) : undefined, still: element instanceof HTMLImageElement };
   emit('present', nativeFrame);
 }
 
 function emitStill() {
   const current = view.value;
-  if (!props.nativeSilhouette || !current || !stillSource) return;
+  if (!geometryEnabled.value || !current || !stillSource) return;
   const { image, pixels } = stillSource;
   const layout = canvasLayout(image.getBoundingClientRect(), ...current.size);
   if (layout && image.isConnected) emitSilhouette(image, current, { frame: { path: current.still }, offsetMs: 0 },
@@ -159,7 +164,7 @@ watch([look, () => props.settings.id], async ([next, owner], _, onCleanup) => {
   if (current && result) pack.value = result;
 }, { immediate: true });
 
-watch([imageSrc, look, framing, canvasPhase, () => props.nativeSilhouette,
+watch([imageSrc, look, framing, canvasPhase, geometryEnabled, () => props.nativeSilhouette,
   () => props.animation?.epoch, () => props.animation?.requestId, () => props.animation?.serial], () => {
   cancelGesture();
   alpha = undefined;
@@ -175,7 +180,7 @@ watch([imageSrc, look, framing, canvasPhase, () => props.nativeSilhouette,
   } : undefined;
 }, { immediate: true, flush: 'sync' });
 
-watch([canvas, view, canvasPhase, () => props.nativeSilhouette], ([element, current, running, native], _, onCleanup) => {
+watch([canvas, view, canvasPhase, geometryEnabled, () => props.nativeSilhouette], ([element, current, running, native], _, onCleanup) => {
   const currentPack = pack.value;
   if (!element || !current || !currentPack || !running) return;
   const ctx = element.getContext('2d', { willReadFrequently: Boolean(props.interactive || native) });
@@ -292,9 +297,9 @@ function eventPlayback(event: Event) {
 
 function loaded(event: Event) {
   const current = eventPlayback(event);
-  if (!current || (!restingGesturePose.value && !props.nativeSilhouette)) return;
+  if (!current || (!restingGesturePose.value && !geometryEnabled.value)) return;
   const { image, ticket } = current;
-  const [width, height] = props.nativeSilhouette && view.value ? view.value.size : [spriteWidth, spriteHeight];
+  const [width, height] = geometryEnabled.value && view.value ? view.value.size : [spriteWidth, spriteHeight];
   if (image.naturalWidth !== width || image.naturalHeight !== height) return;
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -305,7 +310,7 @@ function loaded(event: Event) {
     context.drawImage(image, 0, 0);
     if (samePlayback(ticket, playback.value)) {
       const pixels = context.getImageData(0, 0, width, height).data;
-      if (props.nativeSilhouette) {
+      if (geometryEnabled.value) {
         stillSource = { image, pixels };
         emitStill();
       } else alpha = { ticket, pixels };
@@ -324,17 +329,10 @@ function imageFailed(event: Event) {
 
 function currentTicket() { return canvasPhase.value ? canvasTicket : playback.value; }
 
-const zoneRoles: Record<string, Zone> = {
-  head: 'head', hair: 'head', forehead: 'head', cheek: 'cheek', ear: 'head',
-  hand: 'hand', hand_l: 'hand', hand_r: 'hand', shoulder: 'shoulder',
-  shoulder_l: 'shoulder', shoulder_r: 'shoulder', accessory: 'accessory',
-};
-
 function packageZone(px: number, py: number) {
   if (!painted || painted.view !== view.value) return;
   const { zones } = geometryAt(painted.view, painted.clip, painted.offsetMs);
-  const zone = zoneAt(zones, px, py);
-  if (zone) return zoneRoles[zone];
+  return touchZone(zoneAt(zones, px, py));
 }
 
 function hit(event: PointerEvent): GesturePoint | undefined {
@@ -347,7 +345,8 @@ function hit(event: PointerEvent): GesturePoint | undefined {
   const rect = element.getBoundingClientRect();
   const x = event.clientX - rect.left;
   const y = event.clientY - rect.top;
-  const pixel = spritePoint(x, y, rect.width, rect.height, width, height);
+  const layout = canvasLayout(rect, width, height);
+  const pixel = layout && artworkPoint(layout, event.clientX, event.clientY);
   if (!pixel) return;
   const [px, py] = pixel;
   const zone = source ? packageZone(px, py) : gestureZone(look.value, px, py);

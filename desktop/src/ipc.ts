@@ -4,9 +4,9 @@ import type { Attachment } from './domain';
 import type { Rectangle } from './image';
 import type {
   Character, CharacterId, ChatEvent, ChatMode, ChatRequest, CompanionPreferences, CompanionPreview,
-  CompanionPreviewOptions, CompanionState, Diagnostics, Feedback, MatchOutcome, MemoryAction, Mode,
+  CompanionPreviewOptions, CompanionState, DesktopAction, Diagnostics, Feedback, MatchOutcome, MemoryAction, Mode,
   ModeEvent, OverlayFrame, OverlaySpace, OverlayState, PersonaPreview, PersonaRecord, Profile, ProfilePatch, ScreenPoint, Settings, Vision,
-  WalkAction, WalkProfilePatch,
+  Utterance, UtteranceAnchor, WalkAction, WalkProfilePatch,
 } from './types';
 
 export type CaptureKind = 'window' | 'display';
@@ -37,8 +37,10 @@ export const ipc = {
     invoke<CompanionState>('set_companion_preferences', { character, revision, preferences }),
   changeMemory: (character: CharacterId, revision: number, action: MemoryAction, episodeId?: string) =>
     invoke<CompanionState>('update_companion_memory', { character, revision, action, episodeId }),
-  reportScene: (character: CharacterId, threadId: string, operationId: string, outcome: MatchOutcome) =>
-    invoke<CompanionState>('report_companion_scene', { character, threadId, operationId, outcome }),
+  reportScene: (character: CharacterId, threadId: string, operationId: string, outcome: MatchOutcome, matchId?: string) =>
+    invoke<CompanionState>('report_companion_scene', { character, threadId, operationId, outcome, matchId }),
+  companionMatch: (character: CharacterId, threadId: string, action: 'current' | 'next', operationId?: string) =>
+    invoke<CompanionState>('companion_match', { character, threadId, action, operationId }),
   previewCompanion: (character: CharacterId, options: CompanionPreviewOptions) =>
     invoke<CompanionPreview>('preview_companion', { character, options }),
   resetRelationship: (character: CharacterId) => invoke<Profile>('reset_relationship', { character }),
@@ -71,6 +73,9 @@ export const ipc = {
     invoke<void>('move_overlay', { direction, step }),
   shortcut: (shortcut: string | null) => invoke<Diagnostics>('configure_shortcut', { shortcut }),
   publish: (state: OverlayState) => invoke<void>('publish_overlay', { state }),
+  publishUtterance: (utterance: Utterance) => invoke<boolean>('publish_utterance', { utterance }),
+  clearUtterance: (utteranceId: string) => invoke<void>('clear_utterance', { utteranceId }),
+  presentUtteranceAnchor: (anchor: UtteranceAnchor) => invoke<void>('present_utterance_anchor', { anchor }),
   snapshot: () => invoke<OverlayState | null>('overlay_snapshot'),
   overlaySpace: () => invoke<OverlaySpace>('get_overlay_space'),
   beginOverlayMotion: (epoch: number, routeId: string, sceneEpoch: number, kind: 'walk' | 'drag',
@@ -97,6 +102,8 @@ export const ipc = {
     listen<{ characterId: CharacterId; changes: WalkProfilePatch }>('companion://walk-profile',
       ({ payload }) => callback(payload.characterId, payload.changes), { target: 'main' }),
   onService: (callback: () => void) => listen('companion://service', callback, { target: 'main' }),
+  onDesktopAction: (callback: (action: DesktopAction) => void) =>
+    listen<{ action: DesktopAction }>('companion://desktop-action', ({ payload }) => callback(payload.action), { target: 'main' }),
 };
 
 export function errorText(error: unknown): string {

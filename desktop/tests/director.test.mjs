@@ -131,16 +131,57 @@ test('cancellation at 11.9 seconds leaves no effect or old motion in a new reque
   assert.deepEqual([director.sample(12000).clip, director.sample(12000).cue], ['still', 'none']);
 });
 
-test('articulation requires explicit sound playback and stops with it', () => {
+test('one speech owner handles started, paused, resumed and ended after the answer', () => {
   const { director, epoch } = start();
+  const ticket = { epoch, profileId: 'yoruichi', utteranceId: 'voice-a' };
   director.data(epoch, 'request-a', 200, 'Ответ');
-  assert.equal(director.sample(200).action, 'idle');
-  assert.ok(director.audio(epoch, 'request-a', 220, true));
-  assert.equal(director.sample(400).action, 'talk');
   director.end(epoch, 'request-a', 450);
+  assert.ok(director.queueSpeech(ticket));
+  assert.equal(director.queueSpeech(ticket), false);
+  assert.notEqual(director.sample(470).action, 'talk');
+  assert.equal(director.speechPlayback({ ...ticket, profileId: 'mira', state: 'started', time: 480 }), false);
+  assert.ok(director.speechPlayback({ ...ticket, state: 'started', time: 490 }));
+  assert.equal(director.speechPlayback({ ...ticket, state: 'started', time: 495 }), false);
   assert.equal(director.sample(500).action, 'talk');
-  assert.ok(director.audio(epoch, 'request-a', 550, false));
+  assert.equal(director.sample(510).action, 'talk');
+  assert.ok(director.speechPlayback({ ...ticket, state: 'paused', time: 540 }));
   assert.equal(director.sample(550).action, 'idle');
+  assert.ok(director.speechPlayback({ ...ticket, state: 'resumed', time: 580 }));
+  assert.equal(director.sample(585).action, 'talk');
+  assert.ok(director.speechPlayback({ ...ticket, state: 'ended', time: 600 }));
+  assert.equal(director.sample(601).action, 'idle');
+  assert.equal(director.queueSpeech(ticket), false);
+});
+
+test('speech outside a request cannot resume after failure, a new question, hiding or reduced motion', () => {
+  const director = createDirector();
+  const epoch = director.reset();
+  const prepare = (utteranceId) => {
+    const ticket = { epoch, profileId: 'yoruichi', utteranceId };
+    assert.ok(director.queueSpeech(ticket));
+    return (state, time) => director.speechPlayback({ ...ticket, state, time });
+  };
+  const outside = prepare('event');
+  assert.ok(outside('started', 100));
+  assert.equal(director.sample(101).action, 'talk');
+  assert.ok(outside('failed', 102));
+  assert.equal(director.sample(103).action, 'idle');
+  const hidden = prepare('hide');
+  assert.ok(hidden('started', 110));
+  director.display({ hide: true });
+  director.display();
+  assert.equal(hidden('resumed', 120), false);
+  assert.equal(director.sample(121).action, 'idle');
+  const reduced = prepare('reduce');
+  director.display({ reduce: true });
+  assert.equal(reduced('started', 130), false);
+  assert.equal(director.sample(131).clip, 'still');
+  director.display();
+  const question = prepare('question');
+  assert.ok(question('started', 140));
+  assert.ok(director.begin(epoch, 'new-question', 145));
+  assert.equal(question('resumed', 150), false);
+  assert.equal(director.sample(151).clip, 'still');
 });
 
 test('playback callbacks must match epoch, request, clip serial and mount run', () => {

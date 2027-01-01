@@ -44,6 +44,9 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
     return canvas.toDataURL(type);
   };
   const settings = { character: 'nika', model: 'fixture-vision', overlay_scale: 1, shortcut: '' };
+  const utterances = [];
+  const dismissedUtterances = [];
+  const currentMatches = new Map();
   const overlay = { name: 'Мира', view: '2d', mood: 'idle', text: 'Текст только для панели', scale: 1.25, interactive: true,
     mode: 'observe', avatar: { id: 'mira', hair: '#ebcca7', eyes: '#488273', outfit: '#287465', style: 'fantasy',
       accessory: true, motion, level: 1 } };
@@ -53,7 +56,8 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
     avatar: { ...overlay.avatar, id: 'yoruichi', look: 'storm', framing: 'full', motion: true },
     animation: { epoch: 5, requestId: null, serial: 1, clip: 'idle', cue: 'none' },
     walk: { busy: false, reduced: false, quiet: false, touch: 'off', mood: 'steady', walk_auto: false,
-      walk_pinned: false, walk_home: null, walk_obstacles: [], walk_weights: { idle: 55, activity: 25, walk: 20 },
+      walk_pinned: false, walk_home: null, pinned_anchor: null, idle_activities: false, idle_sleep: false,
+      walk_obstacles: [], walk_weights: { idle: 55, activity: 25, walk: 20 },
       overlay_drag: true },
   });
   const profiles = people.map((person) => ({ id: person.id, look: stormFocus && person.id === 'yoruichi' ? 'storm' : person.id, name: person.name,
@@ -66,7 +70,7 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
     modes: { chat: '', work: '', game: '', rpg: '', defeat: '' },
     values: { precision: 2, courage: 1, care: 1, independence: 1, creativity: 1, banter: 1, recklessness: -1, contempt: -2 },
     arc: Array.from({ length: 3 }, () => ({ motive: 'Ценишь самостоятельность.', echo: 'Оставь время на решение.', keys: ['precision'] })),
-    initiative: 'off', touch: 'reserved', waiting: 'expressive',
+    initiative: id === 'yoruichi' ? 'event' : 'off', touch: 'reserved', waiting: 'expressive',
   });
   const personaRecords = new Map(people.map(({ id }) => [id, { persona: preset(id), revision: 1 }]));
   const companionRecords = new Map(people.map(({ id }) => [id, {
@@ -82,7 +86,7 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
   }
   const policyFor = (persona, character, mode = 'chat') => {
     const cooled = profiles.find(({ id }) => id === character).cooler_left > 0;
-    return { initiative: 'off', touch: cooled || mode === 'defeat' ? 'off' : persona.touch,
+    return { initiative: persona.initiative, touch: cooled || mode === 'defeat' ? 'off' : persona.touch,
       waiting: mode === 'defeat' ? 'still' : cooled && persona.waiting !== 'still' ? 'calm' : persona.waiting };
   };
   const emit = (event, payload) => {
@@ -90,7 +94,7 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
   };
   window.__companionTest = { profiles, requests, reactions, emit, overlayReady: false, overlay, captures,
     personaWrites, previews, cleared, relationshipResets, companionWrites, companionPreviews, sceneReports, acceptedScenes,
-    walking,
+    walking, utterances, dismissedUtterances,
     savedSettings: () => ({ ...settings }),
     releaseFirst: () => releaseFirst?.(),
     releaseLast: () => releaseLast?.(),
@@ -133,18 +137,32 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
         }
         case 'report_companion_scene': {
           const record = companionRecords.get(args.character);
+          const key = `${args.character}/${args.threadId}`;
+          const match = currentMatches.get(key) ?? { id: crypto.randomUUID(), outcome: null, event_id: null };
           sceneReports.push(args);
-          if (!acceptedScenes.has(args.operationId)) {
+          let status = match.outcome === args.outcome ? 'duplicate' : 'conflict';
+          if (!match.outcome) {
+            status = 'recorded';
+            Object.assign(match, { outcome: args.outcome, event_id: args.operationId });
             acceptedScenes.add(args.operationId);
             record.mood = args.outcome === 'loss'
               ? { state: 'focus', v: -0.38, e: 0.42, intensity: 0.42 }
               : { state: 'joy', v: 0.52, e: 0.34, intensity: 0.52 };
           }
+          currentMatches.set(key, match);
           if (sceneResponseLost) {
             sceneResponseLost = false;
             throw new Error('Нет подтверждения операции');
           }
-          return companionRecord(args.character);
+          return { ...companionRecord(args.character), match: { ...match },
+            match_event: { status, match_id: match.id, outcome: match.outcome, event_id: match.event_id } };
+        }
+        case 'companion_match': {
+          const key = `${args.character}/${args.threadId}`;
+          const match = (args.action === 'current' && currentMatches.get(key))
+            || { id: crypto.randomUUID(), outcome: null, event_id: null };
+          currentMatches.set(key, match);
+          return { ...companionRecord(args.character), match: { ...match } };
         }
         case 'preview_companion': {
           companionPreviews.push(JSON.parse(JSON.stringify(args)));
@@ -214,12 +232,20 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
           return { width, height, url, bytes: atob(url.split(',')[1]).length };
         }
         case 'capture_cancel': captures.cancelled.push(args.captureId); return;
+        case 'set_window_mode': {
+          const result = { mode: args.mode, interactive: args.mode === 'panel' || args.mode === 'desktop' };
+          emit('companion://mode', result);
+          return result;
+        }
         case 'publish_overlay': window.__companionTest.overlay = args.state; return;
+        case 'publish_utterance': utterances.push(args.utterance); return true;
+        case 'clear_utterance': dismissedUtterances.push(args.utteranceId); return;
+        case 'present_utterance_anchor': walking.speech = args.anchor; return;
         case 'overlay_snapshot': return overlay;
         case 'overlay_ready': window.__companionTest.overlayReady = true; return;
         case 'get_overlay_space':
           return { epoch: 2, interactive: true, monitor: 'fixture', scale: 1,
-            origin: { ...walking.origin }, size: { width: 300, height: 360 },
+            origin: { ...walking.origin }, size: { width: window.innerWidth, height: window.innerHeight },
             work: { x: 0, y: 0, width: 1600, height: 940 } };
         case 'begin_overlay_motion': walking.begun.push(args); return;
         case 'present_overlay_frame': {
@@ -242,7 +268,20 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
           let index = 0;
           const channel = (event) => callback({ index: index++, message: { request_id, ...event } });
           const question = args.request.messages.at(-1).content;
-          if (question === 'говори без шуток') {
+          if (question === 'Мы выиграли матч') {
+            const result = await window.__TAURI_INTERNALS__.invoke('report_companion_scene', {
+              character: args.request.character, threadId: args.request.thread_id, operationId: request_id, outcome: 'win',
+            });
+            channel({ local: true, done: true, notice: 'Результат матча учтён.', match: result.match, match_event: result.match_event });
+          } else if (args.request.return_to_overlay) {
+            channel({ accepted: true });
+            channel({ delta: ' ' });
+            await new Promise((resolve) => { releaseFirst = resolve; });
+            channel({ delta: 'Защита +3' });
+            await new Promise((resolve) => { releaseLast = resolve; });
+            channel({ delta: ', вес +2. Полный разбор остаётся в диалоге.' });
+            channel({ done: true });
+          } else if (question === 'говори без шуток') {
             const profile = profiles.find(({ id }) => id === args.request.character);
             profile.cooler_left = 5;
             channel({ local: true, done: true, notice: 'Буду говорить сдержаннее.',
@@ -615,6 +654,74 @@ test('client sends two confirmed crops with zero control-frame pixels and restor
   assert.deepEqual(errors, []);
 });
 
+test('tray outcomes use one confirmed result and speech can be stopped without a model', { timeout: 30_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { stormFocus: true, motion: true, modelAvailable: false });
+  await page.getByRole('button', { name: 'Настройки', exact: true }).click();
+  await page.getByRole('button', { name: 'Реплики', exact: true }).click();
+  await page.getByRole('button', { name: 'Реплики', exact: true, pressed: true }).waitFor();
+  await page.evaluate(() => window.__companionTest.emit('companion://desktop-action', { action: 'victory' }));
+  await page.locator('.stage-utterance').waitFor();
+  await page.evaluate(() => window.__companionTest.emit('companion://desktop-action', { action: 'stop_utterance' }));
+  await page.locator('.stage-utterance').waitFor({ state: 'detached' });
+  await page.evaluate(() => window.__companionTest.emit('companion://desktop-action', { action: 'victory' }));
+  await page.waitForFunction(() => window.__companionTest.sceneReports.length === 2);
+  assert.deepEqual(await page.evaluate(() => [window.__companionTest.acceptedScenes.size, window.__companionTest.requests.length]), [1, 0]);
+  assert.equal(await page.locator('.stage-utterance').count(), 0);
+  await page.getByRole('button', { name: 'Следующий матч', exact: true }).click();
+  await page.getByRole('button', { name: 'Победа', exact: true }).click();
+  await page.waitForFunction(() => window.__companionTest.acceptedScenes.size === 2);
+  assert.deepEqual(errors, []);
+});
+
+test('a typed result can be the first report and the tray does not repeat its caption', { timeout: 30_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { stormFocus: true, motion: true, modelAvailable: false });
+  await page.getByRole('button', { name: 'Настройки', exact: true }).click();
+  await page.getByRole('button', { name: 'Реплики', exact: true }).click();
+  await page.getByRole('button', { name: 'Реплики', exact: true, pressed: true }).waitFor();
+  await page.getByRole('button', { name: 'Закрыть настройки приложения', exact: true }).click();
+  const draft = page.getByRole('textbox', { name: 'Сообщение' });
+  await draft.fill('Мы выиграли матч');
+  await page.getByRole('button', { name: 'Отправить', exact: true }).click();
+  await page.locator('.stage-utterance').waitFor();
+  assert.equal(await draft.inputValue(), '');
+  await page.evaluate(() => window.__companionTest.emit('companion://desktop-action', { action: 'stop_utterance' }));
+  await page.locator('.stage-utterance').waitFor({ state: 'detached' });
+  await page.evaluate(() => window.__companionTest.emit('companion://desktop-action', { action: 'victory' }));
+  await page.waitForFunction(() => window.__companionTest.sceneReports.length === 2);
+  assert.equal(await page.evaluate(() => window.__companionTest.acceptedScenes.size), 1);
+  assert.equal(await page.locator('.stage-utterance').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('confirmed crops return on acceptance, show one quiet thought and publish only the final short reply', { timeout: 35_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { stormFocus: true, motion: true, controlledClock: true });
+  await page.getByRole('button', { name: 'Настройки', exact: true }).click();
+  await page.getByRole('button', { name: 'Реплики', exact: true }).click();
+  await page.getByRole('button', { name: 'Реплики', exact: true, pressed: true }).waitFor();
+  await page.getByRole('button', { name: 'Закрыть настройки приложения', exact: true }).click();
+  await crop(page, fixture('card-a.png'));
+  await crop(page, fixture('card-b.png'));
+  await page.getByRole('textbox', { name: 'Сообщение' }).fill('Сравни подтверждённые фрагменты.');
+  await page.getByRole('button', { name: 'Спросить и вернуться к героине' }).click();
+  await page.waitForFunction(() => window.__companionTest.requests.length === 1);
+  assert.equal(await page.evaluate(() => window.__companionTest.utterances.length), 0);
+  await page.clock.fastForward(12_100);
+  await page.waitForFunction(() => window.__companionTest.utterances.some(({ kind }) => kind === 'thought'));
+  await page.evaluate(() => window.__companionTest.releaseFirst());
+  await page.waitForFunction(() => window.__companionTest.dismissedUtterances.length === 1);
+  assert.equal(await page.evaluate(() => window.__companionTest.utterances.length), 1);
+  await page.clock.fastForward(6000);
+  await page.evaluate(() => window.__companionTest.releaseLast());
+  await page.waitForFunction(() => window.__companionTest.utterances.length === 2);
+  assert.deepEqual(await page.evaluate(() => window.__companionTest.utterances.map(({ kind, caption, voice, source }) => ({ kind, caption, voice, source: source.kind }))),
+    [{ kind: 'thought', caption: 'Хм…', voice: false, source: 'thought' },
+      { kind: 'speech', caption: 'Защита +3, вес +2.', voice: false, source: 'reply' }]);
+  const request = await page.evaluate(() => window.__companionTest.requests[0]);
+  assert.equal(request.images.length, 2);
+  assert.equal(request.return_to_overlay, true);
+  assert.deepEqual(errors, []);
+});
+
 test('client stops before the first fragment and excludes the stopped pair on retry', { timeout: 30_000 }, async (t) => {
   const { page, errors } = await browserFixture(t);
   const question = page.getByRole('textbox', { name: 'Сообщение' });
@@ -645,8 +752,7 @@ test('observation shows only the transparent avatar and unmounts it when hidden'
   await avatar.waitFor();
   await checkBundledPortrait(page, 'Мира', /\/mira(?:-[^/]+)?\.png$/, 'image/png');
   await page.waitForFunction(() => window.__companionTest.overlayReady);
-  assert.equal(await page.locator('.overlay-stage').evaluate((node) => getComputedStyle(node).transform),
-    'matrix(1.25, 0, 0, 1.25, 0, 0)');
+  assert.equal(await page.locator('.overlay-stage').evaluate((node) => getComputedStyle(node).transform), 'none');
   assert.equal(await page.locator('header, button, [role=status], canvas').count(), 0);
   assert.equal(await page.getByText('Текст только для панели').count(), 0);
   assert.deepEqual(await page.locator('html, body, #app, .overlay, .overlay-stage').evaluateAll(
@@ -710,9 +816,8 @@ test('Storm idle weights choose rest, activity and a guarded walk only after uni
   await page.evaluate(() => {
     const app = window.__companionTest;
     app.walking.draws = [];
-    // Alternate the 60-second delay with a fixed roll from each of the
-    // rest, activity and walk buckets. Unexpected draws fail the test.
-    const values = [0, 0.01, 0, 0.35, 0, 0.95];
+    // Alternate delays with rest, sit.floor and walk. The activity choice has its own roll.
+    const values = [0, 0.01, 0, 0.35, 0.02, 0, 0.95];
     Math.random = () => {
       const value = values[app.walking.draws.length] ?? 0;
       app.walking.draws.push(value);
@@ -729,6 +834,7 @@ test('Storm idle weights choose rest, activity and a guarded walk only after uni
       const app = window.__companionTest;
       const next = structuredClone(app.overlay);
       next.walk.walk_auto = true;
+      next.walk.idle_activities = true;
       next.walk.busy = busy;
       next.walk.walk_weights = { idle: 20, activity: 35, walk: 45 };
       app.emit('companion://overlay', next);
@@ -747,13 +853,13 @@ test('Storm idle weights choose rest, activity and a guarded walk only after uni
 
   await page.clock.fastForward(60_000);
   await page.clock.runFor(64);
-  assert.deepEqual(await page.evaluate(() => window.__companionTest.walking.draws), [0, 0.01, 0, 0.35]);
-  assert.match(await page.evaluate(() => document.querySelector('.avatar canvas')?.dataset.action), /^(sit|activity)$/);
+  assert.deepEqual(await page.evaluate(() => window.__companionTest.walking.draws), [0, 0.01, 0, 0.35, 0.02]);
+  assert.equal(await page.evaluate(() => document.querySelector('.avatar canvas')?.dataset.action), 'sit');
   assert.equal(await page.evaluate(() => window.__companionTest.walking.begun.length), 0);
 
   await page.clock.fastForward(6300);
   await page.clock.runFor(64);
-  assert.deepEqual(await page.evaluate(() => window.__companionTest.walking.draws), [0, 0.01, 0, 0.35, 0]);
+  assert.deepEqual(await page.evaluate(() => window.__companionTest.walking.draws), [0, 0.01, 0, 0.35, 0.02, 0]);
   await page.clock.fastForward(60_000);
   await page.clock.runFor(160);
   const { route, requests, draws } = await page.evaluate(() => ({
@@ -764,11 +870,61 @@ test('Storm idle weights choose rest, activity and a guarded walk only after uni
   assert.equal(route.kind, 'walk');
   assert.equal(route.guardCursor, true);
   assert.deepEqual(requests, []);
-  assert.deepEqual(draws, [0, 0.01, 0, 0.35, 0, 0.95]);
+  assert.deepEqual(draws, [0, 0.01, 0, 0.35, 0.02, 0, 0.95]);
   await publish({ busy: true });
   await page.clock.runFor(96);
   assert.equal(await page.evaluate((id) =>
     window.__companionTest.walking.ended.some(({ routeId }) => routeId === id), route.routeId), true);
+  await page.evaluate(() => {
+    const app = window.__companionTest;
+    const rolls = [0, 0.8, 0.9];
+    Math.random = () => rolls.shift() ?? 0;
+    const next = structuredClone(app.overlay);
+    next.walk.idle_activities = true;
+    next.walk.walk_auto = false;
+    next.walk.walk_weights = { idle: 20, activity: 35, walk: 45 };
+    app.emit('companion://overlay', next);
+  });
+  await page.clock.fastForward(60_000);
+  await page.clock.runFor(64);
+  assert.equal(await page.evaluate(() => document.querySelector('.avatar canvas')?.dataset.action), 'activity');
+  assert.equal(await page.evaluate(() => window.__companionTest.walking.begun.length), 1);
+  assert.deepEqual(errors, []);
+});
+
+test('Storm uses the native client size for face, base and speech in both overlay modes', { timeout: 30_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/overlay.html', { overlayWalk: true });
+  await page.waitForFunction(() => window.__companionTest.overlayReady && window.__companionTest.walking.speech,
+    null, { timeout: 5000 });
+  for (const mode of ['desktop', 'observe']) {
+    for (const scale of [0.5, 1, 1.5, 2]) {
+      const height = 360 * scale;
+      await page.setViewportSize({ width: 300 * scale, height });
+      await page.evaluate(({ mode, scale }) => {
+        const app = window.__companionTest;
+        app.emit('companion://mode', { mode, interactive: mode === 'desktop' });
+        app.emit('companion://overlay', { ...structuredClone(app.overlay), mode, scale });
+      }, { mode, scale });
+      await page.waitForFunction(({ mode, height }) => {
+        const overlay = document.querySelector('.overlay');
+        const { speech: anchor, rendered } = window.__companionTest.walking;
+        const canvas = overlay?.querySelector('canvas');
+        const base = rendered.at(-1)?.baseOffset;
+        return overlay?.classList.contains('overlay--desktop') === (mode === 'desktop')
+          && canvas?.getBoundingClientRect().height === height
+          && Math.abs(anchor?.face?.y - height * 191 / 960) < height * 0.03
+          && (mode !== 'desktop' || (base?.y > height * 0.95 && base.y <= height));
+      }, { mode, height }, { timeout: 5000 });
+      const { bottom, base, face } = await page.evaluate(() => {
+        const app = window.__companionTest;
+        return { bottom: document.querySelector('.avatar canvas').getBoundingClientRect().bottom,
+          base: app.walking.rendered.at(-1)?.baseOffset, face: app.walking.speech.face };
+      });
+      assert.equal(bottom, height);
+      assert.ok(face.x >= 0 && face.x <= 300 * scale);
+      if (mode === 'desktop') assert.ok(base.y <= height && base.y > height * 0.95);
+    }
+  }
   assert.deepEqual(errors, []);
 });
 
@@ -914,17 +1070,29 @@ test('Storm focus shows one heroine and changes framing in an active silent stre
       requests: app.requests.map(({ character }) => character) };
   }), { selected: 'nika', preserved: 5, legacy: '3d', requests: ['yoruichi'] });
 
+  await page.getByRole('button', { name: 'Настройки', exact: true }).click();
+  await page.getByRole('button', { name: 'Реплики', exact: true }).click();
+  await page.getByRole('button', { name: 'Реплики', exact: true, pressed: true }).waitFor();
+  await page.getByRole('button', { name: 'Закрыть настройки приложения', exact: true }).click();
+  await question.fill('Проверить смену крупности');
+  await question.press('Enter');
+  await page.waitForFunction(() => window.__companionTest.requests.length === 2);
+  const captionLatency = await publishFirst();
+  await page.evaluate(() => window.__companionTest.releaseLast());
+  await page.waitForFunction(() => document.querySelector('.exchange:last-child .assistant-message p')?.textContent
+    === 'Текст пришёл во время размышления. Продолжение.');
+
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await checkBundledPortrait(page, 'Йоруичи', /\/still(?:-[^/]+)?\.png$/, 'image/png', { width: 512, height: 960 });
   await canvas.waitFor({ state: 'detached' });
   await question.fill('Проверить смену крупности');
   await question.press('Enter');
-  await page.waitForFunction(() => window.__companionTest.requests.length === 2);
+  await page.waitForFunction(() => window.__companionTest.requests.length === 3);
   const stillLatency = await publishFirst();
   await page.evaluate(() => window.__companionTest.releaseLast());
   await page.waitForFunction(() => document.querySelector('.exchange:last-child .assistant-message p')?.textContent
     === 'Текст пришёл во время размышления. Продолжение.');
-  t.diagnostic(`Mocked event to visible text: animation ${animatedLatency.toFixed(1)} ms, reduced motion ${stillLatency.toFixed(1)} ms.`);
+  t.diagnostic(`Mocked event to visible text: captions off ${animatedLatency.toFixed(1)} ms, on ${captionLatency.toFixed(1)} ms, reduced motion ${stillLatency.toFixed(1)} ms.`);
   assert.equal(await page.locator('.avatar__cue').count(), 0);
   assert.deepEqual(errors, []);
 });

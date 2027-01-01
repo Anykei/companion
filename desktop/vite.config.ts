@@ -35,6 +35,6 @@ export default defineConfig({
     // The local manifests are fetched on demand. Keep their URLs same-origin
     // so the packaged WebView can resolve small catalogs under connect-src.
     assetsInlineLimit: (path) => path.endsWith('.json') ? false : undefined,
-    rollupOptions: { input: { main: fromHere('index.html'), overlay: fromHere('overlay.html') } },
+    rollupOptions: { input: { main: fromHere('index.html'), overlay: fromHere('overlay.html'), utterance: fromHere('utterance.html') } },
   },
 });

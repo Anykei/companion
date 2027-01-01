@@ -24,6 +24,11 @@ export interface Direction extends AnimationFrame {
   nextAt?: number;
   pointed: boolean;
 }
+export interface SpeechTicket { epoch: number; profileId: string; utteranceId: string }
+export interface SpeechPlayback extends SpeechTicket {
+  state: 'started' | 'paused' | 'resumed' | 'ended' | 'failed' | 'cancelled';
+  time: number;
+}
 export function sceneNow(): number;
 export function createDirector(): {
   reset(): number;
@@ -31,7 +36,9 @@ export function createDirector(): {
   begin(epoch: number, id: string, time: number, restored?: PublicTurn, kind?: 'compare' | 'reflect'): boolean;
   data(epoch: number, id: string, time: number, text: string): boolean;
   end(epoch: number, id: string, time?: number, outcome?: 'done' | 'cancelled' | 'error'): boolean;
-  audio(epoch: number, id: string, time: number, playing: boolean): boolean;
+  queueSpeech(ticket: SpeechTicket): boolean;
+  speechPlayback(event: SpeechPlayback): boolean;
+  stopSpeech(): void;
   touch(epoch: number, time: number, clip: Gesture, duration: number): boolean;
   cancelTouch(): void;
   sample(time: number): Direction;

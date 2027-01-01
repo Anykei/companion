@@ -302,6 +302,7 @@ pub(super) async fn capture_once(
         if let Some(overlay) = handle.get_webview_window("overlay") {
             overlay.hide().map_err(|error| error.to_string())?;
         }
+        super::utterance::clear(handle);
         main_window(handle)?
             .hide()
             .map_err(|error| error.to_string())

@@ -111,7 +111,7 @@ pub(super) struct Space {
     interactive: bool,
 }
 
-fn monitor_id(monitor: &Monitor) -> String {
+pub(super) fn monitor_id(monitor: &Monitor) -> String {
     monitor
         .name()
         .filter(|name| !name.is_empty())
@@ -224,6 +224,7 @@ pub(super) struct WalkState {
     cursor_mask: Option<Vec<[i32; 4]>>,
     last_mask_frame: Option<u64>,
     last_drag: Option<(String, Display, Point, Instant)>,
+    last_pose: Option<(String, Display, Point)>,
     restored: bool,
 }
 
@@ -248,9 +249,16 @@ impl WalkState {
             .is_some_and(|mask| !mask.is_empty())
     }
 
+    pub(super) fn can_pin(&self) -> bool {
+        self.last_pose.is_some()
+    }
+
     fn refresh(&mut self, display: &Display) {
         if self.display.as_ref() != Some(display) {
             self.invalidate();
+            if self.last_pose.as_ref().is_some_and(|(_, measured, _)| measured != display) {
+                self.last_pose = None;
+            }
             self.display = Some(display.clone());
         }
     }
@@ -270,6 +278,9 @@ fn style(state: &Value) -> [&Value; 6] {
 pub(super) fn accept_snapshot(walk: &mut WalkState, old: Option<&Value>, new: &Value) -> bool {
     if old.is_none_or(|old| style(old) != style(new)) {
         walk.invalidate();
+        if old.is_none_or(|old| style(old)[..5] != style(new)[..5]) {
+            walk.last_pose = None;
+        }
         return true;
     }
     if let Some(route) = &walk.active {
@@ -554,6 +565,7 @@ pub(super) fn present_overlay_frame(
     frame: u64,
     origin: Option<Point>,
     mask: Option<Vec<[i32; 4]>>,
+    base_offset: Option<Point>,
 ) -> Result<(), String> {
     desktop_window(&window)?;
     let (display, current) = display(&window)?;
@@ -564,6 +576,7 @@ pub(super) fn present_overlay_frame(
         return Err(NOT_DESKTOP.into());
     }
     let style = state.overlay.as_ref().ok_or(STALE)?;
+    let profile = style["avatar"]["id"].as_str().ok_or(STALE)?.to_owned();
     if state.walk.epoch != epoch || style["animation"]["epoch"].as_u64() != Some(scene_epoch) {
         return Err(STALE.into());
     }
@@ -572,6 +585,9 @@ pub(super) fn present_overlay_frame(
         .is_none_or(|mask| valid_mask(mask, display.size))
     {
         return Err("Недопустимые границы маски героини.".into());
+    }
+    if base_offset.is_some_and(|point| !offset_fits(point, display.size)) {
+        return Err("Опора героини находится за краем окна.".into());
     }
     if route_id.is_none() && (origin.is_some() || state.walk.active.is_some()) {
         return Err(STALE.into());
@@ -709,6 +725,9 @@ pub(super) fn present_overlay_frame(
     if let Some(mask) = new_mask {
         state.walk.cursor_mask = Some(mask);
     }
+    if let Some(base) = base_offset {
+        state.walk.last_pose = Some((profile, display, base));
+    }
     if route_id.is_some() {
         if let Some(route) = &mut state.walk.active {
             route.last_frame = Some(frame);
@@ -776,9 +795,12 @@ pub(super) fn dispatch(app: &AppHandle, action: Action) -> Result<(), String> {
         set_mode(app, Mode::Panel, false)?;
         return Ok(());
     }
+    if matches!(action, Action::Pin) {
+        return toggle_pin(app);
+    }
     let desktop = app.state::<Desktop>();
     let mut state = desktop.window.lock().unwrap();
-    if matches!(action, Action::Stop | Action::Corner | Action::Pin) {
+    if matches!(action, Action::Stop | Action::Corner) {
         state.walk.active = None;
     }
     drop(state);
@@ -817,7 +839,7 @@ pub(super) fn walk_overlay_menu(window: WebviewWindow) -> Result<(), String> {
         ("walk-auto", "Гулять самостоятельно"),
         ("walk-corner", "Вернуть в угол"),
         ("panel", "Открыть панель"),
-    ] {
+    ].into_iter().chain(super::utterance::MENU) {
         let item = MenuItem::with_id(app, id, title, true, None::<&str>)
             .map_err(|error| error.to_string())?;
         menu.append(&item).map_err(|error| error.to_string())?;
@@ -833,13 +855,49 @@ struct Home {
     y: f64,
 }
 
+fn offset_fits(point: Point, size: Size) -> bool {
+    (0.0..=size.width).contains(&point.x) && (0.0..=size.height).contains(&point.y)
+}
+
+fn emit_profile(app: &AppHandle, character: &str, changes: Value) -> Result<(), String> {
+    app.emit_to("main", "companion://walk-profile", serde_json::json!({
+        "characterId": character, "changes": changes,
+    })).map_err(|error| error.to_string())
+}
+
+fn toggle_pin(app: &AppHandle) -> Result<(), String> {
+    if !platform::selective_overlay_input(app) {
+        return Err(UNSUPPORTED.into());
+    }
+    let overlay = overlay_window(app)?;
+    let (screen, origin) = display(&overlay)?;
+    let desktop = app.state::<Desktop>();
+    let (character, changes) = {
+        let mut state = desktop.window.lock().unwrap();
+        state.walk.active = None;
+        let snapshot = state.overlay.as_ref().ok_or(STALE)?;
+        let character = snapshot["avatar"]["id"].as_str().ok_or(STALE)?.to_owned();
+        let changes = if snapshot["walk"]["walk_pinned"] == true {
+            serde_json::json!({ "walk_pinned": false, "pinned_anchor": null })
+        } else {
+            let (_, _, offset) = state.walk.last_pose.as_ref()
+                .filter(|(profile, measured, _)| *profile == character && *measured == screen)
+                .ok_or("Сначала покажи героиню на рабочем столе.")?;
+            let anchor = Home { monitor: screen.monitor, x: origin.x + offset.x, y: origin.y + offset.y };
+            serde_json::json!({ "walk_pinned": true, "pinned_anchor": anchor })
+        };
+        (character, changes)
+    };
+    app.emit_to("overlay", WALK_EVENT, serde_json::json!({ "action": Action::Stop }))
+        .map_err(|error| error.to_string())?;
+    emit_profile(app, &character, changes)
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ProfileChanges {
     #[serde(skip_serializing_if = "Option::is_none")]
     walk_home: Option<Home>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    walk_pinned: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     walk_auto: Option<bool>,
 }
@@ -861,6 +919,7 @@ pub(super) fn walk_overlay_profile(
     {
         return Err(STALE.into());
     }
+    let pinned = state.overlay.as_ref().is_some_and(|style| style["walk"]["walk_pinned"] == true);
     if let Some(home) = &changes.walk_home {
         let Some((profile, display, origin, released)) = state.walk.last_drag.take() else {
             return Err(STALE.into());
@@ -882,17 +941,12 @@ pub(super) fn walk_overlay_profile(
             return Err(STALE.into());
         }
     }
+    let mut patch = serde_json::to_value(&changes).map_err(|error| error.to_string())?;
+    if pinned && changes.walk_home.is_some() {
+        patch["pinned_anchor"] = patch["walk_home"].clone();
+    }
     drop(state);
-    window
-        .app_handle()
-        .emit_to(
-            "main",
-            "companion://walk-profile",
-            serde_json::json!({
-                "characterId": character_id, "changes": changes,
-            }),
-        )
-        .map_err(|error| error.to_string())
+    emit_profile(window.app_handle(), &character_id, patch)
 }
 
 #[tauri::command]
@@ -917,13 +971,18 @@ pub(super) fn restore_overlay_home(
     {
         return Err(STALE.into());
     }
-    let home = serde_json::from_value::<Home>(snapshot["walk"]["walk_home"].clone())
+    let walk = &snapshot["walk"];
+    let anchor = if walk["walk_pinned"] == true && walk["pinned_anchor"].is_object() {
+        &walk["pinned_anchor"]
+    } else {
+        &walk["walk_home"]
+    };
+    let home = serde_json::from_value::<Home>(anchor.clone())
         .map_err(|_| "Домашняя точка не сохранена.")?;
     if home.monitor != display.monitor
         || !origin.x.is_finite()
         || !origin.y.is_finite()
-        || !(0.0..=display.size.width).contains(&base_offset.x)
-        || !(0.0..=display.size.height).contains(&base_offset.y)
+        || !offset_fits(base_offset, display.size)
         || (origin.x + base_offset.x - home.x).abs() > 0.75
         || (origin.y + base_offset.y - home.y).abs() > 0.75
     {

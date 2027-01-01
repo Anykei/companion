@@ -1,16 +1,18 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import { actionDuration, isAnimatedLook } from '../../web/atelier/assets.js';
 import { loadPack } from '../../web/atelier/packages.js';
-import { createDirector, samePlayback, sceneNow } from './director';
+import { createDirector, samePlayback, sceneNow, touchReaction } from './director';
 import type { AnimationFrame, Clip, Gesture, PublicTurn } from './director';
 import { avatarSettings, buildMessages, compareExample, greeting, newConversation, newId } from './domain';
 import type { Attachment, Conversation, Exchange } from './domain';
 import { checkImageFile, fromCapturePreview } from './image';
 import { errorText, ipc } from './ipc';
 import type { CaptureKind, CaptureSourceChoice, NativeCapture } from './ipc';
+import { createUtterancePolicy, replyCaption } from './utterance';
 import type {
-  Character, CharacterId, ChatMode, CompanionState, Diagnostics, Feedback, Framing, MatchOutcome, Mode, ModeEvent,
-  Mood, OverlaySpace, OverlayState, PersonaPolicy, Profile, ProfilePatch, Scenario, Settings, Vision, WalkAction,
+  Character, CharacterId, ChatMode, CompanionState, DesktopAction, Diagnostics, Feedback, Framing, MatchEvent, MatchOutcome,
+  Mode, ModeEvent, Mood, OverlaySpace, OverlayState, PersonaPolicy, Profile, ProfilePatch, Scenario, Settings, Utterance,
+  UtteranceSource, Vision, WalkAction,
 } from './types';
 
 type Choice = 'accept' | 'cancel' | 'alternative';
@@ -80,6 +82,11 @@ export function useDesktop() {
   const streamStatus = ref('');
   const overlaySpace = shallowRef<OverlaySpace>();
   const walkMenuOpen = ref(false);
+  const utterance = shallowRef<Utterance>();
+  const utterancePolicy = createUtterancePolicy();
+  let utteranceTimer: ReturnType<typeof setTimeout> | undefined;
+  let thoughtTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastOverlayMode: 'observe' | 'desktop' = 'observe';
   const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
   const reducedMotion = ref(motionPreference.matches);
   const panelVisible = ref(!document.hidden);
@@ -98,6 +105,7 @@ export function useDesktop() {
   let modeListener: (() => void) | undefined;
   let serviceListener: (() => void) | undefined;
   let walkProfileListener: (() => void) | undefined;
+  let desktopActionListener: (() => void) | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let greetingTimer: ReturnType<typeof setTimeout> | undefined;
   let animationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -128,6 +136,73 @@ export function useDesktop() {
   const gesturesAvailable = computed(() => mode.value === 'panel' && panelVisible.value && !reducedMotion.value
     && sceneMotion.value && sceneAnimated.value && policy.value.touch !== 'off'
     && !cooler.value && chat.value.mode !== 'defeat');
+  const playingGame = () => chat.value.mode === 'game' || chat.value.mode === 'defeat';
+
+  function stopUtterance(only?: string) {
+    const displayed = utterance.value;
+    if (only && displayed?.utteranceId !== only) return;
+    clearTimeout(utteranceTimer);
+    utterance.value = undefined;
+    director.stopSpeech();
+    if (displayed) void ipc.clearUtterance(displayed.utteranceId).catch(() => undefined);
+  }
+
+  function caption(source: UtteranceSource, text: string, ttlMs: number, kind: Utterance['kind'] = 'speech') {
+    if (mode.value === 'hidden' || (mode.value === 'panel' && !panelVisible.value)) return;
+    stopUtterance();
+    const line: Utterance = { utteranceId: newId(), profileId: settings.value.character, sceneEpoch: epoch,
+      source, caption: text, kind, ttlMs, voice: false };
+    if (playingGame()) line.corner = settings.value.speech_corner ?? 'top_left';
+    const deadline = sceneNow() + ttlMs;
+    utterance.value = line;
+    utteranceTimer = setTimeout(() => stopUtterance(line.utteranceId), ttlMs);
+    if ((mode.value === 'observe' || mode.value === 'desktop') && overlayState.value) {
+      void publishOverlay(overlayState.value).then(() => {
+        const remaining = Math.floor(deadline - sceneNow());
+        if (utterance.value !== line || remaining < 3000) return;
+        return ipc.publishUtterance({ ...line, ttlMs: remaining });
+      }).catch(() => undefined);
+    }
+  }
+
+  function matchReaction(event: MatchEvent | undefined, at: number) {
+    if (event?.status !== 'recorded' || !event.event_id || !event.outcome || settings.value.character !== 'yoruichi') return;
+    const selected = utterancePolicy.match({ id: event.event_id, receivedAt: at, outcome: event.outcome }, sceneNow(), {
+      initiative: policy.value.initiative, speech: settings.value.speech_mode === 'speech', game: playingGame(),
+      allowGame: settings.value.speech_game === true, quiet: settings.value.speech_quiet === true,
+      restrained: cooler.value || restrainedMood.value,
+      busy: Boolean(active.value || captureBusy.value || pendingCrop.value || prompt.value || chat.value.draft.trim()
+        || mode.value === 'hidden' || mode.value === 'panel' && !panelVisible.value),
+    });
+    if (!selected) return;
+    animate(selected.gesture);
+    if ('caption' in selected && selected.caption) caption({ kind: 'match', eventId: event.event_id }, selected.caption, 4500);
+  }
+
+  function previewUtterance() {
+    if (!profile.value || active.value || captureBusy.value || pendingCrop.value || settings.value.speech_quiet) return;
+    animate('wave');
+    if (settings.value.speech_mode === 'speech') {
+      caption({ kind: 'preview', eventId: newId() }, 'Какой ход ты бы повторил?', 4500);
+    }
+  }
+
+  function scheduleThought(task: Run) {
+    clearTimeout(thoughtTimer);
+    thoughtTimer = setTimeout(() => {
+      if (active.value?.id !== task.id || task.stopping || task.finished || task.publicTurn.first !== null
+          || task.character !== settings.value.character || settings.value.speech_mode !== 'speech' || settings.value.speech_quiet
+          || settings.value.speech_thoughts === false || waiting.value === 'still' || reducedMotion.value || !sceneMotion.value
+          || playingGame() && !settings.value.speech_game) return;
+      caption({ kind: 'thought', requestId: task.id }, 'Хм…', 4200, 'thought');
+    }, Math.max(0, task.started + 12_000 - sceneNow()));
+  }
+
+  function removeThought(requestId: string) {
+    clearTimeout(thoughtTimer);
+    const line = utterance.value;
+    if (line?.source.kind === 'thought' && line.source.requestId === requestId) stopUtterance(line.utteranceId);
+  }
 
   function sampleAnimation(now = sceneNow()) {
     clearTimeout(animationTimer);
@@ -174,6 +249,7 @@ export function useDesktop() {
   }
 
   function resetAnimationScene() {
+    stopUtterance();
     epoch = director.reset();
     const run = active.value;
     if (run?.character === settings.value.character && !run.stopping && !run.finished) {
@@ -189,9 +265,8 @@ export function useDesktop() {
 
   function gesture(action: Gesture) {
     if (!gesturesEnabled.value || !gesturesAvailable.value) return;
-    if (restrainedMood.value || (policy.value.touch === 'reserved' && (action === 'joy' || action === 'shy'))) animate('think');
-    else if (policy.value.touch === 'friendly' && action === 'joy') animate('wave');
-    else animate(action);
+    const reaction = touchReaction(action, policy.value.touch, restrainedMood.value);
+    if (reaction) animate(reaction);
   }
 
   function setGesturesEnabled(enabled: boolean) {
@@ -489,7 +564,15 @@ export function useDesktop() {
   }
 
   function setChatMode(next: ChatMode) {
-    if (!active.value && !preparing.value && !clearing.value && !sceneBusy.value) chat.value.mode = next;
+    if (active.value || preparing.value || clearing.value || sceneBusy.value) return;
+    chat.value.mode = next;
+    if (playingGame() && !chat.value.match) {
+      const current = chat.value;
+      const id = settings.value.character;
+      void ipc.companionMatch(id, current.id, 'current').then((state) => {
+        if (current === chat.value && !current.match && !sceneBusy.value) current.match = state.match;
+      }).catch(() => undefined);
+    }
   }
 
   async function setScenario(scenario?: Scenario) {
@@ -499,33 +582,83 @@ export function useDesktop() {
   async function reportOutcome(outcome: MatchOutcome) {
     const conversation = chat.value;
     const characterId = settings.value.character;
-    if (sceneBusy.value || active.value || clearing.value || preparing.value || conversation.match?.confirmed ||
-        (conversation.match && conversation.match.outcome !== outcome)) return;
-    const match = conversation.match ?? { id: newId(), outcome, confirmed: false };
-    conversation.match = match;
+    if (!profile.value || sceneBusy.value || clearing.value || preparing.value) return;
+    const operation = conversation.matchOperation?.outcome === outcome ? conversation.matchOperation : { id: newId(), outcome };
+    conversation.matchOperation = operation;
+    const at = sceneNow();
     sceneBusy.value = true;
     try {
-      applyCompanion(characterId, await ipc.reportScene(characterId, conversation.id, match.id, outcome));
-      conversation.match = { ...match, confirmed: true };
+      const result = await ipc.reportScene(characterId, conversation.id, operation.id, outcome, conversation.match?.id);
+      applyCompanion(characterId, result);
+      conversation.match = result.match;
+      conversation.matchOperation = undefined;
+      if (conversation !== chat.value) return;
+      if (result.match_event?.status === 'conflict') announce('У этого матча уже другой итог. Чтобы отметить новый исход, выбери «Следующий матч».');
+      if (result.match_event?.status === 'stale') announce('Матч уже сменился. Проверь текущий матч перед отметкой.');
+      matchReaction(result.match_event, at);
     } catch (error) {
       announce(errorText(error));
     } finally { sceneBusy.value = false; }
+  }
+
+  async function nextMatch() {
+    const conversation = chat.value;
+    const characterId = settings.value.character;
+    if (!profile.value || active.value || sceneBusy.value || clearing.value || preparing.value) return;
+    sceneBusy.value = true;
+    const operationId = conversation.nextMatchOperation ??= newId();
+    try {
+      const state = await ipc.companionMatch(characterId, conversation.id, 'next', operationId);
+      if (conversation !== chat.value) return;
+      applyCompanion(characterId, state);
+      conversation.match = state.match;
+      conversation.matchOperation = conversation.nextMatchOperation = undefined;
+      stopUtterance();
+    } catch (error) { announce(errorText(error)); }
+    finally { sceneBusy.value = false; }
+  }
+
+  function desktopAction(action: DesktopAction) {
+    if (action === 'victory' || action === 'defeat') void reportOutcome(action === 'victory' ? 'win' : 'loss');
+    else if (action === 'next_match') void nextMatch();
+    else if (action === 'quiet') {
+      stopUtterance();
+      void updateSettings({ speech_quiet: !settings.value.speech_quiet });
+    } else if (action === 'stop_utterance') {
+      clearTimeout(thoughtTimer);
+      stopUtterance();
+    }
+    else if (action === 'stop_answer') void stop();
   }
 
   function startCompare() {
     chat.value.draft = compareExample;
     chat.value.compareDraft = compareExample;
     chat.value.relatedAnswerId = undefined;
+    chat.value.discussChoice = chat.value.missingAdvice = undefined;
   }
 
   function replyTo(item: Exchange) {
     if (item.state === 'complete' && item.canReplyToAdvice && chat.value.exchanges.includes(item)) {
       chat.value.relatedAnswerId = item.id;
       chat.value.compareDraft = undefined;
+      chat.value.discussChoice = chat.value.missingAdvice = undefined;
     }
   }
 
-  async function submit(sendAsIs = false) {
+  function discussChoice() {
+    if (active.value || preparing.value || clearing.value) return;
+    chat.value.discussChoice = true;
+    chat.value.relatedAnswerId = chat.value.compareDraft = undefined;
+    chat.value.missingAdvice = undefined;
+  }
+
+  function retryAsNew() {
+    chat.value.relatedAnswerId = chat.value.missingAdvice = undefined;
+    void submit();
+  }
+
+  async function submit(sendAsIs = false, returnToOverlay = false) {
     const characterId = settings.value.character;
     const conversation = conversations[characterId];
     const question = conversation.draft.trim();
@@ -534,6 +667,10 @@ export function useDesktop() {
         || inputBusy.value || profileBusy.value || sceneBusy.value || captureBusy.value) return;
     preparing.value = true;
     try {
+      if (returnToOverlay && !modelId) {
+        conversation.notice = 'Для комментария к фрагментам нужна локальная модель. Фрагменты сохранены.';
+        return;
+      }
       let choice: 'images' | 'text' | 'cancel' = 'text';
       if (conversation.attachments.length && modelId) choice = await approveImages(modelId);
       else if (conversation.attachments.length) {
@@ -541,13 +678,14 @@ export function useDesktop() {
           text: 'Чтобы разобрать фрагменты, выбери модель. Снимки останутся в черновике.', accept: 'Отправить текст' });
         if (answer !== 'accept') choice = 'cancel';
       }
-      if (choice !== 'cancel' && conversation === chat.value) {
-        void runChat(characterId, conversation, question, modelId, choice === 'images', sendAsIs);
+      if (choice !== 'cancel' && conversation === chat.value && (!returnToOverlay || choice === 'images')) {
+        void runChat(characterId, conversation, question, modelId, choice === 'images', sendAsIs, returnToOverlay);
       }
     } finally { preparing.value = false; }
   }
 
-  async function runChat(characterId: CharacterId, conversation: Conversation, question: string, modelId: string, withImages: boolean, sendAsIs: boolean) {
+  async function runChat(characterId: CharacterId, conversation: Conversation, question: string, modelId: string,
+    withImages: boolean, sendAsIs: boolean, returnToOverlay: boolean) {
     const id = newId();
     const attachments = withImages ? conversation.attachments : [];
     const messages = buildMessages(conversation.exchanges, question);
@@ -561,13 +699,17 @@ export function useDesktop() {
     let local = false;
     let notice = '';
     let failure = '';
+    let sceneResult: MatchEvent | undefined;
+    let returned: Promise<Mode | undefined> | undefined;
     let receivedTerminal: (() => void) | undefined;
     const terminalEvent = new Promise<void>((resolve) => { receivedTerminal = resolve; });
-    if (characterId === settings.value.character) clearGreeting();
+    if (characterId === settings.value.character) { clearGreeting(); stopUtterance(); }
     active.value = { id, character: characterId, stopping: false, finished: false, started: start, kind,
       publicTurn: { first: null, last: null, pointed: false } };
     if (characterId === settings.value.character && director.begin(epoch, id, start, undefined, kind)) sampleAnimation(start);
+    scheduleThought(active.value);
     conversation.notice = '';
+    conversation.missingAdvice = undefined;
     conversation.draft = '';
     conversation.bypass = false;
     if (withImages) conversation.attachments = [];
@@ -578,11 +720,17 @@ export function useDesktop() {
         images: attachments.map(({ url }) => url), thread_id: conversation.id, mode: conversation.mode,
         scenario: conversation.scenario,
         related_answer_id: conversation.relatedAnswerId,
+        match_id: conversation.match?.id,
+        discuss_choice: conversation.discussChoice,
+        return_to_overlay: returnToOverlay || undefined,
         send_as_is: sendAsIs,
         compare_shortcut: !sendAsIs && conversation.compareDraft === question,
       }, (event) => {
         const task = active.value;
         if (terminal || task?.id !== id || event.request_id !== id) return;
+        if (event.accepted && returnToOverlay && !returned && !task.stopping && conversation === chat.value) {
+          returned = setMode(lastOverlayMode);
+        }
         if (event.local || event.notice !== undefined) {
           local = true;
           notice = event.notice ?? notice;
@@ -599,6 +747,7 @@ export function useDesktop() {
           item.answer += event.delta;
           if (!local && event.delta.trim()) {
             const now = sceneNow();
+            if (first === null) removeThought(id);
             first ??= now;
             item.state = 'talking';
             task.publicTurn.first ??= now;
@@ -607,12 +756,15 @@ export function useDesktop() {
           }
         }
         if (event.can_reply_to_advice) item.canReplyToAdvice = true;
+        if (event.match) conversation.match = event.match;
+        if (event.match_event) sceneResult = event.match_event;
         if (event.cancelled || event.error || event.done) {
           terminal = true;
           task.finished = true;
           done = event.done === true && !task.stopping;
           cancelled = event.cancelled === true || task.stopping;
           failure = event.error ?? '';
+          removeThought(id);
           if (director.end(epoch, id, sceneNow(), done ? 'done' : cancelled ? 'cancelled' : 'error')) sampleAnimation();
           streamStatus.value = '';
           receivedTerminal?.();
@@ -628,6 +780,7 @@ export function useDesktop() {
     } catch (error) { failure = errorText(error); }
 
     terminal = true;
+    removeThought(id);
     if (director.end(epoch, id, sceneNow(), 'error')) sampleAnimation();
     streamStatus.value = '';
 
@@ -636,13 +789,14 @@ export function useDesktop() {
       if (!notice && item.answer.trim()) item.state = 'local';
       else conversation.exchanges = conversation.exchanges.filter((entry) => entry !== item);
       conversation.notice = notice;
-      conversation.bypass = true;
-      conversation.draft = question;
+      conversation.bypass = !sceneResult;
+      if (!sceneResult) conversation.draft = question;
       if (withImages) conversation.attachments = attachments;
     } else if (done && item.answer.trim()) {
       item.state = 'complete';
       item.timing = `До первого фрагмента ${intervalSeconds((first ?? start) - start)} · Всего ${intervalSeconds(sceneNow() - start)}`;
       conversation.relatedAnswerId = conversation.compareDraft = undefined;
+      conversation.discussChoice = undefined;
       void refreshProfile(characterId).then(() => {
         if (cooler.value && characterId === settings.value.character) return refreshPolicy(characterId);
       });
@@ -650,9 +804,24 @@ export function useDesktop() {
       item.state = cancelled || stopping ? 'cancelled' : 'error';
       conversation.notice = item.state === 'cancelled' ? 'Ответ остановлен.' : failure || 'Поток оборвался. Повтори запрос.';
       conversation.draft = question;
+      if (conversation.relatedAnswerId && /совет.{0,90}(?:разговор|новый вопрос)/iu.test(failure)) conversation.missingAdvice = true;
       if (withImages) conversation.attachments = attachments;
     }
     if (active.value?.id === id) active.value = undefined;
+    if (returnToOverlay && returned) {
+      const destination = await returned;
+      if (conversation === chat.value && !active.value && (!done || local)
+          && destination && mode.value === destination && destination !== 'panel') {
+        await setMode('panel');
+      }
+    }
+    if (conversation === chat.value && !active.value && done) {
+      const line = !local && returnToOverlay && settings.value.speech_mode === 'speech' && (!playingGame() || settings.value.speech_game)
+        ? replyCaption(item.answer) : null;
+      if (line) caption({ kind: 'reply', requestId: id }, line, 5700);
+      else matchReaction(sceneResult, start);
+      if (sceneResult?.status === 'conflict') announce('У этого матча уже другой итог. Для нового исхода выбери «Следующий матч».');
+    }
     void refreshCompanion(characterId);
     if (failure) void healthCheck();
   }
@@ -661,6 +830,7 @@ export function useDesktop() {
     const task = active.value;
     if (!task || task.stopping || task.finished) return;
     task.stopping = true;
+    removeThought(task.id);
     if (director.end(epoch, task.id, sceneNow(), 'cancelled')) sampleAnimation();
     try { await ipc.stopChat(task.id); }
     catch (error) {
@@ -828,11 +998,13 @@ export function useDesktop() {
     const current = profile.value;
     if (!current) return;
     const avatar = avatarSettings(current);
+    const speechBusy = Boolean(active.value || preparing.value || captureBusy.value || pendingCrop.value
+      || prompt.value || chat.value.draft.trim());
     return { avatar, name: current.name, view: '2d', mood: mood.value, animation: animation.value,
       scale: settings.value.overlay_scale,
       walk: {
-        busy: Boolean(active.value || preparing.value || captureBusy.value || pendingCrop.value || prompt.value
-          || chat.value.draft.trim() || walkMenuOpen.value || chat.value.mode === 'game'),
+        busy: speechBusy || walkMenuOpen.value || chat.value.mode === 'game',
+        speech_busy: speechBusy,
         reduced: reducedMotion.value || !current.motion,
         quiet: cooler.value || restrainedMood.value || chat.value.mode === 'defeat',
         touch: current.overlay_touch ? policy.value.touch : 'off',
@@ -840,6 +1012,9 @@ export function useDesktop() {
         walk_auto: current.walk_auto === true,
         walk_pinned: current.walk_pinned === true,
         walk_home: current.walk_home ?? null,
+        pinned_anchor: current.pinned_anchor ?? null,
+        idle_activities: current.idle_activities === true,
+        idle_sleep: current.idle_sleep === true,
         walk_obstacles: current.walk_obstacles ?? [],
         walk_weights: current.walk_weights ?? { idle: 55, activity: 25, walk: 20 },
         overlay_drag: current.overlay_drag !== false,
@@ -856,7 +1031,9 @@ export function useDesktop() {
 
   function handleMode(event: ModeEvent) {
     modeEventVersion++;
+    if (event.mode !== mode.value) stopUtterance();
     mode.value = event.mode;
+    if (event.mode === 'observe' || event.mode === 'desktop') lastOverlayMode = event.mode;
     if (event.detail) announce(event.detail);
   }
 
@@ -875,8 +1052,8 @@ export function useDesktop() {
   async function walkAction(action: WalkAction) {
     const current = profile.value;
     if (!current) return;
-    if (action === 'pin' || action === 'auto') {
-      await saveProfile(current.id, action === 'pin' ? { walk_pinned: !current.walk_pinned } : { walk_auto: !current.walk_auto });
+    if (action === 'auto') {
+      await saveProfile(current.id, { walk_auto: !current.walk_auto });
       return;
     }
     try {
@@ -926,6 +1103,11 @@ export function useDesktop() {
   watch(overlayState, (state) => {
     if (state) void publishOverlay(state).catch(() => undefined);
   });
+  watch([() => settings.value.speech_quiet, () => settings.value.speech_mode, captureBusy, panelVisible,
+    playingGame, () => settings.value.speech_game],
+    ([quiet, display, capturing, panelShown, game, allowGame]) => {
+      if (quiet || display !== 'speech' || capturing || mode.value === 'panel' && !panelShown || game && !allowGame) stopUtterance();
+    }, { flush: 'sync' });
 
   function updateVisibility() { panelVisible.value = !document.hidden; }
   function updateMotionPreference(event: MediaQueryListEvent) { reducedMotion.value = event.matches; }
@@ -941,6 +1123,10 @@ export function useDesktop() {
     void ipc.onService(() => void healthCheck()).then((listener) => {
       if (disposed) listener();
       else serviceListener = listener;
+    }).catch(() => undefined);
+    void ipc.onDesktopAction(desktopAction).then((listener) => {
+      if (disposed) listener();
+      else desktopActionListener = listener;
     }).catch(() => undefined);
     void ipc.onWalkProfile((characterId, changes) => {
       if (disposed || characterId !== settings.value.character || !profiles[characterId]) return;
@@ -965,19 +1151,23 @@ export function useDesktop() {
     invalidateImages();
     modeListener?.();
     serviceListener?.();
+    desktopActionListener?.();
     walkProfileListener?.();
     document.removeEventListener('visibilitychange', updateVisibility);
     motionPreference.removeEventListener('change', updateMotionPreference);
     clearInterval(heartbeat);
     clearGreeting();
     clearTimeout(animationTimer);
+    clearTimeout(thoughtTimer);
+    stopUtterance();
     answerPrompt('cancel');
   });
 
   return {
     cast, profiles, profile, companion, character, chat, settings, diagnostics, mode, models, model, modelError, serviceError, actionError, vision,
     active, loading, modelBusy, captureBusy, profileBusy, sceneBusy, preparing, inputBusy, clearing, greetingText, mood, animation, pendingCrop, prompt,
-    cooler, gesturesAvailable, gesturesEnabled, setGesturesEnabled, gesture, setPreviewLook, streamStatus,
+    cooler, gesturesAvailable, gesturesEnabled, setGesturesEnabled, gesture, setPreviewLook, streamStatus, utterance,
+    previewUtterance, stopUtterance, nextMatch, discussChoice, retryAsNew,
     scenePack, packageView, sceneAnimated, availableFramings, effectiveFraming, preferredFraming, setFraming,
     answerPrompt, ask, announce, initialize, getDiagnostics, loadModels, choose, greet, point, submit, stop, clearChat, saveProfile,
     setChatMode, setScenario, reportOutcome, startCompare, replyTo, giveFeedback, resetRelationship, personaUpdated,

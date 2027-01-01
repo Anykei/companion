@@ -16,6 +16,7 @@ export function sceneNow() {
 export function createDirector() {
   let epoch = 0, serial = 0, previous = "", previousAt = 0;
   let turn, gesture, transition, sound;
+  const spoken = new Set();
   let cooldown = 0, hidden = false, reduced = false, quiet = false;
   let waiting = "expressive", effects = true;
 
@@ -24,6 +25,7 @@ export function createDirector() {
     serial++;
     previous = "";
     turn = gesture = transition = sound = undefined;
+    spoken.clear();
     cooldown = 0;
     return epoch;
   }
@@ -42,6 +44,7 @@ export function createDirector() {
     hidden = hide;
     reduced = reduce;
     quiet = calm;
+    if (hidden || reduced) stopSpeech();
     waiting = wait;
     effects = fx;
   }
@@ -51,7 +54,8 @@ export function createDirector() {
     turn = { id, start: time, first: null, last: null, pointed: false, ...restored,
       series: kind === "compare" ? "think.compare" : "think.reflect", resumed: Boolean(restored),
       accentAt: 0, accentUntil: 0, lastAccent: restored?.pointed ? Infinity : -Infinity, accentCount: 0 };
-    gesture = transition = sound = undefined;
+    gesture = transition = undefined;
+    stopSpeech();
     return true;
   }
 
@@ -80,7 +84,7 @@ export function createDirector() {
     if (version !== epoch || turn?.id !== id) return false;
     const finished = turn;
     turn = gesture = transition = undefined;
-    if (outcome !== "done") sound = undefined;
+    if (outcome !== "done") stopSpeech();
     if (Number.isFinite(time) && !hidden && !reduced) {
       if (finished.first === null && time - finished.start >= thinkAt && waiting !== "still") {
         transition = { action: finished.series, phase: "out", at: time, until: time + 850, legacy: "idle" };
@@ -91,17 +95,28 @@ export function createDirector() {
     return true;
   }
 
-  function audio(version, id, time, playing) {
-    if (version !== epoch || !Number.isFinite(time)) return false;
-    if (playing && turn?.id === id && !sound) {
-      sound = { id, at: time };
-      return true;
-    }
-    if (!playing && sound?.id === id) {
-      sound = undefined;
-      return true;
-    }
-    return false;
+  function queueSpeech(ticket) {
+    if (ticket.epoch !== epoch || !ticket.profileId || !ticket.utteranceId || hidden || reduced
+        || sound || spoken.has(ticket.utteranceId)) return false;
+    spoken.add(ticket.utteranceId);
+    if (spoken.size > 128) spoken.delete(spoken.values().next().value);
+    sound = { ...ticket, state: "queued", at: -Infinity };
+    return true;
+  }
+
+  function stopSpeech() { sound = undefined; }
+
+  function speechPlayback({ epoch: version, profileId, utteranceId, state, time }) {
+    if (version !== epoch || !sound || sound.profileId !== profileId || sound.utteranceId !== utteranceId
+        || !Number.isFinite(time) || time < sound.at || hidden || reduced) return false;
+    if (state === "started" && sound.state === "queued" || state === "resumed" && sound.state === "paused") {
+      sound = { ...sound, state: "playing", at: time };
+    } else if (state === "paused" && sound.state === "playing") {
+      sound = { ...sound, state: "paused", at: time };
+    } else if (["ended", "failed", "cancelled"].includes(state)) {
+      stopSpeech();
+    } else return false;
+    return true;
   }
 
   function touch(version, time, clip, duration) {
@@ -132,7 +147,7 @@ export function createDirector() {
     if (hidden || reduced) {
       action = phase = null;
       clip = hidden ? "off" : "still";
-    } else if (sound) {
+    } else if (sound?.state === "playing") {
       set({ action: "talk", phase: "hold", legacy: "talk", at: sound.at });
     } else if (gesture || transition) {
       set(gesture ?? transition);
@@ -164,7 +179,7 @@ export function createDirector() {
       }
     }
 
-    const requestId = turn?.id ?? sound?.id ?? null;
+    const requestId = turn?.id ?? (sound?.state === "playing" ? sound.utteranceId : null);
     const key = JSON.stringify([epoch, requestId, action, phase, clip, stampMs]);
     const changed = key !== previous;
     if (changed) {
@@ -176,5 +191,5 @@ export function createDirector() {
       changed, nextAt, pointed: turn?.pointed ?? false };
   }
 
-  return { reset, display, begin, data, end, audio, touch, cancelTouch, sample };
+  return { reset, display, begin, data, end, queueSpeech, speechPlayback, stopSpeech, touch, cancelTouch, sample };
 }

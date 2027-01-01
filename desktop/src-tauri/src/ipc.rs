@@ -60,6 +60,8 @@ pub struct ChatRequest {
     thread_id: Option<String>,
     related_answer_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    match_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     scenario: Option<String>,
@@ -67,6 +69,10 @@ pub struct ChatRequest {
     send_as_is: bool,
     #[serde(default)]
     compare_shortcut: bool,
+    #[serde(default)]
+    discuss_choice: bool,
+    #[serde(default)]
+    return_to_overlay: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -112,6 +118,14 @@ pub struct ChatEvent {
     mood: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     can_reply_to_advice: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    advice_task_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    r#match: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    match_event: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accepted: Option<bool>,
 }
 
 impl ChatEvent {
@@ -128,6 +142,10 @@ impl ChatEvent {
             policy: None,
             mood: None,
             can_reply_to_advice: None,
+            advice_task_id: None,
+            r#match: None,
+            match_event: None,
+            accepted: None,
         }
     }
 
@@ -149,6 +167,7 @@ impl ChatEvent {
                 self.done == Some(true),
                 self.cancelled == Some(true),
                 self.error.is_some(),
+                self.accepted == Some(true),
             ]
             .into_iter()
             .filter(|part| *part)
@@ -156,8 +175,11 @@ impl ChatEvent {
                 == 1
             && self.done != Some(false)
             && self.cancelled != Some(false)
+            && self.accepted != Some(false)
+            && self.advice_task_id.as_ref().is_none_or(|id| uuid(id).is_ok())
             && (self.done == Some(true) || (self.local.is_none() && self.notice.is_none()
-                && self.cooler_left.is_none() && self.policy.is_none() && self.can_reply_to_advice.is_none()))
+                && self.cooler_left.is_none() && self.policy.is_none() && self.can_reply_to_advice.is_none()
+                && self.advice_task_id.is_none() && self.r#match.is_none() && self.match_event.is_none()))
     }
 }
 
@@ -366,11 +388,27 @@ pub async fn update_companion_memory(
 #[tauri::command]
 pub async fn report_companion_scene(
     service: State<'_, Service>, character: Character, thread_id: String, operation_id: String, outcome: String,
+    match_id: Option<String>,
 ) -> Result<Value, String> {
     uuid(&thread_id)?;
     uuid(&operation_id)?;
+    if let Some(id) = &match_id { uuid(id)?; }
     service.connection().await?.json(Method::POST, &format!("/api/companions/{}/scene", character.id()),
-        &[], Some(&json!({"thread_id": thread_id, "operation_id": operation_id, "outcome": outcome}))).await
+        &[], Some(&json!({"thread_id": thread_id, "operation_id": operation_id, "outcome": outcome, "match_id": match_id}))).await
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchAction { Current, Next }
+
+#[tauri::command]
+pub async fn companion_match(
+    service: State<'_, Service>, character: Character, thread_id: String, action: MatchAction, operation_id: Option<String>,
+) -> Result<Value, String> {
+    uuid(&thread_id)?;
+    if let Some(id) = &operation_id { uuid(id)?; }
+    service.connection().await?.json(Method::POST, &format!("/api/companions/{}/match", character.id()),
+        &[], Some(&json!({"thread_id": thread_id, "operation_id": operation_id, "action": action}))).await
 }
 
 #[tauri::command]
@@ -458,7 +496,7 @@ async fn forward_chat(
     request: &ChatRequest,
     on_event: &Channel<ChatEvent>,
 ) -> Result<ChatEvent, String> {
-    for id in [&request.thread_id, &request.related_answer_id].into_iter().flatten() {
+    for id in [&request.thread_id, &request.related_answer_id, &request.match_id].into_iter().flatten() {
         uuid(id)?;
     }
     if request.messages.len() > 13
@@ -476,7 +514,7 @@ async fn forward_chat(
     while let Some(chunk) = response.chunk().await.map_err(|_| BROKEN_STREAM)? {
         let terminal = decoder.push(&chunk, |line| {
             let event: ChatEvent = serde_json::from_slice(line).map_err(|_| INVALID_STREAM)?;
-            if !event.valid(&request.request_id) {
+            if !event.valid(&request.request_id) || (event.accepted == Some(true) && !request.return_to_overlay) {
                 return Err(INVALID_STREAM);
             }
             if event.terminal() {

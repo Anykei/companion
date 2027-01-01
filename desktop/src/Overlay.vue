@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { invoke } from '@tauri-apps/api/core';
-import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Avatar from './Avatar.vue';
 import { ipc } from './ipc';
 import type { Mode, OverlayState } from './types';
+import type { Silhouette } from './silhouette';
 import { useOverlayWalk } from './useOverlayWalk';
 
 const state = ref<OverlayState>();
@@ -15,6 +16,8 @@ let disposed = false;
 let receivedState = false;
 let receivedMode = false;
 const listeners: Array<() => void> = [];
+let lastShown: Silhouette | undefined;
+let anchorKey = '';
 
 function render(next: OverlayState) {
   state.value = next;
@@ -24,9 +27,42 @@ function render(next: OverlayState) {
 function published(next: OverlayState) { receivedState = true; render(next); }
 function visibility() { visible.value = document.visibilityState === 'visible'; }
 
+watch([mode, visible, () => state.value?.avatar.id, () => state.value?.animation?.epoch], () => {
+  anchorKey = '';
+  lastShown = undefined;
+});
+
+function sendAnchor() {
+  const scene = state.value;
+  if (!scene || !lastShown || !visible.value || (mode.value !== 'desktop' && mode.value !== 'observe')) return;
+  const { speech, face } = lastShown;
+  const anchor = { profileId: scene.avatar.id, sceneEpoch: scene.animation?.epoch ?? 0, speech, face,
+    carrying: mode.value === 'desktop' && walk.isCarrying() };
+  const key = JSON.stringify(anchor);
+  if (key === anchorKey) return;
+  anchorKey = key;
+  void ipc.presentUtteranceAnchor(anchor).catch(() => undefined);
+}
+
+function presented(shown: Silhouette) {
+  lastShown = shown;
+  walk.present(shown);
+  sendAnchor();
+}
+
 function press(event: PointerEvent) {
   const hit = avatar.value?.silhouetteHit(event.clientX, event.clientY);
   if (hit) walk.press(event, hit);
+}
+
+function move(event: PointerEvent) {
+  walk.move(event);
+  sendAnchor();
+}
+
+function release(event: PointerEvent, cancelled = false) {
+  void walk.release(event, cancelled);
+  sendAnchor();
 }
 
 function popup(event: MouseEvent) {
@@ -72,14 +108,14 @@ onBeforeUnmount(() => {
 <template>
   <main v-if="(mode === 'observe' || mode === 'desktop') && visible && state?.avatar" class="overlay"
     :class="{ 'overlay--desktop': mode === 'desktop' }" :inert="mode === 'observe' ? true : undefined"
-    @pointerdown="press" @pointermove="walk.move" @pointerup="walk.release($event)"
-    @pointercancel="walk.release($event, true)" @lostpointercapture="walk.release($event, true)"
+    @pointerdown="press" @pointermove="move" @pointerup="release($event)"
+    @pointercancel="release($event, true)" @lostpointercapture="release($event, true)"
     @contextmenu.prevent="popup">
-    <div class="overlay-stage" :style="{ '--avatar-scale': mode === 'desktop' ? Math.min(1, state.scale) : state.scale }">
+    <div class="overlay-stage">
       <Avatar ref="avatar" :settings="state.avatar" :name="state.name" view="2d" :mood="state.mood"
         :animation="walk.localAnimation.value ?? state.animation" :effects="false"
         :native-silhouette="mode === 'desktop'" :frame-override="mode === 'desktop' ? walk.sample : undefined"
-        @present="walk.present" />
+        overlay-geometry @present="presented" />
     </div>
   </main>
 </template>
@@ -88,5 +124,5 @@ onBeforeUnmount(() => {
 :root, body, #app, .overlay { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
 .overlay { position: relative; pointer-events: none; }
 .overlay--desktop { pointer-events: auto; touch-action: none; user-select: none; }
-.overlay-stage { position: absolute; inset: 0; transform: scale(var(--avatar-scale, 1)); transform-origin: center bottom; }
+.overlay-stage { position: absolute; inset: 0; }
 </style>

@@ -19,9 +19,24 @@ export interface FrameDrawing {
 export interface Silhouette {
   layout: CanvasLayout;
   base: Point;
+  speech: ScreenPoint;
+  face?: ScreenPoint;
   mask: SilhouetteRect[];
   frame: FrameDrawing;
   still: boolean;
+}
+
+export function windowPoint(layout: CanvasLayout, [x, y]: Point): ScreenPoint {
+  return { x: layout.x + x * layout.scale, y: layout.y + y * layout.scale };
+}
+
+export function silhouetteTop(mask: readonly SilhouetteRect[]): ScreenPoint | undefined {
+  if (!mask.length) return undefined;
+  const top = Math.min(...mask.map((rect) => rect[1]));
+  const firstRows = mask.filter((rect) => rect[1] <= top + 8);
+  const left = Math.min(...firstRows.map((rect) => rect[0]));
+  const right = Math.max(...firstRows.map((rect) => rect[0] + rect[2]));
+  return { x: (left + right) / 2, y: top };
 }
 
 export function canvasLayout(rect: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>,

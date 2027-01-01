@@ -26,6 +26,10 @@ watch(() => props.settings.shortcut, (value) => { combination.value = value; });
           <input type="range" min="0.5" max="2" step="0.05" :value="settings.overlay_scale"
             @change="emit('scale', ($event.target as HTMLInputElement).valueAsNumber)" />
         </label>
+        <p v-if="diagnostics?.overlay?.scale_limit !== undefined
+          && diagnostics.overlay.scale_limit + 0.005 < settings.overlay_scale" class="subtle" role="status">
+          На текущем мониторе героиня помещается при масштабе {{ Math.round(diagnostics.overlay.scale_limit * 100) }}%.
+        </p>
         <div class="inline-controls">
           <button v-for="(mark, direction) in { left: '←', up: '↑', down: '↓', right: '→' }" :key="direction" class="quiet" type="button"
             :aria-label="`Переместить ${ { left: 'влево', up: 'вверх', down: 'вниз', right: 'вправо' }[direction] }`"
