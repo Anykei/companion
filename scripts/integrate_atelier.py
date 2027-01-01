@@ -3,6 +3,7 @@
 import argparse
 import csv
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -37,6 +38,16 @@ REVISION = re.compile(r'[0-9a-f]{40}')
 
 def sha(data):
     return hashlib.sha256(data).hexdigest() if data is not None else None
+
+
+def sha_file(file):
+    with file.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def pack_stamp(root):
+    files = tree_files(root / 'web/atelier/packs')
+    return sha(encode({name: sha_file(file) for name, file in files.items()}, canonical=True))
 
 
 def decode(raw):
@@ -139,32 +150,43 @@ def read_delivery(source):
     sums = files.get('SHA256SUMS')
     if sums is None:
         raise ValueError('Missing SHA256SUMS')
-    signed = set()
+    signed = {}
     for line in sums.read_text(encoding='utf-8-sig').splitlines():
         digest, separator, name = line[:64].lower(), line[64:66], line[66:].removeprefix('./')
         relative_path(name)
         if separator not in ('  ', ' *') or not HASH.fullmatch(digest) or name in signed or name not in files:
             raise ValueError(f'Invalid checksum row: {line}')
-        if sha(files[name].read_bytes()) != digest:
+        if sha_file(files[name]) != digest:
             raise ValueError(f'Checksum mismatch: {name}')
-        signed.add(name)
+        signed[name] = digest
+
+    @lru_cache(maxsize=None)
+    def verified(name):
+        path = files.get(name)
+        if path is None or name not in signed:
+            return None
+        data = read_file(source, name)
+        if sha(data) != signed[name]:
+            raise ValueError(f'Delivery changed after checksum verification: {name}')
+        return data
+
     revision_name = next((name for name in ('qa/base.sha', 'qa/base-sha.txt', 'BASE_SHA', 'BASE_SHA.txt')
                           if name in signed), None)
     changes = next((name for name in ('qa/changes.md', 'qa/changes.txt', 'CHANGES.md', 'CHANGELOG.md')
                     if name in signed), None)
-    if not revision_name or not changes or not files[changes].read_bytes().strip() or WORKLIST not in signed:
+    if not revision_name or not changes or not verified(changes).strip() or WORKLIST not in signed:
         raise ValueError('Expected signed base SHA, change list and qa/worklist.csv')
-    base = files[revision_name].read_text(encoding='utf-8-sig').strip().lower()
+    base = verified(revision_name).decode('utf-8-sig').strip().lower()
     if not REVISION.fullmatch(base) or git('cat-file', '-t', base).strip() != b'commit':
         raise ValueError('The artist base must be an available full Git commit SHA')
-    with files[WORKLIST].open(encoding='utf-8-sig', newline='') as stream:
+    with io.StringIO(verified(WORKLIST).decode('utf-8-sig'), newline='') as stream:
         rows = {}
         for row in csv.DictReader(stream, delimiter=';'):
             key = '/'.join(row[field] for field in ('lookId', 'view', 'action', 'variant', 'phase'))
             if key in rows:
                 raise ValueError(f'Duplicate worklist key {key}')
             rows[key] = row
-    return base, {name: files[name] for name in signed}, rows
+    return base, verified, rows
 
 
 def clip_images(key, clip):
@@ -223,8 +245,9 @@ def table_changes(records, updates):
 
 
 def plan_delivery(source, selected, report, live):
-    base, signed, rows = read_delivery(source)
+    base, verified, rows = read_delivery(source)
     report['artistBase'] = base
+    original_handoffs = decode(base_file(base, HANDOFFS) or b'{"clips":{}}')['clips']
     records = tables(live)
     table_edits = {path: {} for path in records}
     documents = {look: decode(live(manifest_path(look))) for look in LOOKS}
@@ -235,12 +258,12 @@ def plan_delivery(source, selected, report, live):
         lot, look, *_ = unit.split('/')
         path = manifest_path(look)
         original = base_file(base, path)
-        delivery = signed.get('runtime/' + path)
+        delivery = verified('runtime/' + path)
         if not original or not delivery:
             report['missing'].append(unit)
             continue
         old = manifest_clips(look, decode(original))
-        incoming = manifest_clips(look, decode(delivery.read_bytes()))
+        incoming = manifest_clips(look, decode(delivery))
         prefix = f'{PACK}looks/{look}/'
         for spec in contract.UNITS[unit]:
             key = spec['key']
@@ -251,8 +274,8 @@ def plan_delivery(source, selected, report, live):
                 continue
 
             def artist(path):
-                image = signed.get('runtime/' + path)
-                return image.read_bytes() if image else base_file(base, path)
+                image = verified('runtime/' + path)
+                return image if image is not None else base_file(base, path)
 
             def footprint(clip, loader):
                 return clip, {name: sha(loader(prefix + name)) for name in clip_images(key, clip)}
@@ -283,16 +306,15 @@ def plan_delivery(source, selected, report, live):
                 full_key = f'yoruichi/{key}'
                 existing = records[HANDOFFS].get(full_key)
                 digest = sha(encode(picked, canonical=True))
-                if key in report['retained'] and existing:
-                    time = str(existing['handoffMs'])
+                if key in report['retained']:
+                    time = str(existing['handoffMs']) if existing else ''
                 if not contract.valid_handoff(time, picked['source']['frames']):
                     report['missing'].append(f'{key}: handoffMs must be inside the clip at an exposure boundary')
                 else:
                     value = {'handoffMs': int(time), 'clipSha256': digest, 'images': images}
-                    if existing and existing['clipSha256'] == digest and existing['images'] == images and existing != value:
-                        report['conflicts'].append(f'{key}: different handoffMs for identical art')
-                    elif value != existing:
-                        table_edits[HANDOFFS][full_key] = value
+                    choice = merge_value(f'{key} handoffMs', original_handoffs.get(full_key), existing, value, report)
+                    if choice != existing:
+                        table_edits[HANDOFFS][full_key] = choice
         keys = [spec['key'] for spec in contract.UNITS[unit]]
         if all(key in active for key in keys) and (unit not in records[DELIVERIES] or any(key in accepted for key in keys)):
             table_edits[DELIVERIES][unit] = {'keys': keys, 'base': base, 'nativeApproved': False}
@@ -396,26 +418,30 @@ def write_file(root, name, data):
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name('.' + path.name + '.' + uuid4().hex)
+    temporary = None
     try:
-        temporary.write_bytes(data)
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.at-', delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(data)
         temporary.replace(path)
     finally:
-        temporary.unlink(missing_ok=True)
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def write_transaction(changes, snapshot):
     for name in changes:
         if read_file(ROOT, name) != snapshot[name]:
             raise ValueError(f'File changed during verification: {name}')
-    written = []
+    started = []
     try:
         for name, data in changes.items():
+            started.append(name)
             write_file(ROOT, name, data)
-            written.append(name)
-    except (OSError, ValueError):
-        for name in reversed(written):
-            write_file(ROOT, name, snapshot[name])
+    except (OSError, ValueError, KeyboardInterrupt):
+        for name in reversed(started):
+            if read_file(ROOT, name) == changes[name]:
+                write_file(ROOT, name, snapshot[name])
         raise
 
 
@@ -509,6 +535,7 @@ def main():
     try:
         with import_lock(directory):
             original_index = live(INDEX)
+            original_pack = pack_stamp(ROOT)
             if args.command == 'rollback':
                 changes = plan_rollback(args.receipt.resolve(), report, live)
                 selected = None
@@ -521,18 +548,26 @@ def main():
             snapshot[INDEX] = original_index
             with tempfile.TemporaryDirectory(prefix='candidate-', dir=directory) as work:
                 repo = new_candidate(Path(work))
+                if pack_stamp(repo) != original_pack:
+                    raise ValueError('The local asset pack changed while the candidate was being copied')
                 for name, data in changes.items():
                     write_file(repo, name, data)
                 validate_candidate(repo, selected if selected is not None else retained_units(repo), report)
-                client = directory / uuid4().hex
+                client = directory / uuid4().hex[:12]
                 shutil.copytree(repo / 'desktop/dist', client / 'client')
                 report['client'] = str(client / 'client')
-                report['playback'] = {unit: ('pending Windows admission' if unit.startswith(('A/', 'B/', 'C1/'))
-                                             else 'eligible with matching runtime pose') for unit in retained_units(repo)}
+                eligibility = {'A': 'requires matching native walk admission',
+                               'B': 'debug edge fixture with matching runtime pose',
+                               'C1': 'debug edge fixture with a compatible transfer pair',
+                               'C2': 'eligible with matching runtime pose'}
+                report['playback'] = {unit: eligibility[unit.split('/')[0]] for unit in retained_units(repo)}
                 if args.command != 'check':
+                    if pack_stamp(ROOT) != original_pack:
+                        raise ValueError('The local asset pack changed during candidate verification')
                     index = read_file(repo, INDEX)
                     if index != snapshot[INDEX]:
                         changes[INDEX] = index
+                    receipt = None
                     if args.command == 'apply' and changes:
                         receipt = client / 'receipt.json'
                         images = {name: [sha(snapshot[name]), sha(value)] for name, value in changes.items()
@@ -544,9 +579,13 @@ def main():
                                        artistBase=report['artistBase'], clips=clips, tables=table_pairs, images=images,
                                        beforeAfter={name: [sha(snapshot[name]), sha(value)] for name, value in changes.items()})
                         write_file(client, receipt.name, encode(payload))
-                        report['receipt'] = str(receipt)
                     write_transaction(changes, snapshot)
+                    if receipt is not None:
+                        report['receipt'] = str(receipt)
             report['ok'] = True
+    except KeyboardInterrupt:
+        report['ok'] = False
+        report['error'] = 'Verification or publishing interrupted'
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         report['ok'] = False
         report['error'] = str(error)

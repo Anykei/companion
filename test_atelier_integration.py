@@ -40,6 +40,11 @@ class AtelierIntegrationTests(TestCase):
             with self.assertRaisesRegex(ValueError, 'Checksum mismatch'):
                 atelier.read_delivery(delivery)
 
+    def test_rejects_paths_that_cannot_be_checked_out_on_windows(self):
+        for path in ('full/Con.png', 'full/COM².png', 'full/still.png ', 'full/name|view.png', 'head\n/still.png'):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                atelier.relative_path(path)
+
     def test_transaction_refuses_a_later_edit_and_restores_an_interrupted_write(self):
         with TemporaryDirectory() as temporary, patch.object(atelier, 'ROOT', Path(temporary)):
             root = Path(temporary)
@@ -61,6 +66,16 @@ class AtelierIntegrationTests(TestCase):
 
             with patch.object(atelier, 'write_file', side_effect=interrupted):
                 with self.assertRaisesRegex(OSError, 'simulated IO failure'):
+                    atelier.write_transaction(changes, before)
+            self.assertTrue(all((root / name).read_bytes() == value for name, value in before.items()))
+
+            def interrupted_after_write(folder, name, data):
+                save(folder, name, data)
+                if name == 'second' and data == b'imported':
+                    raise KeyboardInterrupt()
+
+            with patch.object(atelier, 'write_file', side_effect=interrupted_after_write):
+                with self.assertRaises(KeyboardInterrupt):
                     atelier.write_transaction(changes, before)
             self.assertTrue(all((root / name).read_bytes() == value for name, value in before.items()))
 

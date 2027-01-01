@@ -11,6 +11,9 @@ from PIL import Image, ImageSequence
 ROOT = Path(__file__).resolve().parents[1] / "web" / "atelier" / "packs"
 INDEX = "catalogs.json"
 IMAGE_FORMATS = {".png": "PNG", ".webp": "WEBP"}
+WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
+    f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "123456789¹²³"
+}
 
 
 def unique_fields(pairs):
@@ -35,11 +38,14 @@ def read_json(path):
 
 
 def relative_path(value):
-    if not isinstance(value, str) or not value or any(char in value for char in "\\:%?#"):
+    if not isinstance(value, str) or not value or any(char in value for char in '\\:%?#<>"|*'):
         raise ValueError(f"invalid local asset path {value!r}")
     path = PurePosixPath(value)
     if path.is_absolute() or path.as_posix() != value or ".." in path.parts or not path.parts:
         raise ValueError(f"invalid local asset path {value!r}")
+    if any(part.endswith((".", " ")) or part.split(".", 1)[0].rstrip().upper() in WINDOWS_DEVICES
+           or any(ord(char) < 32 for char in part) for part in path.parts):
+        raise ValueError(f"nonportable local asset path {value!r}")
     return path
 
 
