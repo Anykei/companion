@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from scripts.atelier_archive import pack, restore
@@ -69,6 +70,29 @@ class AtelierArchiveTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no catalogs.json"):
                 restore(destination, archive)
             self.assertEqual(local.read_bytes(), b"draft")
+
+    def test_retries_a_transient_windows_rename_failure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root / "assets.zip"
+            with zipfile.ZipFile(archive, "w") as output:
+                output.writestr("catalogs.json", "{}")
+            failure = PermissionError("test sharing violation")
+            failure.winerror = 32
+            attempts = 0
+            original_rename = Path.rename
+
+            def rename(candidate, destination):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    raise failure
+                return original_rename(candidate, destination)
+
+            with patch.object(Path, "rename", rename), patch("scripts.atelier_archive.sleep"):
+                restore(root / "packs", archive)
+            self.assertEqual(attempts, 2)
+            self.assertEqual((root / "packs" / "catalogs.json").read_text(), "{}")
 
 
 if __name__ == "__main__":

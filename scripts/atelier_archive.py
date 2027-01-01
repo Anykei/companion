@@ -7,6 +7,7 @@ import stat
 import tempfile
 import zipfile
 from pathlib import Path
+from time import sleep
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -114,6 +115,22 @@ def pack(packs, archive):
     print(f"Atelier ZIP: {archive} ({len(names)} files, SHA-256 {digest})")
 
 
+def publish_restored_pack(candidate, packs):
+    for attempt in range(6):
+        try:
+            candidate.rename(packs)
+            return
+        except OSError as error:
+            # Another invocation may have completed while this ZIP was read.
+            if (packs / CATALOG).is_file():
+                return
+            if (attempt == 5 or packs.exists() or packs.is_symlink()
+                    or getattr(error, "winerror", None) not in (5, 32, 33)):
+                raise
+            # Windows scanners sometimes keep a just-written file open briefly.
+            sleep(0.05)
+
+
 def restore(packs, archive):
     if (packs / CATALOG).is_file():
         return
@@ -135,12 +152,7 @@ def restore(packs, archive):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with source.open(member) as content, path.open("xb") as target:
                     shutil.copyfileobj(content, target)
-            try:
-                candidate.rename(packs)
-            except OSError:
-                # Another invocation may have completed while this ZIP was read.
-                if not (packs / CATALOG).is_file():
-                    raise
+            publish_restored_pack(candidate, packs)
     print(f"Restored Atelier assets: {packs} ({len(members)} files)")
 
 
