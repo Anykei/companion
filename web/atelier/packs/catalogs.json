@@ -4,6 +4,134 @@
     "storm/catalog.json"
   ],
   "assets": {
+    "storm/looks/storm/full/edge39/look_down_eyes.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_down_follow.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_down_reach.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_down_return.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_down_settle.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_down_trail.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_down_turn.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_left_eyes.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_left_follow.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_left_reach.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_left_return.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_left_settle.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_left_trail.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_left_turn.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_right_eyes.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_right_follow.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_right_reach.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_right_return.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_right_settle.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_right_trail.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_right_turn.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_up_eyes.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_up_follow.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_up_reach.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_up_return.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_up_settle.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_up_trail.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/look_up_turn.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/transfer_1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/transfer_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/transfer_3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/edge39/transfer_4.png": [
+      512,
+      960
+    ],
     "storm/looks/storm/full/f_ah.png": [
       512,
       960
@@ -108,18 +236,6 @@
       512,
       960
     ],
-    "storm/looks/storm/full/f_down.png": [
-      512,
-      960
-    ],
-    "storm/looks/storm/full/f_downa.png": [
-      512,
-      960
-    ],
-    "storm/looks/storm/full/f_downb.png": [
-      512,
-      960
-    ],
     "storm/looks/storm/full/f_eh.png": [
       512,
       960
@@ -153,14 +269,6 @@
       960
     ],
     "storm/looks/storm/full/f_left.png": [
-      512,
-      960
-    ],
-    "storm/looks/storm/full/f_lefta.png": [
-      512,
-      960
-    ],
-    "storm/looks/storm/full/f_leftb.png": [
       512,
       960
     ],
@@ -237,18 +345,6 @@
       960
     ],
     "storm/looks/storm/full/f_reflect_up.png": [
-      512,
-      960
-    ],
-    "storm/looks/storm/full/f_right.png": [
-      512,
-      960
-    ],
-    "storm/looks/storm/full/f_righta.png": [
-      512,
-      960
-    ],
-    "storm/looks/storm/full/f_rightb.png": [
       512,
       960
     ],
@@ -340,14 +436,6 @@
       512,
       960
     ],
-    "storm/looks/storm/full/f_upa.png": [
-      512,
-      960
-    ],
-    "storm/looks/storm/full/f_upb.png": [
-      512,
-      960
-    ],
     "storm/looks/storm/full/f_wave0.png": [
       512,
       960
@@ -369,6 +457,234 @@
       960
     ],
     "storm/looks/storm/full/f_winkNod.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/down_01.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/down_02.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/down_03.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/down_04.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/down_05.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/down_06.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/down_07.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/down_08.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/down_09.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/down_10.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/down_11.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/down_12.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/left_01.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/left_02.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/left_03.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/left_04.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/left_05.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/left_06.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/left_07.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/left_08.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/left_09.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/left_10.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/left_11.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/left_12.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/right_01.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/right_02.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/right_03.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/right_04.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/right_05.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/right_06.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/right_07.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/right_08.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/right_09.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/right_10.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/right_11.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/right_12.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/stroke_04.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/stroke_05.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/stroke_06.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/stroke_07.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/stroke_08.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/stroke_09.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/stroke_10.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/stroke_11.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/stroke_12.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/up_01.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/up_02.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/up_03.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/up_04.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/up_05.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/up_06.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/up_07.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/up_08.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/up_09.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/up_10.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/up_11.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/flow/up_12.png": [
       512,
       960
     ],
@@ -592,6 +908,34 @@
       512,
       960
     ],
+    "storm/looks/storm/full/touch39/stroke_1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/touch39/stroke_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/touch39/stroke_3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/walk39/left_in.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/walk39/left_out.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/walk39/right_in.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/walk39/right_out.png": [
+      512,
+      960
+    ],
     "storm/looks/storm/fx/dots.webp": [
       144,
       72
@@ -611,10 +955,6 @@
     "storm/looks/storm/fx/sweat.webp": [
       84,
       128
-    ],
-    "storm/looks/storm/head/chin.png": [
-      448,
-      448
     ],
     "storm/looks/storm/head/closed.png": [
       448,
@@ -637,6 +977,234 @@
       448
     ],
     "storm/looks/storm/head/floating.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/down_01.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/down_02.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/down_03.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/down_04.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/down_05.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/down_06.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/down_07.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/down_08.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/down_09.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/down_10.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/down_11.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/down_12.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/left_01.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/left_02.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/left_03.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/left_04.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/left_05.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/left_06.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/left_07.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/left_08.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/left_09.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/left_10.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/left_11.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/left_12.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/right_01.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/right_02.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/right_03.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/right_04.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/right_05.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/right_06.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/right_07.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/right_08.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/right_09.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/right_10.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/right_11.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/right_12.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/stroke_04.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/stroke_05.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/stroke_06.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/stroke_07.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/stroke_08.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/stroke_09.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/stroke_10.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/stroke_11.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/stroke_12.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/up_01.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/up_02.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/up_03.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/up_04.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/up_05.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/up_06.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/up_07.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/up_08.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/up_09.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/up_10.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/up_11.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/flow/up_12.png": [
       448,
       448
     ],
@@ -700,10 +1268,6 @@
       448,
       448
     ],
-    "storm/looks/storm/head/midUp.png": [
-      448,
-      448
-    ],
     "storm/looks/storm/head/nod.png": [
       448,
       448
@@ -761,6 +1325,18 @@
       448
     ],
     "storm/looks/storm/head/tilt.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/touch39/stroke_1.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/touch39/stroke_2.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/touch39/stroke_3.png": [
       448,
       448
     ],
@@ -916,6 +1492,234 @@
       576,
       512
     ],
+    "storm/looks/storm/torso/flow/down_01.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/down_02.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/down_03.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/down_04.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/down_05.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/down_06.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/down_07.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/down_08.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/down_09.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/down_10.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/down_11.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/down_12.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/left_01.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/left_02.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/left_03.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/left_04.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/left_05.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/left_06.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/left_07.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/left_08.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/left_09.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/left_10.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/left_11.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/left_12.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/right_01.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/right_02.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/right_03.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/right_04.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/right_05.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/right_06.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/right_07.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/right_08.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/right_09.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/right_10.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/right_11.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/right_12.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/stroke_04.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/stroke_05.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/stroke_06.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/stroke_07.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/stroke_08.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/stroke_09.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/stroke_10.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/stroke_11.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/stroke_12.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/up_01.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/up_02.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/up_03.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/up_04.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/up_05.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/up_06.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/up_07.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/up_08.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/up_09.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/up_10.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/up_11.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/flow/up_12.png": [
+      576,
+      512
+    ],
     "storm/looks/storm/torso/frown.png": [
       576,
       512
@@ -929,18 +1733,6 @@
       512
     ],
     "storm/looks/storm/torso/half_o_d1.png": [
-      576,
-      512
-    ],
-    "storm/looks/storm/torso/look1.png": [
-      576,
-      512
-    ],
-    "storm/looks/storm/torso/look2.png": [
-      576,
-      512
-    ],
-    "storm/looks/storm/torso/look3.png": [
       576,
       512
     ],
@@ -1132,6 +1924,18 @@
       576,
       512
     ],
+    "storm/looks/storm/torso/touch39/stroke_1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/touch39/stroke_2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/touch39/stroke_3.png": [
+      576,
+      512
+    ],
     "storm/looks/storm/torso/wave1.png": [
       576,
       512
@@ -1272,18 +2076,6 @@
       512,
       960
     ],
-    "storm/looks/yoruichi/full/down.png": [
-      512,
-      960
-    ],
-    "storm/looks/yoruichi/full/downa.png": [
-      512,
-      960
-    ],
-    "storm/looks/yoruichi/full/downb.png": [
-      512,
-      960
-    ],
     "storm/looks/yoruichi/full/edge0.png": [
       512,
       960
@@ -1300,7 +2092,363 @@
       512,
       960
     ],
+    "storm/looks/yoruichi/full/edge39/look_down_eyes.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_down_follow.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_down_reach.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_down_return.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_down_settle.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_down_trail.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_down_turn.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_left_eyes.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_left_follow.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_left_reach.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_left_return.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_left_settle.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_left_trail.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_left_turn.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_right_eyes.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_right_follow.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_right_reach.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_right_return.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_right_settle.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_right_trail.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_right_turn.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_up_eyes.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_up_follow.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_up_reach.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_up_return.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_up_settle.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_up_trail.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/look_up_turn.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/transfer_1.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/transfer_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/transfer_3.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/edge39/transfer_4.png": [
+      512,
+      960
+    ],
     "storm/looks/yoruichi/full/eh.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/down_01.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/down_02.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/down_03.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/down_04.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/down_05.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/down_06.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/down_07.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/down_08.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/down_09.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/down_10.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/down_11.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/down_12.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/left_01.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/left_02.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/left_03.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/left_04.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/left_05.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/left_06.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/left_07.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/left_08.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/left_09.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/left_10.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/left_11.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/left_12.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/right_01.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/right_02.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/right_03.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/right_04.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/right_05.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/right_06.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/right_07.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/right_08.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/right_09.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/right_10.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/right_11.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/right_12.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/stroke_04.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/stroke_05.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/stroke_06.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/stroke_07.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/stroke_08.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/stroke_09.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/stroke_10.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/stroke_11.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/stroke_12.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/up_01.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/up_02.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/up_03.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/up_04.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/up_05.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/up_06.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/up_07.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/up_08.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/up_09.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/up_10.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/up_11.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/flow/up_12.png": [
       512,
       960
     ],
@@ -1309,22 +2457,6 @@
       960
     ],
     "storm/looks/yoruichi/full/focusNod.png": [
-      512,
-      960
-    ],
-    "storm/looks/yoruichi/full/glance0.png": [
-      512,
-      960
-    ],
-    "storm/looks/yoruichi/full/glance1.png": [
-      512,
-      960
-    ],
-    "storm/looks/yoruichi/full/glance2.png": [
-      512,
-      960
-    ],
-    "storm/looks/yoruichi/full/glance3.png": [
       512,
       960
     ],
@@ -1353,14 +2485,6 @@
       960
     ],
     "storm/looks/yoruichi/full/left.png": [
-      512,
-      960
-    ],
-    "storm/looks/yoruichi/full/lefta.png": [
-      512,
-      960
-    ],
-    "storm/looks/yoruichi/full/leftb.png": [
       512,
       960
     ],
@@ -1516,18 +2640,6 @@
       512,
       960
     ],
-    "storm/looks/yoruichi/full/right.png": [
-      512,
-      960
-    ],
-    "storm/looks/yoruichi/full/righta.png": [
-      512,
-      960
-    ],
-    "storm/looks/yoruichi/full/rightb.png": [
-      512,
-      960
-    ],
     "storm/looks/yoruichi/full/rise.png": [
       512,
       960
@@ -1652,6 +2764,18 @@
       512,
       960
     ],
+    "storm/looks/yoruichi/full/touch39/stroke_1.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/touch39/stroke_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/full/touch39/stroke_3.png": [
+      512,
+      960
+    ],
     "storm/looks/yoruichi/full/turn0.png": [
       512,
       960
@@ -1669,14 +2793,6 @@
       960
     ],
     "storm/looks/yoruichi/full/up.png": [
-      512,
-      960
-    ],
-    "storm/looks/yoruichi/full/upa.png": [
-      512,
-      960
-    ],
-    "storm/looks/yoruichi/full/upb.png": [
       512,
       960
     ],
@@ -1776,10 +2892,6 @@
       84,
       128
     ],
-    "storm/looks/yoruichi/head/chin.png": [
-      448,
-      448
-    ],
     "storm/looks/yoruichi/head/closed.png": [
       448,
       448
@@ -1801,6 +2913,234 @@
       448
     ],
     "storm/looks/yoruichi/head/floating.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/down_01.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/down_02.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/down_03.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/down_04.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/down_05.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/down_06.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/down_07.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/down_08.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/down_09.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/down_10.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/down_11.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/down_12.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/left_01.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/left_02.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/left_03.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/left_04.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/left_05.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/left_06.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/left_07.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/left_08.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/left_09.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/left_10.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/left_11.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/left_12.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/right_01.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/right_02.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/right_03.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/right_04.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/right_05.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/right_06.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/right_07.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/right_08.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/right_09.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/right_10.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/right_11.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/right_12.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/stroke_04.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/stroke_05.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/stroke_06.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/stroke_07.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/stroke_08.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/stroke_09.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/stroke_10.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/stroke_11.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/stroke_12.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/up_01.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/up_02.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/up_03.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/up_04.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/up_05.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/up_06.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/up_07.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/up_08.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/up_09.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/up_10.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/up_11.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/flow/up_12.png": [
       448,
       448
     ],
@@ -1864,10 +3204,6 @@
       448,
       448
     ],
-    "storm/looks/yoruichi/head/midUp.png": [
-      448,
-      448
-    ],
     "storm/looks/yoruichi/head/nod.png": [
       448,
       448
@@ -1925,6 +3261,18 @@
       448
     ],
     "storm/looks/yoruichi/head/tilt.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/touch39/stroke_1.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/touch39/stroke_2.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/head/touch39/stroke_3.png": [
       448,
       448
     ],
@@ -2092,6 +3440,234 @@
       576,
       512
     ],
+    "storm/looks/yoruichi/torso/flow/down_01.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/down_02.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/down_03.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/down_04.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/down_05.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/down_06.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/down_07.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/down_08.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/down_09.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/down_10.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/down_11.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/down_12.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/left_01.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/left_02.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/left_03.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/left_04.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/left_05.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/left_06.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/left_07.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/left_08.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/left_09.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/left_10.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/left_11.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/left_12.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/right_01.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/right_02.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/right_03.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/right_04.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/right_05.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/right_06.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/right_07.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/right_08.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/right_09.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/right_10.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/right_11.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/right_12.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/stroke_04.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/stroke_05.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/stroke_06.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/stroke_07.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/stroke_08.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/stroke_09.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/stroke_10.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/stroke_11.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/stroke_12.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/up_01.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/up_02.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/up_03.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/up_04.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/up_05.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/up_06.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/up_07.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/up_08.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/up_09.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/up_10.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/up_11.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/flow/up_12.png": [
+      576,
+      512
+    ],
     "storm/looks/yoruichi/torso/frown.png": [
       576,
       512
@@ -2105,18 +3681,6 @@
       512
     ],
     "storm/looks/yoruichi/torso/half_o_d1.png": [
-      576,
-      512
-    ],
-    "storm/looks/yoruichi/torso/look1.png": [
-      576,
-      512
-    ],
-    "storm/looks/yoruichi/torso/look2.png": [
-      576,
-      512
-    ],
-    "storm/looks/yoruichi/torso/look3.png": [
       576,
       512
     ],
@@ -2332,6 +3896,18 @@
       576,
       512
     ],
+    "storm/looks/yoruichi/torso/touch39/stroke_1.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/touch39/stroke_2.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/torso/touch39/stroke_3.png": [
+      576,
+      512
+    ],
     "storm/looks/yoruichi/torso/wave1.png": [
       576,
       512
@@ -2441,6 +4017,134 @@
       736
     ],
     "storm/looks/yoruichi_cat/full/edge3.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_down_eyes.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_down_follow.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_down_reach.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_down_return.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_down_settle.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_down_trail.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_down_turn.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_left_eyes.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_left_follow.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_left_reach.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_left_return.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_left_settle.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_left_trail.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_left_turn.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_right_eyes.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_right_follow.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_right_reach.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_right_return.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_right_settle.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_right_trail.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_right_turn.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_up_eyes.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_up_follow.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_up_reach.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_up_return.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_up_settle.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_up_trail.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/look_up_turn.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/transfer_1.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/transfer_2.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/transfer_3.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/edge39/transfer_4.png": [
       512,
       736
     ],
@@ -2704,6 +4408,118 @@
       512,
       736
     ],
+    "storm/looks/yoruichi_cat/full/touch_ear1.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_ear2.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_ear3.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_ear4.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_ear5.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_ear6.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_ear7.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_stroke1.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_stroke2.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_stroke3.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_stroke4.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_stroke5.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_stroke6.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_stroke7.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_stroke8.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_tail1.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_tail10.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_tail11.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_tail12.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_tail13.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_tail2.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_tail3.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_tail4.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_tail5.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_tail6.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_tail7.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_tail8.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/touch_tail9.png": [
+      512,
+      736
+    ],
     "storm/looks/yoruichi_cat/full/toy0.png": [
       512,
       736
@@ -2761,6 +4577,118 @@
       736
     ],
     "storm/looks/yoruichi_cat/full/walk3.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/bend.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/mirror_bend.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/mirror_start_walk5.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/mirror_stop_bend.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/mirror_stop_turn.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/mirror_stop_turn1.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/mirror_stop_turn2.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/mirror_turn.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/mirror_walk1.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/mirror_walk2.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/mirror_walk3.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/mirror_walk4.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/mirror_walk5.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/mirror_walk6.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/mirror_walk7.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/start_walk5.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/stop_bend.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/stop_turn.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/stop_turn1.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/stop_turn2.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/turn.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/walk1.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/walk2.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/walk3.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/walk4.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/walk5.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/walk6.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/full/walk39/walk7.png": [
       512,
       736
     ],
@@ -3005,6 +4933,66 @@
       448
     ],
     "storm/looks/yoruichi_cat/head/tilt.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi_cat/head/touch_ear1.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi_cat/head/touch_ear2.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi_cat/head/touch_ear3.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi_cat/head/touch_ear4.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi_cat/head/touch_ear5.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi_cat/head/touch_ear6.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi_cat/head/touch_ear7.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi_cat/head/touch_stroke1.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi_cat/head/touch_stroke2.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi_cat/head/touch_stroke3.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi_cat/head/touch_stroke4.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi_cat/head/touch_stroke5.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi_cat/head/touch_stroke6.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi_cat/head/touch_stroke7.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi_cat/head/touch_stroke8.png": [
       448,
       448
     ],
@@ -3305,6 +5293,66 @@
       512
     ],
     "storm/looks/yoruichi_cat/torso/surprise.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi_cat/torso/touch_ear1.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi_cat/torso/touch_ear2.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi_cat/torso/touch_ear3.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi_cat/torso/touch_ear4.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi_cat/torso/touch_ear5.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi_cat/torso/touch_ear6.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi_cat/torso/touch_ear7.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi_cat/torso/touch_stroke1.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi_cat/torso/touch_stroke2.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi_cat/torso/touch_stroke3.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi_cat/torso/touch_stroke4.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi_cat/torso/touch_stroke5.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi_cat/torso/touch_stroke6.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi_cat/torso/touch_stroke7.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi_cat/torso/touch_stroke8.png": [
       576,
       512
     ],

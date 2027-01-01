@@ -2,9 +2,16 @@
   "version": 1,
   "looks": {
     "storm": {
-      "sha256": "afc888c0b16e4ff3da47aecbb643ba3c928b3f1d83943dc38bd4c9dbe30174f6",
-      "platforms": ["windows", "linux", "macos"],
-      "legacy": true
+      "sha256": "c901cad99fb28e8f1d718fe8dac132245a6d3fe5fee7b802e3b8dfdf7ea38dce",
+      "platforms": [
+        "windows"
+      ]
+    },
+    "yoruichi": {
+      "sha256": "39d76d336c734b4c459264e3889f919877a30702ce5be90016f6e42f139ef9fd",
+      "platforms": [
+        "windows"
+      ]
     }
   }
 }

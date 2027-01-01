@@ -1,0 +1,240 @@
+{
+  "version": 1,
+  "units": {
+    "A/storm": {
+      "keys": [
+        "storm/full/walk/left/in",
+        "storm/full/walk/left/hold",
+        "storm/full/walk/left/out",
+        "storm/full/walk/right/in",
+        "storm/full/walk/right/hold",
+        "storm/full/walk/right/out"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "A/yoruichi": {
+      "keys": [
+        "yoruichi/full/walk/left/in",
+        "yoruichi/full/walk/left/hold",
+        "yoruichi/full/walk/left/out",
+        "yoruichi/full/walk/right/in",
+        "yoruichi/full/walk/right/hold",
+        "yoruichi/full/walk/right/out"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "A/yoruichi_cat": {
+      "keys": [
+        "yoruichi_cat/full/walk/left/in",
+        "yoruichi_cat/full/walk/left/hold",
+        "yoruichi_cat/full/walk/left/out",
+        "yoruichi_cat/full/walk/right/in",
+        "yoruichi_cat/full/walk/right/hold",
+        "yoruichi_cat/full/walk/right/out"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "B/storm/down": {
+      "keys": [
+        "storm/full/look/down/micro"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "B/storm/left": {
+      "keys": [
+        "storm/full/look/left/micro"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "B/storm/right": {
+      "keys": [
+        "storm/full/look/right/micro"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "B/storm/up": {
+      "keys": [
+        "storm/full/look/up/micro"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "B/yoruichi/down": {
+      "keys": [
+        "yoruichi/full/look/down/micro"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "B/yoruichi/left": {
+      "keys": [
+        "yoruichi/full/look/left/micro"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "B/yoruichi/right": {
+      "keys": [
+        "yoruichi/full/look/right/micro"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "B/yoruichi/up": {
+      "keys": [
+        "yoruichi/full/look/up/micro"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "B/yoruichi_cat/down": {
+      "keys": [
+        "yoruichi_cat/full/look/down/micro"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "B/yoruichi_cat/left": {
+      "keys": [
+        "yoruichi_cat/full/look/left/micro"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "B/yoruichi_cat/right": {
+      "keys": [
+        "yoruichi_cat/full/look/right/micro"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "B/yoruichi_cat/up": {
+      "keys": [
+        "yoruichi_cat/full/look/up/micro"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "C1/storm": {
+      "keys": [
+        "storm/full/transfer/carry_to_edge/once",
+        "storm/full/transfer/edge_to_carry/once"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "C1/yoruichi": {
+      "keys": [
+        "yoruichi/full/transfer/carry_to_edge/once",
+        "yoruichi/full/transfer/edge_to_carry/once"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "C1/yoruichi_cat": {
+      "keys": [
+        "yoruichi_cat/full/transfer/carry_to_edge/once",
+        "yoruichi_cat/full/transfer/edge_to_carry/once"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "C2/storm/full/stroke": {
+      "keys": [
+        "storm/full/touch/stroke/once"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "C2/storm/head/stroke": {
+      "keys": [
+        "storm/head/touch/stroke/once"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "C2/storm/torso/stroke": {
+      "keys": [
+        "storm/torso/touch/stroke/once"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "C2/yoruichi/full/stroke": {
+      "keys": [
+        "yoruichi/full/touch/stroke/once"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "C2/yoruichi/head/stroke": {
+      "keys": [
+        "yoruichi/head/touch/stroke/once"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "C2/yoruichi/torso/stroke": {
+      "keys": [
+        "yoruichi/torso/touch/stroke/once"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "C2/yoruichi_cat/full/ear": {
+      "keys": [
+        "yoruichi_cat/full/touch/ear/once"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "C2/yoruichi_cat/full/stroke": {
+      "keys": [
+        "yoruichi_cat/full/touch/stroke/once"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "C2/yoruichi_cat/full/tail": {
+      "keys": [
+        "yoruichi_cat/full/touch/tail/once"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "C2/yoruichi_cat/head/ear": {
+      "keys": [
+        "yoruichi_cat/head/touch/ear/once"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "C2/yoruichi_cat/head/stroke": {
+      "keys": [
+        "yoruichi_cat/head/touch/stroke/once"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "C2/yoruichi_cat/torso/ear": {
+      "keys": [
+        "yoruichi_cat/torso/touch/ear/once"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    },
+    "C2/yoruichi_cat/torso/stroke": {
+      "keys": [
+        "yoruichi_cat/torso/touch/stroke/once"
+      ],
+      "base": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+      "nativeApproved": false
+    }
+  }
+}

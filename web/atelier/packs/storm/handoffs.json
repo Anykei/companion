@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "clips": {
+    "yoruichi/storm/full/transfer/carry_to_edge/once": {
+      "handoffMs": 239,
+      "clipSha256": "d50b178f01ce994c63f4fe5b7ac78fd7572b65d29ecc5b7d7e84bea2f82e242b",
+      "images": {
+        "full/edge39/transfer_1.png": "d93e5e6775d7da00e412f04ca45781cd1e4a7c229f3b5a3e616d239cdfdd0f5c",
+        "full/edge39/transfer_2.png": "adc13487df6a8d08af87e101319d6746efc977fbee1c210c214b7b091692b29c",
+        "full/edge39/transfer_3.png": "7466a492b925d08c15ac522c9e41d5f1d89d5755b68c74d13c465a48e6498557",
+        "full/edge39/transfer_4.png": "deb16e24f2844975f020457ea2254896375eb512edf194227f87eb069026d113",
+        "full/f_air3.png": "f5a7290636e73627215963d78fb8d1cc3b27b81b43e3b5e4b9ce70eecce5ad8b",
+        "full/life/edge_2.png": "16b8eaab3360883849b3bc4514d9e3ddf395dea4544ba828d9979c9c16889f88"
+      }
+    },
+    "yoruichi/storm/full/transfer/edge_to_carry/once": {
+      "handoffMs": 155,
+      "clipSha256": "42bdea02394aab003c6db4fd96136dc67fbd7e75e5d96bcd7fa39d272aeaf2a9",
+      "images": {
+        "full/edge39/transfer_1.png": "d93e5e6775d7da00e412f04ca45781cd1e4a7c229f3b5a3e616d239cdfdd0f5c",
+        "full/edge39/transfer_2.png": "adc13487df6a8d08af87e101319d6746efc977fbee1c210c214b7b091692b29c",
+        "full/edge39/transfer_3.png": "7466a492b925d08c15ac522c9e41d5f1d89d5755b68c74d13c465a48e6498557",
+        "full/edge39/transfer_4.png": "deb16e24f2844975f020457ea2254896375eb512edf194227f87eb069026d113",
+        "full/f_air3.png": "f5a7290636e73627215963d78fb8d1cc3b27b81b43e3b5e4b9ce70eecce5ad8b",
+        "full/life/edge_2.png": "16b8eaab3360883849b3bc4514d9e3ddf395dea4544ba828d9979c9c16889f88"
+      }
+    },
+    "yoruichi/yoruichi/full/transfer/carry_to_edge/once": {
+      "handoffMs": 239,
+      "clipSha256": "f3587931073ccc2fddc3116d00503e72e0082605db00f6997a481f9d444a448e",
+      "images": {
+        "full/edge1.png": "93581ed93a873acba20e93b29e286550de802b8184aa79874afe090a02d54e19",
+        "full/edge39/transfer_1.png": "3120909338b3a02c90fef171ec5bceee11b78d0bc1e60c30510417eae54cff3f",
+        "full/edge39/transfer_2.png": "ea5f0c6389524afb6e2293a5bf9b8dcc6ab32d151f4706fbed629cde4bea755f",
+        "full/edge39/transfer_3.png": "88782cc2775b933b6f13b0294ca4072b332d24fd2a356775d0b5c21e77fa4752",
+        "full/edge39/transfer_4.png": "f3897bc5eb00a20b15446ae0c4ba16adeaaf9fa82ed2f13ded10a449b8637700",
+        "full/suspended.png": "63a9ba9d53fd33a7eb2dcde28236e0a5888ed0dd1f090b01cf4b6c4914d81c25"
+      }
+    },
+    "yoruichi/yoruichi/full/transfer/edge_to_carry/once": {
+      "handoffMs": 155,
+      "clipSha256": "3ab46d06e2587b2eace12d97f7a99ae281eb4effcc52443e3863960894733fdb",
+      "images": {
+        "full/edge1.png": "93581ed93a873acba20e93b29e286550de802b8184aa79874afe090a02d54e19",
+        "full/edge39/transfer_1.png": "3120909338b3a02c90fef171ec5bceee11b78d0bc1e60c30510417eae54cff3f",
+        "full/edge39/transfer_2.png": "ea5f0c6389524afb6e2293a5bf9b8dcc6ab32d151f4706fbed629cde4bea755f",
+        "full/edge39/transfer_3.png": "88782cc2775b933b6f13b0294ca4072b332d24fd2a356775d0b5c21e77fa4752",
+        "full/edge39/transfer_4.png": "f3897bc5eb00a20b15446ae0c4ba16adeaaf9fa82ed2f13ded10a449b8637700",
+        "full/suspended.png": "63a9ba9d53fd33a7eb2dcde28236e0a5888ed0dd1f090b01cf4b6c4914d81c25"
+      }
+    },
+    "yoruichi/yoruichi_cat/full/transfer/carry_to_edge/once": {
+      "handoffMs": 239,
+      "clipSha256": "8868f40803f2ebf54d8bd2cdb8dfa23ffe1753f7825010afc10442e0bfa81273",
+      "images": {
+        "full/carry2.png": "90a5cf97da2e099fd1518dfe99ed4b6c834ac80aefa1c80806a3b03d01182aa7",
+        "full/edge2.png": "7e7bd09a7d2237bc4ad7e9b1ad3247bf708dc80831587483cb6a2e84d41a173b",
+        "full/edge39/transfer_1.png": "684e3433d5a2bc3be2bf6caf55fda658a1ed8aeca624529935ea7120b311c9e6",
+        "full/edge39/transfer_2.png": "962b73ed5bb2efd4573ccb7a245edddd3f9b4700798ccd5a4ff78b12bc41f229",
+        "full/edge39/transfer_3.png": "a77d4517c7778ff68d6dc08ec084766828ae94ebbee0137d2ed75bbf8bbdd500",
+        "full/edge39/transfer_4.png": "1e22db4a9fb7512d341d51a4128c5be803ebea03d0a83342e83fef540dd5da06"
+      }
+    },
+    "yoruichi/yoruichi_cat/full/transfer/edge_to_carry/once": {
+      "handoffMs": 155,
+      "clipSha256": "50e4c0a3d8380d96c4aceaaa1058f0f4c5790db7f15305269b85cb4280bdfa0b",
+      "images": {
+        "full/carry2.png": "90a5cf97da2e099fd1518dfe99ed4b6c834ac80aefa1c80806a3b03d01182aa7",
+        "full/edge2.png": "7e7bd09a7d2237bc4ad7e9b1ad3247bf708dc80831587483cb6a2e84d41a173b",
+        "full/edge39/transfer_1.png": "684e3433d5a2bc3be2bf6caf55fda658a1ed8aeca624529935ea7120b311c9e6",
+        "full/edge39/transfer_2.png": "962b73ed5bb2efd4573ccb7a245edddd3f9b4700798ccd5a4ff78b12bc41f229",
+        "full/edge39/transfer_3.png": "a77d4517c7778ff68d6dc08ec084766828ae94ebbee0137d2ed75bbf8bbdd500",
+        "full/edge39/transfer_4.png": "1e22db4a9fb7512d341d51a4128c5be803ebea03d0a83342e83fef540dd5da06"
+      }
+    }
+  }
+}
