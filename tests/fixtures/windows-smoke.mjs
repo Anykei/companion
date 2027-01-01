@@ -92,15 +92,34 @@ const has = (selector) => `Boolean(document.querySelector(${JSON.stringify(selec
 const rendered = (selector) => `document.querySelector(${JSON.stringify(selector)})?.textContent?.trim()`;
 const read = (page, selector) => page.js(rendered(selector));
 const waitFor = (page, label, predicate) => until(label, () => page.js(predicate));
-const miraPortrait = 'img.avatar__portrait[alt="Мира"]';
+const yoruichiPortrait = '.avatar__portrait:is([alt="Йоруичи"], [aria-label="Йоруичи"])';
 
-async function checkAtelierFrame(page, label, filename) {
+async function checkAtelierFrame(page, label, size, mode = 'canvas', filename) {
   await waitFor(page, label, `(() => {
-    const image = document.querySelector(${JSON.stringify(miraPortrait)});
-    if (!image?.complete || image.naturalWidth !== 576 || image.naturalHeight !== 512) return false;
+    const image = document.querySelector(${JSON.stringify(yoruichiPortrait)});
+    const [width, height] = ${JSON.stringify(size)};
+    if (${JSON.stringify(mode)} === 'canvas') {
+      if (!(image instanceof HTMLCanvasElement) || image.width !== width || image.height !== height) return false;
+      const pixels = image.getContext('2d').getImageData(0, 0, width, height).data;
+      for (let i = 3; i < pixels.length; i += 388) if (pixels[i] > 128) return true;
+      return false;
+    }
+    if (!image?.complete || image.naturalWidth !== width || image.naturalHeight !== height) return false;
     const url = new URL(image.currentSrc);
-    return url.origin === location.origin && new RegExp(${JSON.stringify(filename.source)}).test(url.pathname);
+    return url.origin === location.origin && new RegExp(${JSON.stringify(filename?.source ?? "")}).test(url.pathname);
   })()`);
+}
+
+async function chooseFraming(page, framing) {
+  await waitFor(page, `select framing ${framing}`, `(() => {
+    const select = document.querySelector('.framing-field select');
+    if (!select || select.disabled) return false;
+    select.value = ${JSON.stringify(framing)};
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  await until(`saved framing ${framing}`, async () => (await invoke(page, 'get_profiles'))
+    .find(({ id }) => id === 'yoruichi').framing === framing);
 }
 
 function setMotionPreference(page, value) {
@@ -223,7 +242,7 @@ function startFocusProbe(processId) {
       assert.ok(!done, `The input probe ended before the ${phase} report`);
       const report = JSON.parse(value);
       assert.equal(report.phase, phase);
-      assert.equal(report.clicks, 2);
+      assert.equal(report.clicks, 20);
       assert.ok(report.scrolls > 0);
       assert.equal(report.focus_losses, 0);
       return report;
@@ -467,69 +486,47 @@ try {
   launcher = spawn(resolve(exe), [], { cwd: isolated, env, stdio: ['ignore', 'ignore', 'inherit'] });
   launcher.on('error', (error) => { console.error(String(error)); });
   panel = await windowTarget('main window', (target) => target.type === 'page' && target.title === 'Companion Lab');
-  await waitFor(panel, 'character profiles', "document.querySelectorAll('.cast button').length >= 3");
+  await waitFor(panel, 'Yoruichi profile', has(yoruichiPortrait));
   const cast = await panel.js("[...document.querySelectorAll('.cast button')].map(button => button.textContent.trim())");
-  assert.deepEqual(cast.slice(0, 3), ['Ника', 'Рин', 'Мира']);
-  if (checkAtelier) {
-    assert.deepEqual(cast.slice(3), ['Йоруичи', 'Блэр']);
-    await setMotionPreference(panel, 'reduce');
-    await button(panel, '.cast button', 'Блэр');
-    await waitFor(panel, 'Blair reduced-motion Atelier frame', `(() => {
-      const image = document.querySelector('.avatar__portrait[alt="Блэр"]');
-      return image?.complete && image.naturalWidth === 576 && image.naturalHeight === 512 && image.currentSrc.includes('blair-');
-    })()`);
-    await setMotionPreference(panel, 'no-preference');
-    await waitFor(panel, 'Blair animated Atelier frame', `(() => {
-      const image = document.querySelector('.avatar__portrait[alt="Блэр"]');
-      return image?.complete && image.naturalWidth === 576 && /idle-[^/]+\.webp$/.test(image.currentSrc);
-    })()`);
-    const changed = await invoke(panel, 'update_profile', { character: 'yoruichi', changes: { look: 'storm' } });
-    assert.equal(changed.look, 'storm');
-    const profiles = await invoke(panel, 'get_profiles');
-    assert.equal(profiles.find(({ id }) => id === 'yoruichi').look, 'storm');
-    assert.equal(profiles.find(({ id }) => id === 'blair').look, 'blair');
-    assert.equal(profiles.find(({ id }) => id === 'blair').view, '2d');
-    console.log('PASS Yoruichi and Blair profiles, independent looks, and animated and reduced-motion Blair assets');
-  }
-  await invoke(panel, 'update_profile', { character: 'mira', changes: { view: '3d' } });
-  await button(panel, '.cast button', 'Мира');
-  await waitFor(panel, 'Mira portrait', has(miraPortrait));
-  await until('legacy Mira preference preserved', async () => {
-    const profiles = await invoke(panel, 'get_profiles');
-    return profiles.some((profile) => profile.id === 'mira' && profile.view === '3d');
-  });
-  await until('Mira selection committed by the service', async () => (await invoke(panel, 'get_settings')).character === 'mira');
-  assert.equal(await panel.js(has('.stage canvas')), false);
-  console.log('PASS main window, five profiles and 2D portrait with a legacy view preference');
+  assert.ok(cast.length === 0 || cast.length === 1 && cast[0] === 'Йоруичи');
+  const profiles = await invoke(panel, 'get_profiles');
+  assert.equal(profiles.length, 5);
+  assert.equal(profiles.find(({ id }) => id === 'yoruichi').look, 'storm');
+  assert.equal(profiles.find(({ id }) => id === 'mira').view, '3d');
+  console.log('PASS Yoruichi-only selection, default Storm look and five preserved profiles');
   if (checkAtelier) {
     const { product } = await panel.send('Browser.getVersion');
     await setMotionPreference(panel, 'no-preference');
-    await checkAtelierFrame(panel, 'Atelier idle WebP', /\/idle-[^/]+\.webp$/);
+    await checkAtelierFrame(panel, 'Storm torso frame', [576, 512]);
+    await chooseFraming(panel, 'head');
+    await checkAtelierFrame(panel, 'Storm head frame', [448, 448]);
+    await chooseFraming(panel, 'full');
+    await checkAtelierFrame(panel, 'Storm full frame', [512, 960]);
     await button(panel, '.stage-actions button', 'Поздороваться');
-    await checkAtelierFrame(panel, 'Atelier greeting WebP', /\/wave-[^/]+\.webp$/);
-    await checkAtelierFrame(panel, 'Atelier return to idle', /\/idle-[^/]+\.webp$/);
+    await checkAtelierFrame(panel, 'Storm gesture remains in full view', [512, 960]);
     await setMotionPreference(panel, 'reduce');
-    await checkAtelierFrame(panel, 'Atelier static PNG with reduced motion', /\/mira-[^/]+\.png$/);
+    await checkAtelierFrame(panel, 'Storm full still with reduced motion', [512, 960], 'image', /\.png$/);
     await setMotionPreference(panel, 'no-preference');
-    await checkAtelierFrame(panel, 'Atelier 2D restored', /\/idle-[^/]+\.webp$/);
-    console.log(`PASS Atelier idle, greeting and reduced motion (${product})`);
+    await chooseFraming(panel, 'torso');
+    await checkAtelierFrame(panel, 'Storm torso motion restored', [576, 512]);
+    console.log(`PASS Storm head, torso and full, persisted framing, greeting and reduced motion (${product})`);
   }
   const serviceIds = option === '--system-close' ? await sidecars(launcher.pid) : [];
   if (option === '--system-close') assert.ok(serviceIds.length, 'Expected a running packaged service');
   if (captureKind) await verifyCapture(panel, captureKind, launcher.pid);
 
   if (stub) {
-    const snapshot = await invoke(panel, 'get_persona', { character: 'mira' });
-    assert.equal(snapshot.persona.id, 'mira');
+    const snapshot = await invoke(panel, 'get_persona', { character: 'yoruichi' });
+    assert.equal(snapshot.persona.id, 'yoruichi');
     const draft = { ...snapshot.persona, persona: 'Держись спокойно. Проверяй цифры. Учитывай интересы отряда.' };
     const raw = JSON.stringify(draft);
-    const preview = await invoke(panel, 'preview_persona', { character: 'mira', mode: 'work', raw });
+    const preview = await invoke(panel, 'preview_persona', { character: 'yoruichi', mode: 'work', raw });
     assert.ok(preview.system.includes(draft.persona));
-    assert.equal((await invoke(panel, 'get_persona', { character: 'mira' })).revision, snapshot.revision);
-    const saved = await invoke(panel, 'save_persona', { character: 'mira', revision: snapshot.revision, raw });
+    assert.equal((await invoke(panel, 'get_persona', { character: 'yoruichi' })).revision, snapshot.revision);
+    const saved = await invoke(panel, 'save_persona', { character: 'yoruichi', revision: snapshot.revision, raw });
     assert.ok(saved.revision > snapshot.revision);
-    await assert.rejects(() => invoke(panel, 'save_persona', { character: 'mira', revision: snapshot.revision, raw }));
-    const reset = await invoke(panel, 'reset_persona', { character: 'mira', revision: saved.revision });
+    await assert.rejects(() => invoke(panel, 'save_persona', { character: 'yoruichi', revision: snapshot.revision, raw }));
+    const reset = await invoke(panel, 'reset_persona', { character: 'yoruichi', revision: saved.revision });
     assert.equal(reset.persona.persona, snapshot.persona.persona);
     console.log('PASS Persona Studio IPC, preview without writes, revision conflict and reset');
     await verifyEmotions(panel);
@@ -549,11 +546,7 @@ try {
       const like = [...document.querySelectorAll('.reactions button')].find((item) => item.textContent.trim() === 'Мне приятно');
       return like?.getAttribute('aria-pressed') === 'true' && document.querySelector('.bond progress')?.value === 10;
     })()`);
-    await button(panel, '.cast button', 'Рин');
-    await waitFor(panel, 'fresh Rin chat', has('.empty-chat'));
-    await button(panel, '.cast button', 'Мира');
-    await waitFor(panel, 'Mira chat restored', has('.reactions'));
-    console.log('PASS two UI-confirmed crops, Cyrillic streaming, score-neutral feedback, separate conversations');
+    console.log('PASS two UI-confirmed crops, Cyrillic streaming and score-neutral feedback');
   }
 
   if (option === '--performance') {
@@ -574,13 +567,13 @@ try {
       await button(panel, '.topbar button', 'Наблюдение');
     }
     overlay ??= await windowTarget('overlay window', (target) => target.type === 'page' && target.url.endsWith('/overlay.html'));
-    await waitFor(overlay, '2D observation render', has(`.overlay ${miraPortrait}`));
-    assert.equal(await overlay.js(has('button, canvas, header, .compact-line')), false);
+    await waitFor(overlay, '2D observation render', has(`.overlay ${yoruichiPortrait}`));
+    assert.equal(await overlay.js(has('button, header, .compact-line')), false);
     if (cycle === 0) {
       if (checkAtelier) {
         await setMotionPreference(overlay, 'no-preference');
-        await checkAtelierFrame(overlay, 'Atelier observation idle WebP', /\/idle-[^/]+\.webp$/);
-        console.log('PASS Atelier animated WebP in the observation WebView');
+        await checkAtelierFrame(overlay, 'Storm frame in the observation WebView', [576, 512]);
+        console.log('PASS Storm PNG playback in the observation WebView');
       }
       if (focusProbe) {
         focusProbe.observe();
@@ -597,7 +590,7 @@ try {
       if (option === '--performance') await measure(panel, launcher.pid, 'hidden');
     }
     await invoke(panel, 'set_window_mode', { mode: 'panel' });
-    await waitFor(panel, 'panel reopened', has(miraPortrait));
+    await waitFor(panel, 'panel reopened', has(yoruichiPortrait));
     await waitFor(overlay, 'overlay render stopped', `!${has('.avatar')}`);
   }
   console.log('PASS ten observation / panel cycles and a hidden transition, including renderer shutdown');

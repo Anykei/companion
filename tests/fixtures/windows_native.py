@@ -161,7 +161,9 @@ def exercise(overlay_process, *, baseline_only=False):
         clicks = scrolls = 0
         guard(center, covered)
         guard(corner, covered)
-        for point in (center, corner):
+        hits_per_point = 10
+        expected = 2 * hits_per_point
+        for point in (center, corner) * hits_per_point:
             moved = bool(user32.SetCursorPos(point.x, point.y)) or moved
             cursor_at_target(point, covered)
             user32.mouse_event(0x0002, 0, 0, 0, 0)  # MOUSEEVENTF_LEFTDOWN
@@ -171,11 +173,11 @@ def exercise(overlay_process, *, baseline_only=False):
         cursor_at_target(corner, covered)
         user32.mouse_event(0x0800, 0, 0, 120, 0)  # MOUSEEVENTF_WHEEL
         end = time.monotonic() + 1
-        while (clicks < 2 or scrolls == 0) and time.monotonic() < end:
+        while (clicks < expected or scrolls == 0) and time.monotonic() < end:
             root.update()
             time.sleep(0.01)
         cursor_at_target(corner, covered)
-        check(clicks == 2 and scrolls > 0, "The test window did not receive two clicks and one wheel event.")
+        check(clicks == expected and scrolls == 1, "The test window did not receive each click and one wheel event.")
         print(json.dumps({"phase": "observe" if covered else "baseline", "target_hwnd": window,
                           "overlay_hwnd": overlay, "clicks": clicks, "scrolls": scrolls,
                           "focus_losses": losses}), flush=True)

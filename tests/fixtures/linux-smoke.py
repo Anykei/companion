@@ -97,6 +97,139 @@ def check_persona_ipc(ipc, people):
     }
 
 
+def check_storm_atelier(evaluate, ipc):
+    sizes = {"head": (448, 448), "torso": (576, 512), "full": (512, 960)}
+
+    def profile():
+        return next(row for row in ipc("get_profiles")["value"] if row["id"] == "yoruichi")
+
+    def click(label):
+        return evaluate("""
+            const button = [...document.querySelectorAll('button')]
+                .find(item => !item.disabled && item.textContent.trim() === arguments[0]);
+            if (!button) return false;
+            button.click();
+            return true;
+        """, [label])
+
+    def select(selector, value):
+        return evaluate("""
+            const [selector, value] = arguments;
+            const input = document.querySelector(selector);
+            if (!input || input.disabled || ![...input.options].some(option => option.value === value)) return false;
+            if (input.value !== value) {
+                input.value = value;
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            return true;
+        """, [selector, value])
+
+    def set_framing(framing):
+        wait_for(lambda: select(".framing-field select", framing), f"select {framing}")
+        wait_for(lambda: profile().get("framing") == framing, f"persist {framing}")
+
+    def motion(enabled):
+        return evaluate("""
+            const input = document.querySelector('.settings-body input[role="switch"]');
+            if (!input || input.disabled) return false;
+            if (input.checked !== arguments[0]) input.click();
+            return true;
+        """, [enabled])
+
+    def poster(framing, size, stem, extension):
+        return evaluate("""
+            const [framing, width, height, stem, extension] = arguments;
+            const parent = document.querySelector('.avatar');
+            const image = parent?.querySelector('img.avatar__portrait');
+            if (parent?.dataset.framing !== framing || !image?.complete ||
+                image.naturalWidth !== width || image.naturalHeight !== height) return false;
+            const path = new URL(image.currentSrc).pathname;
+            const filename = path.split('/').pop();
+            return filename === stem + extension ||
+                filename.startsWith(stem + '-') && filename.endsWith(extension) ? path : false;
+        """, [framing, *size, stem, extension])
+
+    def storm_still(framing, size):
+        return poster(framing, size, "still", ".png")
+
+    def storm_idle(framing):
+        if reduced:
+            return storm_still(framing, sizes[framing])
+        return evaluate("""
+            const [framing, width, height] = arguments;
+            const parent = document.querySelector('.avatar');
+            const canvas = parent?.querySelector('canvas.avatar__portrait');
+            if (parent?.dataset.framing !== framing || canvas?.dataset.action !== 'idle' ||
+                canvas.width !== width || canvas.height !== height) return false;
+            const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+            let transparent = false, painted = false;
+            for (let index = 3; index < pixels.length; index += 4) {
+                transparent ||= pixels[index] === 0;
+                painted ||= pixels[index] > 0;
+                if (transparent && painted) return true;
+            }
+            return false;
+        """, [framing, *sizes[framing]])
+
+    cast = evaluate("return [...document.querySelectorAll('.cast button')].map(button => button.innerText.trim())")
+    assert cast in ([], ["Йоруичи"]), cast
+    reduced = evaluate("return matchMedia('(prefers-reduced-motion: reduce)').matches")
+    original = profile()
+    assert original["look"] == "storm", original
+
+    for framing in sizes:
+        set_framing(framing)
+        wait_for(lambda: storm_idle(framing), f"decoded Storm {framing} idle")
+        wait_for(lambda: click("Настроить"), f"open {framing} appearance preview")
+        wait_for(lambda: motion(False), f"disable Storm {framing} motion in preview")
+        previous_still = wait_for(lambda: storm_still(framing, sizes[framing]), f"decoded Storm {framing} still")
+        if framing != "full":
+            wait_for(lambda: click("Отмена"), f"cancel {framing} appearance preview")
+            wait_for(lambda: storm_idle(framing), f"restore Storm {framing} idle")
+    for look, size in (("yoruichi", sizes["full"]), ("yoruichi_cat", (512, 736))):
+        wait_for(lambda: select(".settings-body select", look), f"preview {look} without changing framing")
+        previous_still = wait_for(
+            lambda: (path if (path := storm_still("full", size)) != previous_still else False),
+            f"decoded {look} full-height still",
+        )
+    assert profile()["look"] == "storm" and profile()["framing"] == "full"
+    wait_for(lambda: click("Отмена"), "cancel full-height appearance preview")
+    wait_for(lambda: storm_idle("full"), "restore Storm full-height idle")
+
+    set_framing("torso")
+    wait_for(lambda: click("Настроить"), "open legacy appearance preview")
+    paths = {}
+    for look in ("yoruichi", "yoruichi_cat"):
+        wait_for(lambda: select(".settings-body select", look), f"preview {look} torso")
+        ending = ".png" if reduced else ".webp"
+        marker = look if reduced else "idle"
+        previous = paths.get("yoruichi")
+        paths[look] = wait_for(
+            lambda: (path if (path := poster("torso", sizes["torso"], marker, ending)) != previous else False),
+            f"decoded {look} torso fallback",
+        )
+    assert paths["yoruichi"] != paths["yoruichi_cat"], paths
+    wait_for(lambda: click("Отмена"), "cancel legacy appearance preview")
+    wait_for(lambda: storm_idle("torso"), "restore Storm torso idle")
+    set_framing("full")
+    wait_for(lambda: storm_idle("full"), "restore full framing before observation")
+    final = profile()
+    assert final["look"] == original["look"] and final["framing"] == "full"
+    assert final["view"] == original["view"] == "3d"
+
+    return {
+        "shown": ["yoruichi"],
+        "pack": "storm",
+        "dimensions": sizes,
+        "idle": "system reduced-motion still" if reduced else "frame-controlled canvas with painted alpha",
+        "disabled_motion": "Storm head, torso and full-height PNG",
+        "other_looks": ["yoruichi", "yoruichi_cat"],
+        "legacy_torso": "PNG" if reduced else "WebP",
+        "final_framing": final["framing"],
+        "legacy_view_preference": final["view"],
+    }
+
+
 def smoke(binary, atelier=False, expect_panel=False, persona=False):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -154,7 +287,10 @@ def smoke(binary, atelier=False, expect_panel=False, persona=False):
                         "args": [command, args or {}],
                     })
 
-                wait_for(lambda: evaluate("return document.body?.innerText.includes('Мира')"), "character profiles")
+                wait_for(
+                    lambda: evaluate("return document.querySelector('.character-info h1')?.textContent.trim() === 'Йоруичи'"),
+                    "current Yoruichi profile",
+                )
                 people = {item["id"]: item for item in ipc("get_characters")["value"]}
                 assert {"mira", "nika", "rin"} <= people.keys()
                 if atelier:
@@ -162,86 +298,9 @@ def smoke(binary, atelier=False, expect_panel=False, persona=False):
                     assert {look["id"] for look in people["yoruichi"]["looks"]} == {"yoruichi", "storm", "yoruichi_cat"}
                     assert {look["id"] for look in people["blair"]["looks"]} == {"blair", "blair_cat"}
                     assert all(look["animated"] for name in ("yoruichi", "blair") for look in people[name]["looks"])
-                assert ipc("update_settings", {"changes": {"character": "mira"}})["value"]["character"] == "mira"
-                assert ipc("get_settings")["value"]["character"] == "mira"
-                if atelier:
-                    def ui_button(label):
-                        return evaluate("""
-                            const button = [...document.querySelectorAll('button')]
-                                .find(el => !el.disabled && el.textContent.trim() === arguments[0]);
-                            if (!button) return false;
-                            button.click();
-                            return true;
-                        """, [label])
-
-                    def portrait(name, stem, extension):
-                        return evaluate(r"""
-                            const [name, stem, extension] = arguments;
-                            const image = [...document.querySelectorAll('.avatar__portrait')]
-                                .find((portrait) => portrait.alt === name);
-                            if (!image?.complete || image.naturalWidth !== 576 || image.naturalHeight !== 512) return false;
-                            const filename = new URL(image.currentSrc).pathname.split('/').pop();
-                            return filename.startsWith(stem + '-') && filename.endsWith('.' + extension) ? filename : false;
-                        """, [name, stem, extension])
-
-                    def ui_motion(enabled):
-                        return evaluate("""
-                            const motion = document.querySelector('.settings-body input[role="switch"]');
-                            if (!motion) return false;
-                            if (motion.checked !== arguments[0]) motion.click();
-                            return true;
-                        """, [enabled])
-
-                    def ui_look(look):
-                        return evaluate("""
-                            const select = document.querySelector('.settings-body select');
-                            if (!select) return false;
-                            select.value = arguments[0];
-                            select.dispatchEvent(new Event('change', { bubbles: true }));
-                            return select.value === arguments[0];
-                        """, [look])
-
-                    def idle(name, look):
-                        return portrait(name, look if reduced else "idle", idle_extension)
-
-                    reduced = evaluate("return matchMedia('(prefers-reduced-motion: reduce)').matches")
-                    idle_extension = "png" if reduced else "webp"
-                    wait_for(lambda: ui_button("Блэр"), "Blair profile control")
-                    blair_idle = wait_for(lambda: idle("Блэр", "blair"), "decoded Blair idle in WebKitGTK")
-                    wait_for(lambda: ui_button("Настроить"), "Blair appearance settings")
-                    wait_for(lambda: ui_motion(False), "disable Blair motion in preview")
-                    wait_for(lambda: portrait("Блэр", "blair", "png"), "decoded Blair still when profile motion is disabled")
-                    wait_for(lambda: ui_look("blair_cat"), "select Blair cat preview")
-                    wait_for(lambda: portrait("Блэр", "blair_cat", "png"), "decoded Blair cat still")
-                    wait_for(lambda: ui_motion(True), "enable Blair cat motion in preview")
-                    blair_cat_idle = wait_for(lambda: idle("Блэр", "blair_cat"), "decoded Blair cat idle")
-                    assert blair_cat_idle != blair_idle
-                    wait_for(lambda: ui_button("Отмена"), "close Blair appearance preview")
-                    wait_for(lambda: idle("Блэр", "blair") == blair_idle, "restore Blair human idle")
-
-                    wait_for(lambda: ui_button("Йоруичи"), "Yoruichi profile control")
-                    yoruichi_idle = wait_for(lambda: idle("Йоруичи", "yoruichi"), "decoded Yoruichi idle")
-                    wait_for(lambda: ui_button("Настроить"), "Yoruichi appearance settings")
-                    wait_for(lambda: ui_motion(False), "disable Yoruichi motion in preview")
-                    wait_for(lambda: ui_look("yoruichi_cat"), "select Yoruichi cat preview")
-                    wait_for(lambda: portrait("Йоруичи", "yoruichi_cat", "png"), "decoded Yoruichi cat still")
-                    wait_for(lambda: ui_motion(True), "enable Yoruichi cat motion in preview")
-                    yoruichi_cat_idle = wait_for(lambda: idle("Йоруичи", "yoruichi_cat"), "decoded Yoruichi cat idle")
-                    assert yoruichi_cat_idle != yoruichi_idle
-                    wait_for(lambda: ui_button("Отмена"), "close Yoruichi appearance preview")
-
-                    change = ipc("update_profile", {"character": "yoruichi", "changes": {"look": "storm"}})["value"]
-                    assert change["look"] == "storm"
-                    profiles = {profile["id"]: profile for profile in ipc("get_profiles")["value"]}
-                    assert profiles["yoruichi"]["look"] == "storm"
-                    assert profiles["blair"]["look"] == "blair" and profiles["blair"]["motion"], profiles["blair"]
-                    assert profiles["blair"]["view"] == "2d", profiles["blair"]
-                    wait_for(lambda: ui_button("Мира"), "Mira profile control")
-                    wait_for(
-                        lambda: evaluate("return [...document.querySelectorAll('h1,h2')].some(h => h.textContent.trim() === 'Мира')"),
-                        "Mira profile",
-                    )
-                    wait_for(lambda: idle("Мира", "mira"), "decoded Mira idle in WebKitGTK")
+                assert ipc("update_settings", {"changes": {"character": "yoruichi"}})["value"]["character"] == "yoruichi"
+                assert ipc("get_settings")["value"]["character"] == "yoruichi"
+                atelier_report = check_storm_atelier(evaluate, ipc) if atelier else None
                 persona_report = check_persona_ipc(ipc, people) if persona else None
                 diagnostics = ipc("desktop_diagnostics")["value"]
                 assert diagnostics["service_ready"]
@@ -259,7 +318,7 @@ def smoke(binary, atelier=False, expect_panel=False, persona=False):
                 report = {
                     "session": diagnostics["session"],
                     "profile_count": len(people),
-                    "service": "authenticated IPC, saved and retrieved Mira",
+                    "service": "authenticated IPC, saved and retrieved Yoruichi",
                     "compact": "panel fallback" if expect_panel else "observe and restore",
                     "click_through_reported": observed["click_through"],
                     "capture": diagnostics["capture_detail"],
@@ -269,16 +328,8 @@ def smoke(binary, atelier=False, expect_panel=False, persona=False):
                     report["overlay"] = observed["overlay"]
                 if persona_report is not None:
                     report["persona"] = persona_report
-                if atelier:
-                    report["atelier"] = f"Mira idle {idle_extension.upper()} decoded at 576×512"
-                    report["extra_profiles"] = {
-                        "blair_idle": idle_extension.upper(),
-                        "blair_cat_idle": idle_extension.upper(),
-                        "yoruichi_cat_idle": idle_extension.upper(),
-                        "stills_with_motion_disabled": ["blair.png", "blair_cat.png", "yoruichi_cat.png"],
-                        "independent_looks": {"yoruichi": profiles["yoruichi"]["look"], "blair": profiles["blair"]["look"]},
-                        "blair_legacy_view": profiles["blair"]["view"],
-                    }
+                if atelier_report is not None:
+                    report["atelier"] = atelier_report
                 print(json.dumps(report, ensure_ascii=False))
             finally:
                 if session:
@@ -295,7 +346,7 @@ def smoke(binary, atelier=False, expect_panel=False, persona=False):
 if __name__ == "__main__":
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("binary", type=Path)
-    args.add_argument("--atelier", action="store_true", help="verify the packaged Atelier WebP")
+    args.add_argument("--atelier", action="store_true", help="verify Storm's packaged 2D views and legacy fallback")
     args.add_argument("--persona", action="store_true", help="verify the packaged Persona presets and IPC")
     args.add_argument("--expect-panel", action="store_true", help="expect diagnostic fallback in an unsupported session")
     options = args.parse_args()
