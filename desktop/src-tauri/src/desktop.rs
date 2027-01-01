@@ -1100,6 +1100,8 @@ pub fn run() {
             ipc::update_companion_memory,
             ipc::report_companion_scene,
             ipc::report_game_session,
+            ipc::game_match_context,
+            ipc::report_auto_game,
             ipc::companion_match,
             ipc::preview_companion,
             ipc::get_models,
@@ -1141,6 +1143,12 @@ pub fn run() {
             game_session::game_session_configure,
             game_session::game_session_pause,
             game_session::game_session_stop,
+            game_session::auto::game_auto_catalog,
+            game_session::auto::game_auto_authorize,
+            game_session::auto::game_auto_start,
+            game_session::auto::game_auto_stop,
+            game_session::auto::game_auto_configure,
+            game_session::auto::game_auto_preview,
             configure_shortcut,
             quit_app
         ])

@@ -425,6 +425,50 @@ pub async fn report_game_session(
     Ok(Some(json!({ "state": state, "remaining_ms": remaining_ms })))
 }
 
+#[tauri::command]
+pub async fn game_match_context(window: WebviewWindow, service: State<'_, Service>) -> Result<Value, String> {
+    if window.label() != "main" {
+        return Err("Игровой контекст доступен только в панели.".into());
+    }
+    get(&service, "/api/companions/yoruichi/game-context").await
+}
+
+#[tauri::command]
+pub async fn report_auto_game(
+    window: WebviewWindow, service: State<'_, Service>, thread_id: String,
+    revision: u64, candidate_id: String,
+) -> Result<Option<Value>, String> {
+    if window.label() != "main" {
+        return Err("Исход игрового сеанса доступен только в панели.".into());
+    }
+    let thread_id = uuid(&thread_id)?;
+    uuid(&candidate_id)?;
+    let connection = service.connection().await?;
+    let app = window.app_handle();
+    let Some(claim) = crate::desktop::game_session::auto::claim_auto(app, revision, &candidate_id) else {
+        return Ok(None);
+    };
+    let mut payload = json!({
+        "thread_id": thread_id, "operation_id": claim.operation_id,
+        "match_id": claim.match_id, "game_id": claim.game_id, "expected_epoch": claim.epoch,
+    });
+    let path = match (claim.kind, claim.outcome) {
+        ("start", None) => {
+            payload["action"] = json!("auto_next");
+            "/api/companions/yoruichi/match"
+        }
+        ("result", Some(outcome)) if claim.match_id.is_some() => {
+            payload["source"] = json!("auto_window");
+            payload["outcome"] = json!(outcome);
+            "/api/companions/yoruichi/scene"
+        }
+        _ => return Ok(None),
+    };
+    let state: Value = connection.json(Method::POST, path, &[], Some(&payload)).await?;
+    let remaining_ms = crate::desktop::game_session::auto::remaining_auto_ms(app, revision, &candidate_id);
+    Ok(Some(json!({ "state": state, "remaining_ms": remaining_ms })))
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchAction { Current, Next }
@@ -432,11 +476,14 @@ pub enum MatchAction { Current, Next }
 #[tauri::command]
 pub async fn companion_match(
     service: State<'_, Service>, character: Character, thread_id: String, action: MatchAction, operation_id: Option<String>,
+    expected_match_id: Option<String>, check_previous: Option<bool>,
 ) -> Result<Value, String> {
     uuid(&thread_id)?;
     if let Some(id) = &operation_id { uuid(id)?; }
+    if let Some(id) = &expected_match_id { uuid(id)?; }
     service.connection().await?.json(Method::POST, &format!("/api/companions/{}/match", character.id()),
-        &[], Some(&json!({"thread_id": thread_id, "operation_id": operation_id, "action": action}))).await
+        &[], Some(&json!({"thread_id": thread_id, "operation_id": operation_id, "action": action,
+            "match_id": expected_match_id, "check_previous": check_previous.unwrap_or(false)}))).await
 }
 
 #[tauri::command]

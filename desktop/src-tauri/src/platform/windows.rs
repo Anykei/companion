@@ -41,7 +41,10 @@ use windows::{
 
 #[path = "windows_game.rs"]
 mod game;
-pub use game::{GameCapture, GameGeometry, GameWindow, game_preview};
+pub use game::{
+    ApprovedClient, AutoTarget, FixtureTarget, GameCapture, GameGeometry, GameWindow,
+    approve_client, game_preview, inspect_foreground,
+};
 
 pub fn wayland() -> bool {
     false

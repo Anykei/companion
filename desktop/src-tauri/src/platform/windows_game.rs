@@ -22,12 +22,17 @@ const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const DEVICE: &str = "device";
 const CLOSED: &str = "window_closed";
 
+#[path = "windows_auto.rs"]
+mod auto;
+pub use auto::{ApprovedClient, AutoTarget, FixtureTarget, approve_client, inspect_foreground};
+
 #[derive(Clone)]
 pub struct GameWindow {
     item: GraphicsCaptureItem,
     hwnd: isize,
     pid: u32,
     thread: u32,
+    process: Option<Arc<auto::GameProcess>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,6 +52,7 @@ impl GameWindow {
         let mut pid = 0;
         let thread = unsafe { GetWindowThreadProcessId(self.handle(), Some(&mut pid)) };
         thread == self.thread && pid == self.pid
+            && self.process.as_ref().is_none_or(|process| process.live())
     }
 
     pub fn foreground_state(&self) -> Result<Option<&'static str>, &'static str> {
@@ -137,6 +143,7 @@ pub fn game_preview(
         hwnd,
         pid,
         thread,
+        process: None,
     };
     if !window.owner_matches() {
         return Err(NO_FRAME.into());

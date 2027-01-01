@@ -13,6 +13,9 @@ use tauri::{
 };
 use uuid::Uuid;
 
+#[path = "auto_session.rs"]
+pub(crate) mod auto;
+
 #[cfg(windows)]
 use {
     super::{
@@ -139,7 +142,7 @@ pub(super) struct Preview {
 }
 
 #[derive(Clone, Serialize)]
-pub(super) struct Status {
+pub(crate) struct Status {
     supported: bool,
     phase: Phase,
     revision: u64,
@@ -151,6 +154,11 @@ pub(super) struct Status {
     diagnostic: Option<Diagnostic>,
     candidate: Option<CandidateView>,
     candidates: u64,
+    auto_enabled: bool,
+    game_id: Option<&'static str>,
+    auto_scene: Option<super::game_detector::GameScene>,
+    auto_bounds: Option<super::game_detector::FrameBounds>,
+    auto_candidate: Option<auto::CandidateView>,
 }
 
 #[derive(Default)]
@@ -168,6 +176,19 @@ struct Data {
     diagnostic: Option<Diagnostic>,
     pending: Option<Pending>,
     candidates: u64,
+    auto_enabled: bool,
+    auto_game: Option<&'static str>,
+    auto_scene: Option<super::game_detector::GameScene>,
+    auto_bounds: Option<super::game_detector::FrameBounds>,
+    auto_pending: Option<auto::Pending>,
+    #[cfg(windows)]
+    auto_binding: Option<auto::Binding>,
+    #[cfg(windows)]
+    auto_round: Option<Uuid>,
+    #[cfg(windows)]
+    auto_job: Option<auto::Job>,
+    #[cfg(windows)]
+    auto_preview: Option<auto::PreviewRequest>,
     #[cfg(windows)]
     tickets: Option<Tickets>,
     #[cfg(windows)]
@@ -181,12 +202,18 @@ struct Data {
 impl Data {
     fn game_active(&self) -> bool {
         matches!(self.phase, Phase::Watching | Phase::Paused)
+            && (!self.auto_enabled || self.auto_game.is_some())
     }
 
     fn invalidate(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.pending = None;
         self.diagnostic = None;
+        self.auto_pending = None;
+        self.auto_scene = None;
+        self.auto_bounds = None;
+        #[cfg(windows)]
+        { self.auto_round = None; }
     }
 
     fn stop(&mut self, reason: Option<&'static str>) {
@@ -199,10 +226,17 @@ impl Data {
         self.settled = false;
         self.issued_match = None;
         self.user_paused = false;
+        self.auto_enabled = false;
+        self.auto_game = None;
         #[cfg(windows)]
         {
             self.tickets = None;
             self.selection = None;
+            self.auto_binding = None;
+            self.auto_preview = None;
+            if let Some(job) = &self.auto_job {
+                job.cancel.cancel();
+            }
             if let Some((_, cancel)) = &self.preview_job {
                 cancel.cancel();
             }
@@ -218,7 +252,7 @@ impl Data {
             .as_ref()
             .and_then(|pending| Some((pending, pending.remaining()?)));
         let diagnostic = self.diagnostic.as_ref().map(|diagnostic| Diagnostic {
-            candidate: alive.map(|(pending, _)| pending.outcome),
+            candidate: if self.auto_enabled { diagnostic.candidate } else { alive.map(|(pending, _)| pending.outcome) },
             ..diagnostic.clone()
         });
         Status {
@@ -232,6 +266,11 @@ impl Data {
             user_paused: self.user_paused,
             diagnostic,
             candidates: self.candidates,
+            auto_enabled: self.auto_enabled,
+            game_id: self.auto_game,
+            auto_scene: self.auto_scene,
+            auto_bounds: self.auto_bounds,
+            auto_candidate: self.auto_pending.as_ref().and_then(auto::Pending::view),
             candidate: alive
                 .filter(|_| !self.settled)
                 .and_then(|(pending, remaining_ms)| {
@@ -381,6 +420,8 @@ fn update_tray(app: &AppHandle) {
         let data = game.data.lock().unwrap();
         let title = match (data.phase, data.reason) {
             (Phase::Watching, _) => "Игровая сессия: наблюдение",
+            (Phase::Paused, Some("waiting_game")) => "Игровая сессия: поиск разрешённой игры",
+            (Phase::Paused, Some("profile_unverified")) => "War Thunder: экспериментальный профиль",
             (Phase::Paused, Some("user_paused")) => "Игровая сессия: пауза",
             (Phase::Paused, Some("window_minimized")) => "Игровая сессия: окно свёрнуто",
             (Phase::Paused, Some("manual_capture")) => "Игровая сессия: разовый захват",
@@ -391,7 +432,22 @@ fn update_tray(app: &AppHandle) {
             (_, Some("device" | "source_denied")) => "Игровая сессия: источник недоступен",
             _ => "Игровая сессия выключена",
         };
-        (data.game_active(), data.user_paused, title)
+        let title = match (data.auto_enabled, data.source_name.as_deref(), data.phase, data.auto_scene) {
+            (true, Some(name), Phase::Watching, scene) => {
+                use super::game_detector::GameScene;
+                let scene = match scene {
+                    Some(GameScene::Menu) => "Меню",
+                    Some(GameScene::Start) => "Начало боя",
+                    Some(GameScene::Live) => "Идёт бой",
+                    Some(GameScene::Result) => "Итог",
+                    Some(GameScene::Replay) => "Повтор",
+                    _ => "Распознавание",
+                };
+                format!("{name} · {scene} · Локально")
+            }
+            _ => title.to_owned(),
+        };
+        (data.game_active() || data.auto_enabled, data.user_paused, title)
     };
     let Some(icon) = app.tray_by_id("companion") else {
         game.tray_available.store(false, Ordering::Release);
@@ -399,7 +455,7 @@ fn update_tray(app: &AppHandle) {
     };
     let tray = game.tray.lock().unwrap();
     let installed = tray.as_ref().is_some_and(|tray| {
-        tray.status.set_text(title).is_ok()
+        tray.status.set_text(&title).is_ok()
             && tray.pause.set_enabled(active).is_ok()
             && tray
                 .pause
@@ -410,7 +466,7 @@ fn update_tray(app: &AppHandle) {
                 })
                 .is_ok()
             && tray.stop.set_enabled(active).is_ok()
-            && icon.set_tooltip(Some(title)).is_ok()
+            && icon.set_tooltip(Some(&title)).is_ok()
     });
     game.tray_available.store(installed, Ordering::Release);
 }
@@ -418,7 +474,16 @@ fn update_tray(app: &AppHandle) {
 pub(super) fn menu_action(app: &AppHandle, id: &str) -> bool {
     match id {
         "game-pause" => pause(app, None),
-        "game-stop" => stop(app, None),
+        "game-stop" => {
+            let was_auto = app.state::<Desktop>().game.data.lock().unwrap().auto_enabled;
+            stop(app, None);
+            if was_auto {
+                let _ = app.emit_to(
+                    "main", "companion://desktop-action",
+                    serde_json::json!({ "action": "game_auto_stopped" }),
+                );
+            }
+        }
         _ => return false,
     }
     true
@@ -462,7 +527,7 @@ pub(super) async fn wait_until_idle(app: &AppHandle) {
             let idle = game.idle.notified();
             let idle_now = {
                 let data = game.data.lock().unwrap();
-                data.worker.is_none() && data.preview_job.is_none()
+                data.worker.is_none() && data.preview_job.is_none() && data.auto_job.is_none()
             };
             if idle_now {
                 break;
@@ -478,7 +543,7 @@ fn pause(app: &AppHandle, paused: Option<bool>) {
     let desktop = app.state::<Desktop>();
     let mut data = desktop.game.data.lock().unwrap();
     let requested = paused.unwrap_or(!data.user_paused);
-    if !data.game_active() || data.user_paused == requested {
+    if (!data.game_active() && !data.auto_enabled) || data.user_paused == requested {
         return;
     }
     data.invalidate();
@@ -529,7 +594,7 @@ pub(super) async fn game_session_sources(window: WebviewWindow) -> Result<Vec<So
         }
         let revision = {
             let mut data = game.data.lock().unwrap();
-            if data.game_active() || data.worker.is_some() || data.preview_job.is_some() {
+            if data.game_active() || data.auto_job.is_some() || data.worker.is_some() || data.preview_job.is_some() {
                 return Err("Сначала останови текущую игровую сессию.".into());
             }
             data.stop(None);
@@ -817,7 +882,7 @@ pub(super) fn game_session_configure(
     let desktop = window.state::<Desktop>();
     let game = &desktop.game;
     let mut data = game.data.lock().unwrap();
-    if !data.game_active() || (count_results && data.profile == Profile::WarThunder) {
+    if data.auto_enabled || !data.game_active() || (count_results && data.profile == Profile::WarThunder) {
         return Err(if data.game_active() {
             "Профиль War Thunder доступен для диагностики до проверки на игровых кадрах."
         } else {
