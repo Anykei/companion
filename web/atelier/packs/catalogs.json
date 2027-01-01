@@ -1,0 +1,1192 @@
+{
+  "schemaVersion": 1,
+  "catalogs": [
+    "storm/catalog.json"
+  ],
+  "assets": {
+    "storm/looks/storm/full/f_ah.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_air1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_air2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_air3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_air4.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_air5.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_air6.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_air7.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_air8.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_blush.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_cheer.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_closed.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_compare_blink.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_compare_breathe.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_compare_down.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_compare_drop.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_compare_left.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_compare_lid.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_compare_peak.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_compare_rest.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_compare_right.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_compare_rise.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_crest.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_deep.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_doubt.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_doubtNod.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_down.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_downa.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_downb.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_eh.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_emotion0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_emotion1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_emotion2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_emotion3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_focus.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_focusNod.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_half.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_left.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_lefta.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_leftb.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_lift0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_lift1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_nod.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_open.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_part.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_reflect0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_reflect1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_reflect2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_reflect3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_reflect_blink.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_reflect_breathe.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_reflect_down.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_reflect_drop.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_reflect_lid.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_reflect_peak.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_reflect_rest.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_reflect_right.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_reflect_rise.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_reflect_up.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_right.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_righta.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_rightb.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_rise.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_sad.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_sadNod.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_sleepy.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_sleepyNod.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_smile.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_smileNod.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_speakBlink.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_surprise.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_sway1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_sway2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_sway3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_sway4.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_talk0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_talk1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_talk2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_talk3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_think0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_think1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_think2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_think3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_up.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_upa.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_upb.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_wave0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_wave1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_wave2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_wave3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_wink.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/f_winkNod.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/book_1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/book_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/check_0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/check_1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/check_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/check_3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/edge_0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/edge_1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/edge_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/edge_3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/lower_0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/lower_1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/lower_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/lower_3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/mid_0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/mid_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/pages_0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/pages_1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/pages_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/pages_3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/rest_0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/rest_1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/rest_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/rest_3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/sit_0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/sit_1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/sit_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/sit_3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/sitbreath_0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/sitbreath_1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/sitbreath_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/sitbreath_3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/toe_left_0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/toe_left_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/toe_right_0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/toe_right_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/turn_0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/turn_1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/turn_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/turn_3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/walk_left_0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/walk_left_1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/walk_left_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/walk_left_3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/walk_left_4.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/walk_left_5.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/walk_left_7.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/walk_right_0.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/walk_right_1.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/walk_right_2.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/walk_right_3.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/walk_right_4.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/walk_right_5.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/life/walk_right_7.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/full/still.png": [
+      512,
+      960
+    ],
+    "storm/looks/storm/fx/dots.webp": [
+      144,
+      72
+    ],
+    "storm/looks/storm/fx/question.webp": [
+      160,
+      144
+    ],
+    "storm/looks/storm/fx/sleep.webp": [
+      160,
+      144
+    ],
+    "storm/looks/storm/fx/spark.webp": [
+      160,
+      144
+    ],
+    "storm/looks/storm/fx/sweat.webp": [
+      84,
+      128
+    ],
+    "storm/looks/storm/head/chin.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/closed.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/closed_part.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/closed_smile.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/doubt.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/down.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/floating.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/focus.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/half.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/half_open.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/half_part.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/half_smile.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/intake.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/joy.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/leanL.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/leanR.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/left.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/left_part.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/lifted.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/midDown.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/midL.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/midR.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/midUp.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/nod.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/open.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/part.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/right.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/right_part.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/round.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/sad.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/settling.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/shy.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/sleepy.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/smile.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/smirk.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/still.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/surprise.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/tilt.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/turnL.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/turnR.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/up.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/up_part.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/head/wink.png": [
+      448,
+      448
+    ],
+    "storm/looks/storm/torso/alert.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/blink.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/blink_d2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/blink_e_d2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/carry1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/carry2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/carry3.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/carry4.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/carry4_d1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/carry4_d2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/carry4_d3.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/carry5.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/carry6.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/compare1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/compare2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/compare3.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/compare3_d1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/compare3_d2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/compare3_d3.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/dream_blink.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/dream_glance.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/explain1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/explain2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/explain3.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/explain4.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/explain5.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/explain6.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/faces1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/faces2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/faces3.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/faces4.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/faces5.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/faces6.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/frown.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/half.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/half_d2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/half_o_d1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/look1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/look2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/look3.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/look4.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/look5.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/look6.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/point1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/point2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/point3.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/point4.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/point5.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/point6.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/reflect1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/reflect2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/reflect2_d1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/reflect2_d2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/reflect2_d3.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/reflect5.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/reflect6.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/respond1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/respond2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/respond3.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/respond4.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/respond5.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/respond6.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/rest1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/rest2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/rest3.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/rest4.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/rest5.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/rest6.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/side_eye.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/smirk.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/speech_a.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/speech_a_d1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/speech_e.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/speech_e_d2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/speech_o.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/speech_o_d1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/still.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/still_d1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/still_d2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/still_d3.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/talk6.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/tease.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/test_blink.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/test_front.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/test_half.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/test_scan.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/test_soft.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/wave1.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/wave2.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/wave3.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/wave4.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/wave5.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/wave6.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/wink.png": [
+      576,
+      512
+    ],
+    "storm/looks/storm/torso/wink_half.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi/full/still.png": [
+      512,
+      960
+    ],
+    "storm/looks/yoruichi/head/still.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi/torso/still.png": [
+      576,
+      512
+    ],
+    "storm/looks/yoruichi_cat/full/still.png": [
+      512,
+      736
+    ],
+    "storm/looks/yoruichi_cat/head/still.png": [
+      448,
+      448
+    ],
+    "storm/looks/yoruichi_cat/torso/still.png": [
+      576,
+      512
+    ]
+  }
+}

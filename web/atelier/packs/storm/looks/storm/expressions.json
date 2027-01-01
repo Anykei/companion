@@ -1,0 +1,52 @@
+{
+  "views": {
+    "head": {
+      "calm": "head/still.png",
+      "smile": "head/smile.png",
+      "joy": "head/joy.png",
+      "shy": "head/shy.png",
+      "surprise": "head/surprise.png",
+      "focus": "head/focus.png",
+      "doubt": "head/doubt.png",
+      "sad": "head/sad.png",
+      "sleepy": "head/sleepy.png"
+    },
+    "torso": {
+      "calm": "torso/still.png",
+      "smile": "torso/faces1.png",
+      "joy": "torso/faces2.png",
+      "shy": "torso/faces3.png",
+      "surprise": "torso/faces4.png",
+      "focus": "torso/faces5.png",
+      "doubt": "torso/talk6.png",
+      "sad": "torso/faces6.png",
+      "sleepy": "torso/look6.png"
+    },
+    "full": {
+      "calm": "full/still.png",
+      "smile": "full/f_smile.png",
+      "joy": "full/f_emotion2.png",
+      "shy": "full/f_emotion1.png",
+      "surprise": "full/f_emotion0.png",
+      "focus": "full/f_focus.png",
+      "doubt": "full/f_doubt.png",
+      "sad": "full/f_sad.png",
+      "sleepy": "full/f_sleepy.png"
+    }
+  },
+  "head": {
+    "blink": [
+      "head/still.png",
+      "head/half.png",
+      "head/closed.png",
+      "head/half.png",
+      "head/still.png"
+    ],
+    "mouth": {
+      "closed": "head/still.png",
+      "part": "head/part.png",
+      "open": "head/open.png",
+      "round": "head/round.png"
+    }
+  }
+}

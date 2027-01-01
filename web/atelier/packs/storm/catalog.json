@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "defaultLookId": "storm",
+  "looks": [
+    {
+      "characterId": "yoruichi",
+      "lookId": "storm",
+      "displayName": "Йоруичи",
+      "label": "Бой",
+      "placeholder": false,
+      "manifest": "looks/storm/manifest.json"
+    },
+    {
+      "characterId": "yoruichi",
+      "lookId": "yoruichi",
+      "displayName": "Йоруичи",
+      "label": "Лето",
+      "placeholder": true,
+      "manifest": "looks/yoruichi/manifest.json"
+    },
+    {
+      "characterId": "yoruichi",
+      "lookId": "yoruichi_cat",
+      "displayName": "Йоруичи",
+      "label": "Кошка",
+      "placeholder": true,
+      "manifest": "looks/yoruichi_cat/manifest.json"
+    }
+  ]
+}
