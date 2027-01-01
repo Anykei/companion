@@ -477,6 +477,53 @@ test('Summer and Cat use their supplied canvas and geometry in every browser fra
   assert.deepEqual(errors, []);
 });
 
+test('the browser selects the installed Cat ear reaction from the visible head view', {timeout: 30_000}, async t => {
+  const {page, errors, posts, open} = await browserFixture(t);
+  await page.route('**/looks/yoruichi_cat/manifest.json', async route => {
+    const response = await route.fetch();
+    const pack = await response.json();
+    const view = pack.views.head;
+    view.clips = view.clips.filter(({action, variant}) => action !== 'touch' || variant !== 'ear');
+    const animated = view.clips.find(({action, source}) => action === 'idle' && source.type === 'frames').source.frames[0][0];
+    view.clips.push({action: 'touch', variant: 'ear', phase: 'once', from: 'neutral', to: 'neutral',
+      source: {type: 'frames', frames: [[view.still, 70], [animated, 700], [view.still, 70]]}});
+    await route.fulfill({response, json: pack});
+  });
+  await open();
+  await page.getByRole('button', {name: 'Настроить', exact: true}).click();
+  await page.locator('#look').selectOption('yoruichi_cat');
+  await page.getByLabel('Крупность', {exact: true}).selectOption('head');
+  await page.getByRole('button', {name: 'Сохранить настройки', exact: true}).click();
+  await page.locator('#editor').waitFor({state: 'hidden'});
+  const canvas = page.locator('#portraitCanvas[data-framing="head"][data-action="idle"]');
+  await canvas.waitFor();
+  const ear = await canvas.evaluate(async element => {
+    const {geometryAt, loadPack, zoneAt} = await import('/atelier/packages.js');
+    const view = (await loadPack('yoruichi_cat', 'yoruichi')).views.head;
+    const {width: w, height: h} = element;
+    const rgba = element.getContext('2d').getImageData(0, 0, w, h).data;
+    const allZones = [view.zones, ...view.clips.filter(({action}) => action === 'idle')
+      .flatMap(clip => [0, ...(clip.geometry ?? []).map(({atMs}) => atMs)].map(time => geometryAt(view, clip, time).zones))];
+    const rect = element.getBoundingClientRect();
+    const css = getComputedStyle(element);
+    const left = parseFloat(css.paddingLeft), top = parseFloat(css.paddingTop);
+    const width = rect.width - left - parseFloat(css.paddingRight);
+    const height = rect.height - top - parseFloat(css.paddingBottom);
+    const scale = Math.min(width / w, height / h);
+    for (let y = 16; y < h; y += 3) for (let x = 16; x < w; x += 3) {
+      if (rgba[4 * (y * w + x) + 3] < 128 || !allZones.every(zones => zoneAt(zones, x, y) === 'ear')) continue;
+      return [rect.left + left + (width - w * scale) / 2 + x * scale, rect.top + top + height - h * scale + y * scale];
+    }
+    return null;
+  });
+  assert.ok(ear);
+  await page.mouse.click(...ear);
+  await page.locator('#portraitCanvas[data-action="touch"][data-variant="ear"]').waitFor();
+  await canvas.waitFor();
+  assert.equal(posts.filter(item => item.path === '/api/chat').length, 0);
+  assert.deepEqual(errors, []);
+});
+
 test('Storm publishes a matching first model fragment with and without animation', {timeout: 30_000}, async t => {
   const {page, errors, posts, open} = await browserFixture(t);
   await open();

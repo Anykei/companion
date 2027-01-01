@@ -320,9 +320,11 @@ def exercise(overlay_process, *, baseline_only=False):
               "The cursor did not stay at the guarded point.")
         guard(point, covered)
 
-    def measure(covered):
+    def measure(covered, transparent_only=False):
         nonlocal clicks, scrolls, moved
-        _, _, _, center, corner = window_points()
+        frame, _, _, center, corner = window_points()
+        if transparent_only:
+            center = wintypes.POINT(frame.right - 13, frame.top + 12)
         clicks = scrolls = 0
         guard(center, covered)
         guard(corner, covered)
@@ -343,7 +345,8 @@ def exercise(overlay_process, *, baseline_only=False):
             time.sleep(0.01)
         cursor_at_target(corner, covered)
         check(clicks == expected and scrolls == 1, "The test window did not receive each click and one wheel event.")
-        print(json.dumps({"phase": "observe" if covered else "baseline", "target_hwnd": window,
+        phase = "desktop" if transparent_only else "observe" if covered else "baseline"
+        print(json.dumps({"phase": phase, "target_hwnd": window,
                           "overlay_hwnd": overlay, "clicks": clicks, "scrolls": scrolls,
                           "focus_losses": losses}), flush=True)
 
@@ -436,9 +439,9 @@ def exercise(overlay_process, *, baseline_only=False):
         if command.startswith("caption "):
             measure_caption(command.removeprefix("caption "))
             return
-        check(command == "observe", "The runner did not signal observation.")
+        check(command in ("observe", "desktop"), "The runner did not signal an overlay mode.")
         position(True)
-        measure(True)
+        measure(True, transparent_only=command == "desktop")
     finally:
         if moved:
             user32.SetCursorPos(old_point.x, old_point.y)

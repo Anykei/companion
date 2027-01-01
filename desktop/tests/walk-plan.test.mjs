@@ -4,8 +4,8 @@ import test from 'node:test';
 import { clipDuration } from '../../web/atelier/packages.js';
 import { tapGesture, touchReaction, touchZone } from '../src/director.ts';
 import {
-  chooseIdle, holdContactDrift, idleActivities, idleDelay, motionAt, pickIdleActivity, planWalk, routeClearAhead,
-  sampleWalk, stopWalk, viewFits, walkingSeries,
+  chooseDesktopInterest, chooseIdle, holdContactDrift, idleActivities, idleDelay, motionAt, pickIdleActivity, planWalk, routeClearAhead,
+  sampleWalk, stopWalk, usesNativeSupportLine, viewFits, walkingSeries,
 } from '../src/walk-plan.ts';
 
 const anchors = { base: [64, 79], grip: [64, 40], fx: [64, 0], foot_l: [74, 77], foot_r: [38, 77] };
@@ -81,6 +81,8 @@ test('a later base key offsets the canvas origin without moving the support line
   const sample = sampleWalk(route, route.startedAt + 20 + 175);
   assert.deepEqual(sample.base, [258.5, 150]);
   assert.deepEqual(sample.origin, [226, 111.5]);
+  assert.equal(usesNativeSupportLine(route.series), false);
+  assert.equal(usesNativeSupportLine(walkingSeries(view).find(({ direction }) => direction === 'left')), true);
 });
 
 test('whole silhouette and intermediate path enforce margins, blocked rectangles and one complete cycle minimum', () => {
@@ -256,6 +258,54 @@ test('Storm can sit, read or play with a glove without repeating the last activi
     { activities: true, sleep: true, quiet: false, joy: false }), []);
 });
 
+test('inspection uses a short feasible route, with in-place and glance fallbacks', () => {
+  const paths = settings({ cursor: [130, 150] });
+  const book = { id: 'activity.book', weight: 3, clips: [] };
+  const input = {
+    start: paths.start, area: paths.area, cursor: paths.cursor, paths,
+    weights: { rest: 2, activity: 3, walk: 5 }, activities: [book], inspect: true,
+  };
+  const free = chooseDesktopInterest({ ...input, home: [318, 150] }, () => 0.9);
+  assert.deepEqual(free, { kind: 'walk', direction: 'right', path: { direction: 'right', homeX: 318, cycles: 2 } });
+  const otherLevel = chooseDesktopInterest({ ...input, home: [318, 180] }, () => 0.9);
+  assert.equal(otherLevel.kind, 'walk');
+  assert.equal(otherLevel.path.homeX, undefined);
+  const far = chooseDesktopInterest({ ...input, home: [488, 150] }, () => 0.9);
+  assert.equal(far.kind, 'walk');
+  assert.equal(far.path.homeX, undefined);
+  const inPlace = { kind: 'activity', direction: 'right', activity: book };
+  assert.deepEqual(chooseDesktopInterest({ ...input, fitsDestination: () => false }, () => 0.9), inPlace);
+  const obstructed = { ...paths, obstacles: [
+    { x: 290, y: 80, width: 100, height: 100 },
+    { x: 200, y: 80, width: 16, height: 100 },
+  ] };
+  assert.deepEqual(chooseDesktopInterest({ ...input, paths: obstructed }, () => 0.9), inPlace);
+  assert.deepEqual(chooseDesktopInterest({ ...input, paths: undefined }, () => 0.9), inPlace);
+  assert.deepEqual(chooseDesktopInterest({ ...input, paths: undefined }, () => 0), inPlace);
+  assert.deepEqual(chooseDesktopInterest({ ...input, paths: undefined, inspect: false }, () => 0), { kind: 'rest' });
+  const resting = { ...input, paths: undefined, previousActivity: book.id };
+  assert.deepEqual(chooseDesktopInterest(resting, () => 0.9), { kind: 'look', direction: 'right' });
+  assert.deepEqual(chooseDesktopInterest({ ...resting, inspect: false }, () => 0.9), { kind: 'rest' });
+});
+
+test('in-place interests use the current look and avoid the protected pointer', () => {
+  const manifest = (look) => JSON.parse(readFileSync(new URL(
+    `../../web/atelier/packs/storm/looks/${look}/manifest.json`, import.meta.url), 'utf8'));
+  const area = { x: 0, y: 0, width: 1400, height: 1000 };
+  const preferences = { activities: true, sleep: false, quiet: false, joy: false, tone: 'calm' };
+  const summer = idleActivities(manifest('yoruichi').views.full, [650, 860], 0.5, area, [], preferences);
+  const cat = idleActivities(manifest('yoruichi_cat').views.full, [650, 860], 0.5, area, [], preferences);
+  assert.ok(summer.some(({ id }) => ['activity.book', 'activity.hair'].includes(id)));
+  assert.ok(cat.some(({ id }) => ['activity.groom', 'activity.yarn'].includes(id)));
+  for (const activities of [summer, cat]) {
+    const selected = chooseDesktopInterest({ start: [650, 860], area, activities,
+      weights: { rest: 2, activity: 3, walk: 5 }, inspect: true }, () => 0.9);
+    assert.equal(selected.kind, 'activity');
+    assert.equal(selected.activity.clips[0].from, 'neutral');
+    assert.equal(selected.activity.clips[2].to, 'neutral');
+  }
+  assert.deepEqual(idleActivities(manifest('storm').views.full, [650, 860], 0.5, area, [], preferences, [650, 850]), []);
+});
 test('reserved touch keeps the hand, softens hair and leaves clothing for carrying', () => {
   const reaction = (name, policy) => {
     const zone = touchZone(name);

@@ -10,21 +10,26 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { verifyDesktopEdge } from './windows-edge-smoke.mjs';
 
 const fixtures = dirname(fileURLToPath(import.meta.url));
 const root = resolve(fixtures, '..', '..');
 const [exe, option, python = join(root, '.venv', 'Scripts', 'python.exe')] = process.argv.slice(2);
 const sourceMode = exe && resolve(exe).toLowerCase() === join(root, 'start-debug.cmd').toLowerCase();
 const demoDirectory = option === '--chat' && process.env.COMPANION_TEST_DEMO_DIR;
+const lifeDemoDirectory = option === '--desktop-life' && process.env.COMPANION_TEST_DEMO_DIR;
+const stressDesktopLife = option === '--desktop-life' && process.env.COMPANION_TEST_DESKTOP_STRESS === '1';
 const autoGame = option === '--auto-game';
 const gameFixture = autoGame && (process.env.COMPANION_TEST_GAME_FIXTURE ?? join(fixtures, 'game_auto_scene.html'));
 const gameDemoDirectory = gameFixture && process.env.COMPANION_TEST_DEMO_DIR;
 const stressGame = gameFixture && process.env.COMPANION_TEST_GAME_STRESS === '1';
 const checkAtelier = process.env.COMPANION_TEST_ATELIER === '1';
 const captureKind = option === '--capture-window' ? 'window' : option === '--capture-display' ? 'display' : undefined;
-if (process.platform !== 'win32' || !exe || (option && !captureKind && !['--chat', '--auto-game', '--performance', '--focus', '--system-close', '--walk', '--utterance'].includes(option))) {
-  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs start-debug.cmd|path/to/companion-lab.exe [--chat | --auto-game | --performance | --focus | --walk | --utterance | --system-close | --capture-window | --capture-display] [python.exe]');
+if (process.platform !== 'win32' || !exe || (option && !captureKind && !['--chat', '--auto-game', '--performance', '--focus', '--system-close', '--walk', '--utterance', '--desktop-life', '--desktop-focus', '--desktop-edge'].includes(option))) {
+  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs start-debug.cmd|path/to/companion-lab.exe [--chat | --auto-game | --desktop-life | --desktop-focus | --desktop-edge | --performance | --focus | --walk | --utterance | --system-close | --capture-window | --capture-display] [python.exe]');
 }
+
+class LauncherExited extends Error {}
 
 async function until(label, sample, limit = 20_000) {
   const end = Date.now() + limit;
@@ -33,7 +38,10 @@ async function until(label, sample, limit = 20_000) {
     try {
       const result = await sample();
       if (result) return result;
-    } catch (error) { latest = String(error); }
+    } catch (error) {
+      if (error instanceof LauncherExited) throw error;
+      latest = String(error);
+    }
     await sleep(175);
   }
   throw new Error(`${label} timed out${latest ? ` (${latest})` : ''}`);
@@ -395,6 +403,7 @@ function startFocusProbe(processId) {
       return report;
     },
     observe() { child.stdin.write('observe\n'); },
+    desktop() { child.stdin.write('desktop\n'); },
     caption(tail) { child.stdin.write(`caption ${tail}\n`); },
     async close() {
       if (child.exitCode === null) {
@@ -439,6 +448,277 @@ async function verifyUtterance(panel) {
     await probe.close();
     await invoke(panel, 'set_window_mode', { mode: 'panel' });
   }
+}
+
+async function verifyDesktopFocus(panel) {
+  await until('overlay initialization', async () => (await invoke(panel, 'desktop_diagnostics')).overlay.readiness);
+  const probe = startFocusProbe(appProcessId);
+  try {
+    await probe.read('baseline');
+    assert.equal((await invoke(panel, 'set_window_mode', { mode: 'desktop' })).mode, 'desktop');
+    await until('registered Desktop silhouette', async () => (await invoke(panel, 'desktop_diagnostics')).overlay.can_pin);
+    probe.desktop();
+    console.log('PASS Desktop transparent corners, click and wheel passthrough', JSON.stringify(await probe.read('desktop')));
+  } finally {
+    await probe.close();
+    await invoke(panel, 'set_window_mode', { mode: 'panel' });
+  }
+}
+
+async function verifyDesktopLife(panel) {
+  const native = async (steps) => {
+    const { stdout } = await run(resolve(python), [join(fixtures, 'windows_desktop_life.py'),
+      String(appProcessId), JSON.stringify(steps)], { windowsHide: true, timeout: 9000 });
+    return JSON.parse(stdout);
+  };
+  const profile = async () => (await invoke(panel, 'get_profiles')).find(({ id }) => id === 'yoruichi');
+  const stats = async () => (await invoke(panel, 'desktop_diagnostics')).cursor_attention;
+  assert.ok((await stats()).supported);
+  await setMotionPreference(panel, 'no-preference');
+  await chooseFraming(panel, 'full');
+  async function setDesktopPreference(label, field, enabled) {
+    await waitFor(panel, label, `(() => {
+      const input = [...document.querySelectorAll('label')].find(item => item.textContent.trim() === ${JSON.stringify(label)})
+        ?.querySelector('input');
+      if (!input || input.disabled) return false;
+      if (input.checked !== ${enabled}) input.click();
+      return true;
+    })()`);
+    await until(`saved ${field}`, async () => (await profile())[field] === enabled);
+  }
+  await button(panel, '.topbar button', 'Настройки');
+  await setDesktopPreference('Касания на рабочем столе', 'overlay_touch', true);
+  await setDesktopPreference('Замечать курсор', 'overlay_attention', true);
+  await setDesktopPreference('Занятия на месте', 'idle_activities', true);
+  await until('native overlay initialized', async () => (await invoke(panel, 'desktop_diagnostics')).overlay.readiness);
+  await button(panel, '.topbar button', 'Рабочий стол');
+  await until('interactive Desktop mode', async () => (await invoke(panel, 'desktop_diagnostics')).mode === 'desktop');
+  const overlay = await windowTarget('the native Desktop life overlay', (target) => target.url.endsWith('/overlay.html'));
+  await setMotionPreference(overlay, 'no-preference');
+  await checkAtelierFrame(overlay, 'visible full Storm frame for pointer gestures', [512, 960]);
+  const manifest = JSON.parse(await readFile(join(root, 'web/atelier/packs/storm/looks/storm/manifest.json'), 'utf8')).views.full;
+  const idleZones = manifest.clips.filter(({ action, phase }) => action === 'idle' && phase === 'hold')
+    .flatMap(({ geometry }) => (geometry ?? []).map(({ zones }) => zones).filter(Boolean));
+  const canvas = "document.querySelector('canvas.avatar__portrait')";
+  const idle = () => waitFor(overlay, 'settled neutral frame', `${canvas}?.dataset.action === 'idle'`);
+  const labels = [];
+  async function save(label) {
+    if (!lifeDemoDirectory) return;
+    await mkdir(lifeDemoDirectory, { recursive: true });
+    const pngs = [];
+    for (let frame = 0; frame < 6; frame++) {
+      const png = `life-${labels.length + 1}-${frame + 1}.png`;
+      const data = await overlay.js(`${canvas}.toDataURL()`);
+      await writeFile(join(lifeDemoDirectory, png), Buffer.from(data.split(',')[1], 'base64'));
+      pngs.push(png);
+      if (frame < 5) await sleep(115);
+    }
+    labels.push({ pngs, label });
+    await writeFile(join(lifeDemoDirectory, 'frames.json'), JSON.stringify(labels, null, 2));
+  }
+  const coordinate = (kind) => until(`visible ${kind} point`, () => overlay.js(`(() => {
+    const image = ${canvas};
+    if (!image) return null;
+    const {zones,anchors,idleZones} = ${JSON.stringify({ zones: manifest.zones, anchors: manifest.anchors, idleZones })};
+    const rect = image.getBoundingClientRect();
+    const scale = Math.min(rect.width / image.width, rect.height / image.height);
+    const left = rect.left + (rect.width - image.width * scale) / 2;
+    const top = rect.bottom - image.height * scale;
+    const position = (x,y) => [Math.round(left+x*scale), Math.round(top+y*scale)];
+    const kind = ${JSON.stringify(kind)};
+    if (kind === 'face') return position(...anchors.face);
+    const alpha = image.getContext('2d').getImageData(0,0,image.width,image.height).data;
+    const currentAvatar = image.closest('.avatar')?.__vueParentComponent?.exposed;
+    function raw(geometry,x,y) {
+      for (const {id,polygon} of geometry) {
+        let inside = false;
+        for (let i=0,j=polygon.length-1;i<polygon.length;j=i++) {
+          const [a,b]=polygon[i], [c,d]=polygon[j];
+          if ((b>y)!==(d>y) && x<(c-a)*(y-b)/(d-b)+a) inside=!inside;
+        }
+        if (inside) return id;
+      }
+      return null;
+    }
+    function at(x,y) {
+      if (alpha[(y * image.width + x) * 4 + 3] < 180) return null;
+      const base = raw(zones,x,y);
+      if (kind === 'stroke' ? !['hair','head','forehead'].includes(base) : base !== kind) return null;
+      if (kind.startsWith('hand') && !idleZones.every(z => raw(z,x,y) === kind)) return null;
+      return currentAvatar?.silhouetteHit ? currentAvatar.silhouetteHit(...position(x,y))?.zone : base;
+    }
+    if (kind === 'stroke') {
+      if ([217,233,249,265,281,298].every(x => ['hair','head','forehead'].includes(at(x,175)))) {
+        return [position(217,175), position(298,175)];
+      }
+      const distance = Math.ceil(27/scale);
+      for (let y=80;y<300;y+=4) for (let x=10;x<image.width-distance-10;x+=3) {
+        if (['hair','head','forehead'].includes(at(x,y)) &&
+            [0,1,2,3,4,5].every(i => ['hair','head','forehead'].includes(at(x+Math.floor(distance*i/5),y)))) {
+          return [position(x,y), position(x+distance,y)];
+        }
+      }
+    } else {
+      const authored = {hand_l:[392,527], clothes:[288,398]}[kind];
+      if (authored && at(...authored) === kind) return position(...authored);
+      for (let y=12;y<image.height-12;y+=3) for (let x=12;x<image.width-12;x+=3) {
+        if (at(x,y) === kind && at(x+4,y) === kind && at(x-4,y) === kind && at(x,y+4) === kind) return position(x,y);
+      }
+    }
+    return null;
+  })()`));
+  await idle();
+  await until('attention is polling only the Desktop overlay', async () => {
+    const observed = await stats();
+    if (!observed.active) {
+      const { mode, revision, walk } = await invoke(overlay, 'overlay_snapshot');
+      const details = { observed, mode, revision,
+        attention: walk.attention, initiative: walk.initiative, quiet: walk.quiet, busy: walk.busy, reduced: walk.reduced,
+        visibility: await overlay.js('document.visibilityState') };
+      throw new Error(JSON.stringify(details));
+    }
+    return true;
+  });
+  const origin = await coordinate('face');
+  const { origin: windowOrigin, work } = await invoke(panel, 'get_overlay_space');
+  const faceInWork = windowOrigin.x + origin[0] - work.x;
+  const side = faceInWork > work.width / 2 ? -1 : 1;
+  const direction = side < 0 ? 'left' : 'right';
+  const [, before] = await Promise.all([
+    native([['move', origin[0] + side * 420, origin[1]], ['sleep', 4400],
+      ['move', origin[0] + side * 120, origin[1]], ['sleep', 1400]]),
+    (async () => {
+      await sleep(3500);
+      const observed = await stats();
+      await waitFor(overlay, `rendered glance to the ${direction}`, `${canvas}?.dataset.action === 'look' && ${canvas}?.dataset.variant === '${direction}'`);
+      await save(`Курсор ${side < 0 ? 'слева' : 'справа'} · взгляд в его сторону`);
+      return observed;
+    })(),
+  ]);
+  assert.equal((await stats()).looks, before.looks + 1);
+  await idle();
+  await sleep(600);
+
+  await overlay.js(`(() => {
+    window.__desktopLifeEvents = [];
+    for (const type of ['pointerdown','pointerup','pointercancel','lostpointercapture']) {
+      document.addEventListener(type, event => {
+        const figure = document.querySelector('.avatar');
+        const hit = figure?.__vueParentComponent?.exposed?.silhouetteHit?.(event.clientX, event.clientY);
+        window.__desktopLifeEvents.push({type, button:event.button, primary:event.isPrimary, zone:hit?.zone,
+          t:event.timeStamp, frame:${canvas}?.dataset.action});
+      }, true);
+    }
+  })()`);
+  async function handTap() {
+    const hand = await coordinate('hand_l');
+    const firstWave = overlay.js(`new Promise(resolve => {
+      const figure = ${canvas};
+      window.__desktopLifeEvents.length = 0;
+      const sample = new OffscreenCanvas(48, 90);
+      const ctx = sample.getContext('2d', { willReadFrequently: true });
+      let frameId;
+      let neutral;
+      const deadline = setTimeout(() => { cancelAnimationFrame(frameId); resolve(null); }, 8000);
+      function frame() {
+        ctx.clearRect(0, 0, 48, 90);
+        ctx.drawImage(figure, 0, 0, 48, 90);
+        const pixels = ctx.getImageData(0, 0, 48, 90).data;
+        if (figure.dataset.action === 'idle') neutral = pixels;
+        if (figure.dataset.action === 'wave' && neutral && pixels.some((channel, index) => channel !== neutral[index])) {
+          clearTimeout(deadline);
+          resolve(performance.timeOrigin + performance.now());
+          return;
+        }
+        frameId = requestAnimationFrame(frame);
+      }
+      frame();
+    })`, 9500);
+    const [input, visibleWave] = await Promise.all([native([['move', ...hand], ['down'], ['sleep', 90], ['up']]), firstWave]);
+    assert.ok(visibleWave, JSON.stringify(await overlay.js('window.__desktopLifeEvents')));
+    return visibleWave - input.releases[0];
+  }
+  const latencies = [await handTap()];
+  console.log('PASS physical hand tap reached the visible wave', { releaseToFrameMs: Math.round(latencies[0]) });
+  await save('Касание кисти · приветствие');
+  await idle();
+  await sleep(600);
+
+  const [from, to] = await coordinate('stroke');
+  await native([['move', ...from], ['down'], ['sleep', 285], ['move', ...to], ['sleep', 120],
+    ['move', ...from], ['sleep', 90], ['up']]);
+  await waitFor(overlay, 'rendered calm response after the stroke', `${canvas}?.dataset.action === 'look'`);
+  await save('Поглаживание · спокойный взгляд');
+  await idle();
+
+  async function dragHome(direction, show) {
+    const clothes = await coordinate('clothes');
+    const previous = (await profile()).walk_home;
+    await Promise.all([
+      native([['move', ...clothes], ['down'], ['sleep', 80], ['move', clothes[0] + direction * 24, clothes[1]],
+        ['sleep', 280], ['move', clothes[0] + direction * 48, clothes[1] - (show ? 12 : 0)], ['sleep', 360], ['up']]),
+      (async () => {
+        await waitFor(overlay, 'rendered carry during physical transfer', `${canvas}?.dataset.action === 'carry'`);
+        if (show) await save('Перенос за одежду · поза в руке');
+      })(),
+    ]);
+    return until('the new home after one completed drag', async () => {
+      const current = (await profile()).walk_home;
+      return current && JSON.stringify(current) !== JSON.stringify(previous) && current;
+    });
+  }
+  const home = await dragHome(side, true);
+  await idle();
+  const faceAfterDrag = await coordinate('face');
+  await Promise.all([
+    native([['move', faceAfterDrag[0] + side * 390, faceAfterDrag[1]], ['sleep', 5000]]),
+    (async () => {
+      await sleep(350);
+      await invoke(panel, 'walk_overlay_action', { action: 'inspect' });
+      await waitFor(overlay, 'a visible glance after Look around', `${canvas}?.dataset.action === 'look'`);
+      await save('Осмотреться · выбор места для занятия');
+      await waitFor(overlay, 'a compatible activity from the same owner', `['activity','sit'].includes(${canvas}?.dataset.action)`);
+      await save('Занятие на месте · домашняя опора сохранена');
+    })(),
+  ]);
+  assert.deepEqual((await profile()).walk_home, home);
+  if (stressDesktopLife) {
+    await idle();
+    await invoke(panel, 'set_window_mode', { mode: 'panel' });
+    await button(panel, '.topbar button', 'Настройки');
+    await setDesktopPreference('Замечать курсор', 'overlay_attention', false);
+    await setDesktopPreference('Занятия на месте', 'idle_activities', false);
+    await button(panel, '.topbar button', 'Рабочий стол');
+    await until('attention disabled for repeated gestures', async () => !(await stats()).active);
+    for (let index = 1; index < 30; index++) {
+      await idle();
+      await sleep(600);
+      latencies.push(await handTap());
+    }
+    const sorted = [...latencies].sort((a, b) => a - b).map(Math.round);
+    const p95 = sorted[Math.ceil(sorted.length * 0.95) - 1];
+    console.log('Physical hand taps', { samples: sorted.length, p95, min: sorted[0], max: sorted.at(-1), sorted });
+    assert.ok(p95 <= 100, 'The 30 physical taps exceeded the 100 ms p95 budget');
+    for (let index = 1; index < 20; index++) {
+      await idle();
+      await dragHome(index % 2 === 1 ? -side : side, false);
+    }
+    console.log('PASS 20 physical drags, carry frames and changed home anchors');
+    await invoke(panel, 'set_window_mode', { mode: 'panel' });
+    await button(panel, '.topbar button', 'Настройки');
+    await setDesktopPreference('Замечать курсор', 'overlay_attention', true);
+    await button(panel, '.topbar button', 'Рабочий стол');
+    await idle();
+    await until('attention restored for the Observe transition', async () => (await stats()).active);
+  }
+  await invoke(panel, 'set_window_mode', { mode: 'observe' });
+  const disabled = await stats();
+  assert.equal(disabled.active, false);
+  await sleep(550);
+  assert.equal((await stats()).polls, disabled.polls);
+  console.log('PASS native glance, stroke, carry and home, inspect and activity, no polling in Observe');
+  await invoke(panel, 'set_window_mode', { mode: 'panel' });
+  if (checkAtelier) await chooseFraming(panel, 'torso');
 }
 
 const demoFrames = [];
@@ -1042,7 +1322,7 @@ let panel;
 let focusProbe;
 
 async function targets() {
-  if (launcher && launcher.exitCode !== null) throw new Error(`application exited with status ${launcher.exitCode}`);
+  if (launcher && launcher.exitCode !== null) throw new LauncherExited(`application exited with status ${launcher.exitCode}`);
   const result = await fetch(`http://127.0.0.1:${debugPort}/json/list`, { redirect: 'error', signal: AbortSignal.timeout(800) });
   return result.json();
 }
@@ -1057,7 +1337,7 @@ async function windowTarget(label, match) {
 async function openPanel(env) {
   appProcessId = undefined;
   launcher = sourceMode
-    ? spawn('cmd.exe', ['/d', '/c', 'start-debug.cmd'], { cwd: root, env, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] })
+    ? spawn('cmd.exe', ['/d', '/c', 'start-debug.cmd'], { cwd: root, env, windowsHide: true, stdio: ['ignore', 'inherit', 'inherit'] })
     : spawn(resolve(exe), [], { cwd: isolated, env, stdio: ['ignore', 'ignore', 'inherit'] });
   launcher.on('error', (error) => { console.error(String(error)); });
   panel = await windowTarget('main window', (target) => target.type === 'page' && target.title === 'Companion Lab');
@@ -1271,6 +1551,10 @@ try {
     await verifyHomeRestart(env, anchors);
   }
   if (option === '--utterance') await verifyUtterance(panel);
+  if (option === '--desktop-focus') await verifyDesktopFocus(panel);
+  if (option === '--desktop-life') await verifyDesktopLife(panel);
+  if (option === '--desktop-edge') await verifyDesktopEdge({ panel, python: resolve(python), fixtures, root, appProcessId,
+    invoke, windowTarget, chooseFraming, button, checkAtelierFrame, setMotionPreference, until });
   let baseline;
   if (option === '--focus') {
     focusProbe = startFocusProbe(appProcessId);
