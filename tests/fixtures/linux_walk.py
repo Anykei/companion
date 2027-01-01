@@ -60,19 +60,23 @@ def input_rectangles(window):
 
 
 def visible_point(window):
-    raw = xdotool("getwindowgeometry", "--shell", window)
-    geometry = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
-    x, y = int(geometry["X"]), int(geometry["Y"])
+    x, y, _, _ = window_geometry(window)
     rx, ry, rw, rh = max(input_rectangles(window), key=lambda rect: rect[2] * rect[3])
     return x + rx + rw // 2, y + ry + rh // 2
 
 
+def window_geometry(window):
+    raw = xdotool("getwindowgeometry", "--shell", window)
+    geometry = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
+    return tuple(int(geometry[key]) for key in ("X", "Y", "WIDTH", "HEIGHT"))
+
+
 @contextmanager
-def backdrop():
+def backdrop(version):
     with tempfile.TemporaryDirectory(prefix="companion-walk-backdrop-") as directory:
         status = Path(directory) / "stage.txt"
         count = Path(directory) / "clicks.txt"
-        process = subprocess.Popen(["/usr/bin/python3", __file__, "--backdrop", status, count],
+        process = subprocess.Popen(["/usr/bin/python3", __file__, "--backdrop", status, count, version],
                                    env=os.environ | {"GDK_BACKEND": "x11", "WAYLAND_DISPLAY": ""})
         try:
             def window():
@@ -87,7 +91,7 @@ def backdrop():
             process.wait(timeout=5)
 
 
-def draw_backdrop(stage, clicks):
+def draw_backdrop(stage, clicks, version):
     import gi
     gi.require_version("Gdk", "3.0")
     gi.require_version("Gtk", "3.0")
@@ -109,18 +113,21 @@ def draw_backdrop(stage, clicks):
     label.set_valign(Gtk.Align.START)
     label.set_margin_top(32)
     window.add(label)
-    window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-    total = 0
+    window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.SCROLL_MASK)
+    total = scroll_total = 0
+    scrolls = clicks.with_suffix(".scroll")
     clicks.write_text("0", encoding="ascii")
+    scrolls.write_text("0", encoding="ascii")
 
     def step():
         message = stage.read_text(encoding="utf-8") if stage.exists() else ""
-        label.set_text(f"Companion Lab 0.3.5 · тестовый рабочий стол\n{message}\nКлики нижнего окна: {total}")
+        label.set_text(f"Companion Lab {version} · тестовый рабочий стол\n{message}\n"
+                       f"Клики нижнего окна: {total} · Прокрутка: {scroll_total}")
         return True
 
     def received(_window, event):
         nonlocal total
-        if event.type != Gdk.EventType.BUTTON_PRESS:
+        if event.type != Gdk.EventType.BUTTON_PRESS or event.button != 1:
             return False
         total += 1
         next_count = clicks.with_suffix(".tmp")
@@ -128,7 +135,16 @@ def draw_backdrop(stage, clicks):
         next_count.replace(clicks)
         return True
 
+    def scrolled(_window, _event):
+        nonlocal scroll_total
+        scroll_total += 1
+        next_count = scrolls.with_suffix(".tmp")
+        next_count.write_text(str(scroll_total), encoding="ascii")
+        next_count.replace(scrolls)
+        return True
+
     window.connect("button-press-event", received)
+    window.connect("scroll-event", scrolled)
     window.connect("destroy", Gtk.main_quit)
     GLib.timeout_add(60, step)
     window.show_all()
@@ -173,7 +189,7 @@ def record_frames(directory, display):
             raise RuntimeError("Could not record the synthetic X11 desktop.") from errors[0]
 
 
-def exercise(evaluate, ipc, record=None):
+def exercise(evaluate, ipc, record=None, with_utterance=False):
     display = os.environ.get("DISPLAY", "")
     if os.environ.get("COMPANION_TEST_ISOLATED_X11") != "1" or not display.startswith(":") or display in {":0", ":0.0"}:
         raise RuntimeError("Run desktop movement acceptance inside its own xvfb-run session.")
@@ -197,6 +213,29 @@ def exercise(evaluate, ipc, record=None):
         return true;
     """)
     eventually(lambda: character()["framing"] == "full", "Full framing was not stored.")
+
+    if with_utterance:
+        assert evaluate("""
+            const settings = [...document.querySelectorAll('.topbar button')]
+                .find(button => button.textContent.trim() === 'Настройки');
+            if (!settings) return false;
+            settings.click();
+            return true;
+        """)
+        assert eventually(lambda: evaluate("""
+            const speech = [...document.querySelectorAll('button')]
+                .find(button => button.textContent.trim() === 'Реплики');
+            if (!speech) return false;
+            if (speech.getAttribute('aria-pressed') !== 'true') speech.click();
+            return true;
+        """), "Speech settings were unavailable.")
+        eventually(lambda: invoke("get_settings")["speech_mode"] == "speech", "Speech was not permitted.")
+        assert evaluate("""
+            const close = document.querySelector('[aria-label="Закрыть настройки приложения"]');
+            if (!close) return false;
+            close.click();
+            return true;
+        """)
 
     def position():
         return invoke("get_overlay_space")
@@ -236,7 +275,8 @@ def exercise(evaluate, ipc, record=None):
             xdotool("mouseup", "1")
         return dragged
 
-    with backdrop() as (target, status, clicks), record_frames(record, display):
+    utterance = None
+    with backdrop("0.3.6" if with_utterance else "0.3.5") as (target, status, clicks), record_frames(record, display):
         status.write_text("Подготовка · Storm в полный рост", encoding="utf-8")
         xdotool("windowactivate", "--sync", target)
         mode = invoke("set_window_mode", {"mode": "desktop"})
@@ -312,16 +352,78 @@ def exercise(evaluate, ipc, record=None):
         final = eventually(stable, "The interrupted route resumed after releasing the figure.")
         assert xdotool("getactivewindow") == target
         assert character()["score"] == 10
+        if with_utterance:
+            utterance = check_utterance(target, window, status, clicks)
         invoke("set_window_mode", {"mode": "panel"})
 
     return {"start": start, "walk": away, "walk_end_edge_gap": edge_gap,
             "return": closer, "stopped": stopped, "dragged": dragged, "final": final,
             "transparent_clicks": 10, "foreground_preserved": True,
             "home_persisted_after_drag": True, "score_after_routes": 10,
-            "recorded": record is not None}
+            "recorded": record is not None, **({"utterance": utterance} if utterance is not None else {})}
+
+
+def check_utterance(target, overlay, status, clicks):
+    from PIL import ImageGrab
+
+    def visible_utterance():
+        with suppress(subprocess.CalledProcessError):
+            return xdotool("search", "--onlyvisible", "--name", "^Companion Lab · Реплика$").splitlines()[0]
+        return None
+
+    def victory_from_menu():
+        xdotool("mousemove", *visible_point(overlay), "click", 3)
+        time.sleep(0.35)
+        # The seven walking and panel actions precede the common tray actions.
+        xdotool("key", "Home", *("Down",) * 7, "Return")
+
+    status.write_text("Победа через системное меню героини", encoding="utf-8")
+    victory_from_menu()
+    bubble = eventually(visible_utterance, "The native result action did not display a speech bubble.")
+    assert input_rectangles(bubble) == [], "A speech bubble must have an empty X11 input shape."
+    assert xdotool("getactivewindow") == target
+    x, y, width, height = window_geometry(bubble)
+    assert (width, height) == (268, 94), (width, height)
+    body = (x + width // 2, y + height // 2)
+    previous = int(clicks.read_text(encoding="ascii"))
+    scrolls = clicks.with_suffix(".scroll")
+    previous_scrolls = int(scrolls.read_text(encoding="ascii"))
+    status.write_text("Облачко и хвост · ввод проходит в нижнее окно", encoding="utf-8")
+    xdotool("mousemove", *body, "click", "--repeat", 10, "--delay", 55, 1)
+    eventually(lambda: int(clicks.read_text(encoding="ascii")) == previous + 10, "Caption intercepted a click.")
+    def painted_tail():
+        left, top, width, height = window_geometry(bubble)
+        candidates = ((8, height // 2), (width - 8, height // 2),
+                      (width // 2, 8), (width // 2, height - 8))
+        image = ImageGrab.grab(xdisplay=os.environ["DISPLAY"])
+        surface = (35, 21, 36)  # .bubble speech background, beyond its rectangular body
+        for x, y in candidates:
+            point = (left + x, top + y)
+            if sum(abs(a - b) for a, b in zip(image.getpixel(point)[:3], surface)) <= 12:
+                return point
+        return None
+
+    # Locate the painted arrow on the guarded display, whichever side has room.
+    for _ in range(10):
+        tail = eventually(painted_tail, "No painted speech tail was available.", seconds=1)
+        xdotool("mousemove", *tail, "click", 1)
+        time.sleep(0.055)
+    tail = eventually(painted_tail, "No painted speech tail was available for scrolling.", seconds=1)
+    actual_clicks = int(clicks.read_text(encoding="ascii")) - previous
+    assert actual_clicks == 20, (f"Expected ten body and ten tail clicks, received {actual_clicks}.",
+                                 tail, xdotool("getmouselocation", "--shell"), window_geometry(overlay))
+    xdotool("mousemove", *tail, "click", 4)
+    eventually(lambda: int(scrolls.read_text(encoding="ascii")) == previous_scrolls + 1, "Caption intercepted the scroll.")
+    assert xdotool("getactivewindow") == target and visible_utterance() == bubble
+    eventually(lambda: not visible_utterance(), "An expired caption remained visible.")
+    victory_from_menu()
+    time.sleep(0.9)
+    assert not visible_utterance(), "A duplicate match displayed a second caption."
+    return {"match_from_native_menu": True, "body_clicks": 10, "tail_clicks": 10,
+            "scrolls": 1, "focus_preserved": True, "duplicate_visible": False}
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4 or sys.argv[1] != "--backdrop":
+    if len(sys.argv) != 5 or sys.argv[1] != "--backdrop":
         raise SystemExit("Use linux-smoke.py --walk in a private Xvfb session.")
-    draw_backdrop(Path(sys.argv[2]), Path(sys.argv[3]))
+    draw_backdrop(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])

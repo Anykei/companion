@@ -707,6 +707,7 @@ test('confirmed crops return on acceptance, show one quiet thought and publish o
   assert.equal(await page.evaluate(() => window.__companionTest.utterances.length), 0);
   await page.clock.fastForward(12_100);
   await page.waitForFunction(() => window.__companionTest.utterances.some(({ kind }) => kind === 'thought'));
+  await page.clock.fastForward(900);
   await page.evaluate(() => window.__companionTest.releaseFirst());
   await page.waitForFunction(() => window.__companionTest.dismissedUtterances.length === 1);
   assert.equal(await page.evaluate(() => window.__companionTest.utterances.length), 1);
@@ -719,6 +720,45 @@ test('confirmed crops return on acceptance, show one quiet thought and publish o
   const request = await page.evaluate(() => window.__companionTest.requests[0]);
   assert.equal(request.images.length, 2);
   assert.equal(request.return_to_overlay, true);
+  assert.deepEqual(errors, []);
+});
+
+test('cancellation before the thought and 65 seconds of silence produce no repeated captions', { timeout: 30_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { stormFocus: true, motion: true, controlledClock: true });
+  await page.getByRole('button', { name: 'Настройки', exact: true }).click();
+  await page.getByRole('button', { name: 'Реплики', exact: true }).click();
+  await page.getByRole('button', { name: 'Реплики', exact: true, pressed: true }).waitFor();
+  await page.getByRole('button', { name: 'Закрыть настройки приложения', exact: true }).click();
+  await page.evaluate(() => {
+    let visible = false;
+    window.__companionTest.thoughtsSeen = 0;
+    new MutationObserver(() => {
+      const current = Boolean(document.querySelector('.stage-utterance--thought'));
+      if (current && !visible) window.__companionTest.thoughtsSeen++;
+      visible = current;
+    }).observe(document.querySelector('.stage'), { childList: true, subtree: true });
+  });
+  const draft = page.getByRole('textbox', { name: 'Сообщение' });
+  const stop = page.getByRole('button', { name: 'Остановить', exact: true });
+  await draft.fill('Ждать и отменить');
+  await draft.press('Enter');
+  await stop.waitFor();
+  await page.clock.fastForward(11_750);
+  await stop.click();
+  await page.getByText('Ответ остановлен.').waitFor();
+  await page.clock.fastForward(1000);
+  assert.equal(await page.evaluate(() => window.__companionTest.thoughtsSeen), 0);
+
+  await draft.press('Enter');
+  await stop.waitFor();
+  await page.clock.fastForward(12_100);
+  await page.locator('.stage-utterance--thought').waitFor();
+  await page.clock.fastForward(52_900);
+  await page.locator('.stage-utterance').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => window.__companionTest.thoughtsSeen), 1);
+  assert.equal(await stop.isEnabled(), true);
+  await stop.click();
+  await page.getByText('Ответ остановлен.').waitFor();
   assert.deepEqual(errors, []);
 });
 

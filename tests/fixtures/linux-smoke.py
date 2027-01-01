@@ -230,7 +230,7 @@ def check_storm_atelier(evaluate, ipc):
     }
 
 
-def smoke(binary, atelier=False, expect_panel=False, persona=False, walk=False, record=None):
+def smoke(binary, atelier=False, expect_panel=False, persona=False, walk=False, record=None, utterance=False):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -342,7 +342,7 @@ def smoke(binary, atelier=False, expect_panel=False, persona=False, walk=False, 
                 if walk:
                     from linux_walk import exercise
 
-                    report["walking"] = exercise(evaluate, ipc, record)
+                    report["walking"] = exercise(evaluate, ipc, record, utterance)
                     assert model is not None and model.generations.empty(), "Walking called the language model."
                     report["walking"]["model_requests"] = 0
                 print(json.dumps(report, ensure_ascii=False))
@@ -366,8 +366,12 @@ if __name__ == "__main__":
     args.add_argument("--expect-panel", action="store_true", help="expect diagnostic fallback in an unsupported session")
     args.add_argument("--walk", action="store_true", help="exercise native walking on a dedicated Xvfb desktop")
     args.add_argument("--record-frames", type=Path, help="optionally record the dedicated Xvfb desktop")
+    args.add_argument("--utterance", action="store_true", help="verify the native caption and its pass-through")
     options = args.parse_args()
     if options.record_frames and not options.walk:
         args.error("--record-frames requires --walk")
+    if options.utterance and not options.walk:
+        args.error("--utterance requires --walk")
     record = options.record_frames.resolve() if options.record_frames else None
-    smoke(options.binary.resolve(strict=True), options.atelier, options.expect_panel, options.persona, options.walk, record)
+    smoke(options.binary.resolve(strict=True), options.atelier, options.expect_panel, options.persona,
+          options.walk, record, options.utterance)

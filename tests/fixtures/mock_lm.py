@@ -101,6 +101,13 @@ class ModelHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
+        if question == "Сравни защиту и вес для рабочего стола":
+            self.chunk(self.delta("Защита выросла на 3 пункта, а вес — на 2 единицы. "))
+            self.chunk(self.delta("Полный разбор остаётся в диалоге."))
+            self.chunk(b"data: [DONE]\n\n")
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+            return
         first = self.delta("Пример ответа. ")
         split = first.index("П".encode()) + 1
         self.chunk(first[:split])

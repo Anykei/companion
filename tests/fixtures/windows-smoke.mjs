@@ -16,8 +16,8 @@ const root = resolve(fixtures, '..', '..');
 const [exe, option, python = join(root, '.venv', 'Scripts', 'python.exe')] = process.argv.slice(2);
 const checkAtelier = process.env.COMPANION_TEST_ATELIER === '1';
 const captureKind = option === '--capture-window' ? 'window' : option === '--capture-display' ? 'display' : undefined;
-if (process.platform !== 'win32' || !exe || (option && !captureKind && !['--chat', '--performance', '--focus', '--system-close', '--walk'].includes(option))) {
-  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs path/to/companion-lab.exe [--chat | --performance | --focus | --walk | --system-close | --capture-window | --capture-display] [python.exe]');
+if (process.platform !== 'win32' || !exe || (option && !captureKind && !['--chat', '--performance', '--focus', '--system-close', '--walk', '--utterance'].includes(option))) {
+  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs path/to/companion-lab.exe [--chat | --performance | --focus | --walk | --utterance | --system-close | --capture-window | --capture-display] [python.exe]');
 }
 
 async function until(label, sample, limit = 20_000) {
@@ -146,6 +146,47 @@ async function invoke(page, command, argument, timeout) {
   return page.js(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(argument ?? {})})`, timeout);
 }
 
+async function stormBase(overlay) {
+  return overlay.js(`(() => {
+    const rect = document.querySelector('.avatar__portrait').getBoundingClientRect();
+    const scale = Math.min(rect.width / 512, rect.height / 960);
+    return { x: rect.left + rect.width / 2, y: rect.bottom - (960 - 954) * scale };
+  })()`);
+}
+
+async function verifyOverlayScale(panel, overlay) {
+  const saved = await invoke(overlay, 'overlay_snapshot');
+  const rows = [];
+  for (const mode of ['desktop', 'observe']) {
+    if (mode === 'observe') assert.equal((await invoke(panel, 'set_window_mode', { mode })).mode, mode);
+    for (const scale of [0.5, 1, 1.5, 2]) {
+      await invoke(panel, 'publish_overlay', { state: { ...saved, scale } });
+      const { work, scale: dpi, size: observed } = await invoke(panel, 'get_overlay_space');
+      const fitted = Math.min(scale, work.width / 300, work.height / 360);
+      console.log('SCALE request', JSON.stringify({ mode, requested: scale, fitted, dpi, observed,
+        published: (await invoke(overlay, 'overlay_snapshot')).scale,
+        viewport: await overlay.js('({width:innerWidth,height:innerHeight})'),
+      }));
+      const dimensions = await until(`native ${mode} window at scale ${scale}`, async () => {
+        const { size } = await invoke(panel, 'get_overlay_space');
+        return Math.abs(size.width - 300 * fitted) <= 1 / dpi && Math.abs(size.height - 360 * fitted) <= 1 / dpi ? size : null;
+      });
+      const points = await until(`Storm face and base at scale ${scale}`, () => overlay.js(`(() => {
+        const node = document.querySelector('.avatar__portrait');
+        if (!node || Math.abs(innerHeight - ${dimensions.height}) > 1) return null;
+        const rect = node.getBoundingClientRect();
+        const scale = Math.min(rect.width / 512, rect.height / 960);
+        const face = rect.bottom - (960 - 191) * scale;
+        const base = rect.bottom - (960 - 954) * scale;
+        return face > 0 && face < innerHeight && base > face && base <= innerHeight ? { face, base } : null;
+      })()`));
+      rows.push({ mode, requested: scale, fitted, dpi, dimensions, ...points });
+    }
+  }
+  await invoke(panel, 'publish_overlay', { state: saved });
+  console.log('PASS native overlay scale and visible face/base', JSON.stringify(rows));
+}
+
 async function verifyWalking(panel) {
   const profile = async () => (await invoke(panel, 'get_profiles')).find(({ id }) => id === 'yoruichi');
   const space = () => invoke(panel, 'get_overlay_space');
@@ -173,6 +214,13 @@ async function verifyWalking(panel) {
     if (text.startsWith('Прогулка Йоруичи:')) console.log('DESKTOP ' + text);
   });
   await desktop.send('Runtime.enable');
+  await verifyOverlayScale(panel, desktop);
+  await invoke(panel, 'set_window_mode', { mode: 'panel' });
+  const { work, monitor } = await space();
+  const home = { monitor, x: Math.floor(work.width - 165), y: Math.floor(work.height - 36) };
+  await invoke(panel, 'update_profile', { character: 'yoruichi', changes: { walk_home: home } });
+  await until('published home A', async () => (await invoke(desktop, 'overlay_snapshot')).walk.walk_home?.x === home.x);
+  assert.equal((await invoke(panel, 'set_window_mode', { mode: 'desktop' })).mode, 'desktop');
   await until('native desktop input region', async () => {
     const diagnostics = await invoke(panel, 'desktop_diagnostics');
     return diagnostics.overlay.selective_input === 'configured';
@@ -184,7 +232,11 @@ async function verifyWalking(panel) {
   });
   assert.deepEqual(mask, { visible_hit: true, transparent_passthrough: true });
   console.log('PASS Win32 silhouette hit and a transparent corner in Desktop mode');
-  const home = (await profile()).walk_home;
+  const offset = await stormBase(desktop);
+  await until('restored native home A', async () => {
+    const { origin } = await space();
+    return Math.hypot(origin.x + offset.x - home.x, origin.y + offset.y - home.y) <= 2;
+  });
   const native = await space();
   const first = native.origin;
   console.log('DESKTOP initial native geometry', JSON.stringify(native));
@@ -208,15 +260,25 @@ async function verifyWalking(panel) {
   const stopped = (await space()).origin;
   assert.deepEqual(await stable(), stopped);
   assert.deepEqual((await profile()).walk_home, home);
+  await action('walk');
+  await until('route from stop to B', () => relative(stopped, 40));
+  const beforePin = await until('completed route to B', stable);
   await action('pin');
-  await until('saved pin', async () => (await profile()).walk_pinned);
+  const pinned = await until('saved pin B', async () => {
+    const current = await profile();
+    return current.walk_pinned && current.pinned_anchor;
+  });
+  assert.equal(pinned.monitor, home.monitor);
+  assert.ok(Math.hypot(pinned.x - beforePin.x - offset.x, pinned.y - beforePin.y - offset.y) <= 2);
+  assert.deepEqual((await profile()).walk_home, home);
   await action('walk').catch(() => undefined);
-  assert.deepEqual(await stable(), stopped);
+  assert.deepEqual(await stable(), beforePin);
   assert.equal((await profile()).score, 10);
   await invoke(panel, 'set_window_mode', { mode: 'panel' });
   console.log('PASS native walking, home, stop, pinned anchor and no relationship changes', JSON.stringify({
-    start: first, end, returned, stopped, home, work: native.work, scale: native.scale,
+    start: first, end, returned, stopped, home, pinned, work: native.work, scale: native.scale,
   }));
+  return { home, pinned };
 }
 
 async function verifyEmotions(page) {
@@ -327,6 +389,7 @@ function startFocusProbe(processId) {
       return report;
     },
     observe() { child.stdin.write('observe\n'); },
+    caption(tail) { child.stdin.write(`caption ${tail}\n`); },
     async close() {
       if (child.exitCode === null) {
         child.stdin.end('quit\n');
@@ -336,6 +399,40 @@ function startFocusProbe(processId) {
       lines.close();
     },
   };
+}
+
+async function verifyUtterance(panel) {
+  const probe = startFocusProbe(launcher.pid);
+  try {
+    await probe.read('baseline');
+    const mode = await invoke(panel, 'set_window_mode', { mode: 'observe' });
+    assert.equal(mode.mode, 'observe');
+    const overlay = await windowTarget('the observation window', (target) => target.url.endsWith('/overlay.html'));
+    const bubble = await windowTarget('the caption window', (target) => target.url.endsWith('/utterance.html'));
+    const caption = 'Какой ход ты бы повторил?';
+    const epoch = await until('published profile and scene for the caption', async () => {
+      const snapshot = await invoke(overlay, 'overlay_snapshot');
+      return snapshot?.avatar?.id === 'yoruichi' && snapshot.animation ? snapshot.animation.epoch : undefined;
+    });
+    const utteranceId = randomUUID();
+    const utterance = { utteranceId, profileId: 'yoruichi', sceneEpoch: epoch,
+      source: { kind: 'preview', eventId: randomUUID() }, kind: 'speech', caption, ttlMs: 7000, voice: false };
+    assert.equal(await invoke(panel, 'publish_utterance', { utterance }), true);
+    const side = await until('painted short caption', async () => {
+      const result = await bubble.js("document.querySelector('.bubble:not([hidden])')?.dataset.tail");
+      return await read(bubble, '.caption') === caption && result;
+    });
+    assert.ok(['left', 'right', 'top', 'bottom'].includes(side));
+    probe.caption(side);
+    const report = await probe.read('caption');
+    assert.equal(await invoke(panel, 'publish_utterance', { utterance }), false);
+    await invoke(panel, 'clear_utterance', { utteranceId });
+    await waitFor(bubble, 'caption hidden after dismissal', `!${has('.bubble:not([hidden])')}`);
+    console.log('PASS native caption, both input points, wheel, focus, replay rejection and dismissal', JSON.stringify(report));
+  } finally {
+    await probe.close();
+    await invoke(panel, 'set_window_mode', { mode: 'panel' });
+  }
 }
 
 async function verifyCapture(page, kind, appPid) {
@@ -547,13 +644,7 @@ async function openPanel(env) {
   await waitFor(panel, 'Yoruichi profile', has(yoruichiPortrait));
 }
 
-async function verifyHomeRestart(env) {
-  const { monitor, work } = await invoke(panel, 'get_overlay_space');
-  const home = { monitor, x: Math.floor(work.width / 2), y: Math.floor(work.height * 0.7) };
-  const changes = { walk_home: home, walk_pinned: true, overlay_drag: false };
-  const saved = await invoke(panel, 'update_profile', { character: 'yoruichi', changes });
-  assert.deepEqual(saved.walk_home, home);
-
+async function verifyHomeRestart(env, { home, pinned }) {
   const exited = once(launcher, 'exit');
   await invoke(panel, 'quit_app').catch(() => undefined);
   const [code] = await Promise.race([exited, sleep(8_000, undefined, { ref: false }).then(() => {
@@ -566,23 +657,36 @@ async function verifyHomeRestart(env) {
   const profile = (await invoke(panel, 'get_profiles')).find(({ id }) => id === 'yoruichi');
   assert.deepEqual(profile.walk_home, home);
   assert.equal(profile.walk_pinned, true);
-  assert.equal(profile.overlay_drag, false);
+  assert.deepEqual(profile.pinned_anchor, pinned);
   assert.equal((await invoke(panel, 'set_window_mode', { mode: 'desktop' })).mode, 'desktop');
   const overlay = await windowTarget('restarted desktop overlay', (target) => target.url.endsWith('/overlay.html'));
   await checkAtelierFrame(overlay, 'restored Storm full frame', [512, 960]);
-  const offset = await overlay.js(`(() => {
-    const rect = document.querySelector('.avatar__portrait').getBoundingClientRect();
-    const scale = Math.min(rect.width / 512, rect.height / 960);
-    return { x: rect.left + rect.width / 2, y: rect.bottom - (960 - 954) * scale };
-  })()`);
-  const position = await until('saved native home after full application restart', async () => {
+  const offset = await stormBase(overlay);
+  const position = await until('saved native pin B after full application restart', async () => {
     const { origin, monitor: currentMonitor } = await invoke(panel, 'get_overlay_space');
     const actualBase = { x: origin.x + offset.x, y: origin.y + offset.y };
-    return currentMonitor === home.monitor && Math.abs(actualBase.x - home.x) <= 1
-      && Math.abs(actualBase.y - home.y) <= 1 ? actualBase : null;
+    return currentMonitor === pinned.monitor && Math.hypot(actualBase.x - pinned.x, actualBase.y - pinned.y) <= 2
+      ? actualBase : null;
+  });
+  await invoke(panel, 'walk_overlay_action', { action: 'pin' });
+  await until('pin cleared', async () => {
+    const snapshot = await invoke(overlay, 'overlay_snapshot');
+    return snapshot.walk.walk_pinned === false && snapshot.walk.pinned_anchor === null;
+  });
+  await invoke(panel, 'walk_overlay_action', { action: 'home' });
+  const { size } = await invoke(panel, 'get_overlay_space');
+  const stride = 668 * Math.min(size.width / 512, size.height / 960);
+  const returned = await until('native return to within one stride of original home A', async () => {
+    const { origin } = await invoke(panel, 'get_overlay_space');
+    const actualBase = { x: origin.x + offset.x, y: origin.y + offset.y };
+    return Math.abs(actualBase.y - home.y) <= 2
+      && Math.abs(actualBase.x - home.x) <= stride + 2
+      && Math.abs(actualBase.x - home.x) < Math.abs(position.x - home.x) - 30
+      && await overlay.js("document.querySelector('.avatar__portrait')?.dataset.action === 'idle'") ? actualBase : null;
   });
   await invoke(panel, 'set_window_mode', { mode: 'panel' });
-  console.log('PASS saved home restored after full application restart', JSON.stringify({ home, position }));
+  console.log('PASS pinned B restored after restart and unpin returned toward original home A',
+    JSON.stringify({ home, pinned, position, returned }));
 }
 
 try {
@@ -668,15 +772,43 @@ try {
       return like?.getAttribute('aria-pressed') === 'true' && document.querySelector('.bond progress')?.value === 10;
     })()`);
     console.log('PASS two UI-confirmed crops, Cyrillic streaming and score-neutral feedback');
+
+    await button(panel, '.topbar button', 'Настройки');
+    await button(panel, '.settings-group button', 'Реплики');
+    await waitFor(panel, 'short replies enabled', "[...document.querySelectorAll('.settings-group button')].some(b => b.textContent.trim() === 'Реплики' && b.getAttribute('aria-pressed') === 'true')");
+    await waitFor(panel, 'close settings', `(() => {
+      const close = document.querySelector('[aria-label="Закрыть настройки приложения"]');
+      if (!close) return false;
+      close.click();
+      return true;
+    })()`);
+    await attachCard(panel, 'card-a.png', 1);
+    await attachCard(panel, 'card-b.png', 2);
+    const bubble = await windowTarget('the native reply window', (target) => target.url.endsWith('/utterance.html'));
+    const question = 'Сравни защиту и вес для рабочего стола';
+    await panel.js(`(() => {
+      const input = document.querySelector('.composer textarea');
+      input.value = ${JSON.stringify(question)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await button(panel, '.composer button', 'Спросить и вернуться к героине');
+    await waitFor(bubble, 'finished short native reply only', "document.querySelector('.bubble:not([hidden]) .caption')?.textContent === 'Защита выросла на 3 пункта, а вес — на 2 единицы.'");
+    assert.equal((await invoke(panel, 'desktop_diagnostics')).mode, 'observe');
+    await until('two generations after two explicit questions', () => generations.length === 2);
+    assert.deepEqual(generations[1].attachments, generations[0].attachments);
+    await invoke(panel, 'set_window_mode', { mode: 'panel' });
+    await waitFor(panel, 'full answer stayed in the chat', "document.querySelector('.exchange:last-child .assistant-message p')?.textContent.includes('Полный разбор остаётся в диалоге.')");
+    console.log('PASS accepted two-image request returned to observation with only the short reply and no summary request');
   }
 
   if (option === '--performance') {
     await measure(panel, launcher.pid, '2D');
   }
   if (option === '--walk') {
-    await verifyWalking(panel);
-    await verifyHomeRestart(env);
+    const anchors = await verifyWalking(panel);
+    await verifyHomeRestart(env, anchors);
   }
+  if (option === '--utterance') await verifyUtterance(panel);
   let baseline;
   if (option === '--focus') {
     focusProbe = startFocusProbe(launcher.pid);

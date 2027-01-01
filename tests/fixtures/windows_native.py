@@ -17,14 +17,25 @@ def check(condition, message):
 
 
 def owned_window(user32, title, process_id):
-    user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
-    user32.FindWindowW.restype = wintypes.HWND
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-    window = user32.FindWindowW(None, title)
-    owner = wintypes.DWORD()
-    check(window and user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
-          and owner.value == process_id, "Could not identify the Companion Lab window safely.")
-    return window
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [callback, wintypes.LPARAM]
+    matches = []
+
+    @callback
+    def visit(window, _):
+        owner = wintypes.DWORD()
+        if user32.GetWindowThreadProcessId(window, ctypes.byref(owner)) and owner.value == process_id:
+            name = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(window, name, len(name))
+            if name.value == title:
+                matches.append(window)
+        return True
+
+    user32.EnumWindows(visit, 0)
+    check(len(matches) == 1, "Could not identify the Companion Lab window safely.")
+    return matches[0]
 
 
 def close(process_id):
@@ -171,8 +182,8 @@ def exercise(overlay_process, *, baseline_only=False):
               "Could not place the isolated test window.")
         root.update()
 
-    def below_overlay():
-        candidate = user32.GetWindow(overlay, 2)  # GW_HWNDNEXT
+    def below_overlay(surface=overlay):
+        candidate = user32.GetWindow(surface, 2)  # GW_HWNDNEXT
         for _ in range(256):
             if not candidate:
                 return False
@@ -230,6 +241,46 @@ def exercise(overlay_process, *, baseline_only=False):
                           "overlay_hwnd": overlay, "clicks": clicks, "scrolls": scrolls,
                           "focus_losses": losses}), flush=True)
 
+    def measure_caption(side):
+        nonlocal clicks, scrolls, moved
+        check(side in {"left", "right", "top", "bottom"}, "Unexpected caption tail.")
+        caption = owned_window(user32, "Companion Lab · Реплика", overlay_process)
+        bounds = wintypes.RECT()
+        check(user32.IsWindowVisible(caption) and user32.GetWindowRect(caption, ctypes.byref(bounds)),
+              "The owned caption window is not shown.")
+        width, height = bounds.right - bounds.left, bounds.bottom - bounds.top
+        inset = max(3, round(height * 0.045))
+        center = wintypes.POINT(bounds.left + width // 2, bounds.top + height // 2)
+        tail_x = {"left": bounds.left + inset, "right": bounds.right - inset}.get(side, center.x)
+        tail_y = {"top": bounds.top + inset, "bottom": bounds.bottom - inset}.get(side, center.y)
+        tail = wintypes.POINT(tail_x, tail_y)
+        check(user32.SetWindowPos(window, caption, bounds.left - 24, bounds.top - 48,
+                                  width + 48, height + 72, 0x0050), "Could not place the owned input target.")
+        root.update()
+        clicks = scrolls = 0
+        for point in (center, tail) * 10:
+            check(user32.IsWindowVisible(caption) and below_overlay(caption)
+                  and user32.GetForegroundWindow() == window and hit_window(point) == window,
+                  "The caption or another window intercepted the guarded test point.")
+            check(user32.SetCursorPos(point.x, point.y), "Could not position the synthetic pointer.")
+            moved = True
+            cursor = wintypes.POINT()
+            check(user32.GetCursorPos(ctypes.byref(cursor)) and (cursor.x, cursor.y) == (point.x, point.y)
+                  and hit_window(cursor) == window, "The guarded target moved before the click.")
+            user32.mouse_event(0x0002, 0, 0, 0, 0)
+            user32.mouse_event(0x0004, 0, 0, 0, 0)
+            root.update()
+        check(hit_window(tail) == window, "The wheel target is no longer the test window.")
+        user32.mouse_event(0x0800, 0, 0, 120, 0)
+        end = time.monotonic() + 1
+        while (clicks < 20 or scrolls == 0) and time.monotonic() < end:
+            root.update()
+            time.sleep(0.01)
+        check(clicks == 20 and scrolls == 1 and losses == 0 and user32.GetForegroundWindow() == window,
+              "The test window did not retain focus and receive every caption click and scroll.")
+        print(json.dumps({"phase": "caption", "clicks": clicks, "scrolls": scrolls, "focus_losses": losses,
+                          "tail": side, "caption_hwnd": caption}), flush=True)
+
     try:
         position(False)
         user32.SetForegroundWindow(window)
@@ -269,6 +320,9 @@ def exercise(overlay_process, *, baseline_only=False):
             time.sleep(0.01)
         command = requests.get_nowait() if not requests.empty() else ""
         if command == "quit":
+            return
+        if command.startswith("caption "):
+            measure_caption(command.removeprefix("caption "))
             return
         check(command == "observe", "The runner did not signal observation.")
         position(True)
