@@ -15,6 +15,7 @@ export interface AtelierClip {
   safeMs?: number[];
   direction?: 'front' | 'left' | 'right' | 'up' | 'down';
   mirrorAllowed?: boolean;
+  motionSampling?: 'frame';
   motion?: [number, number, 'left' | 'right' | 'both' | 'none'][];
   geometry?: ({ atMs: number } & Partial<AtelierGeometry>)[];
   source: AtelierSource;
@@ -55,5 +56,6 @@ export function selectClip(view: AtelierView | undefined, action: string, phase:
 export function completeSeries(view: AtelierView | undefined, action: string, preferredVariant?: string): AtelierSeries | null;
 export function clipDuration(clip: AtelierClip): number;
 export function frameAt(clip: AtelierClip, elapsedMs: number): AtelierFrame;
+export function poseTime(clip: AtelierClip, elapsedMs: number): number;
 export function geometryAt(view: AtelierView, clip: AtelierClip | null | undefined, elapsedMs: number): AtelierGeometry;
 export function zoneAt(zones: AtelierZone[], x: number, y: number): string | null;

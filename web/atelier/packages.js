@@ -142,6 +142,9 @@ function validateClip(clip, size, assetSize) {
         && Math.abs(key[1]) <= size[0] * 4 && ["left", "right", "both", "none"].includes(key[2])),
     "Неверные ключи перемещения.");
   }
+  requirePack(clip.motionSampling === undefined
+    || (clip.motionSampling === "frame" && clip.motion && clip.source.type !== "webp"),
+  "Покадровое перемещение требует доступных ключей и кадров.");
 }
 
 export function validateManifest(raw, owner, assetSize, warn = () => {}) {
@@ -277,17 +280,29 @@ function clockAt(clip, elapsedMs) {
   return clip.phase === "hold" ? age % length : Math.min(age, length - 0.001);
 }
 
+function locateFrame(clip, elapsedMs) {
+  const source = clip.source;
+  let time = clockAt(clip, elapsedMs);
+  let start = 0;
+  for (const frame of source.frames) {
+    const length = frame.at(-1);
+    if (time < length) return { frame, start };
+    time -= length;
+    start += length;
+  }
+  throw new Error("Клип не содержит кадра.");
+}
+
 export function frameAt(clip, elapsedMs) {
   const source = clip.source;
   if (source.type === "webp") return { path: source.file };
-  let time = clockAt(clip, elapsedMs);
-  for (const frame of source.frames) {
-    time -= frame.at(-1);
-    if (time >= 0) continue;
-    if (source.type === "frames") return { path: frame[0] };
-    return { path: source.file, rect: frame.slice(0, 4), offset: frame.slice(4, 6) };
-  }
-  throw new Error("Клип не содержит кадра.");
+  const { frame } = locateFrame(clip, elapsedMs);
+  if (source.type === "frames") return { path: frame[0] };
+  return { path: source.file, rect: frame.slice(0, 4), offset: frame.slice(4, 6) };
+}
+
+export function poseTime(clip, elapsedMs) {
+  return clip.motionSampling === "frame" ? locateFrame(clip, elapsedMs).start : elapsedMs;
 }
 
 export function geometryAt(view, clip, elapsedMs) {

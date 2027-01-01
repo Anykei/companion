@@ -1,4 +1,4 @@
-import { clipDuration, frameAt, geometryAt } from '../../web/atelier/packages.js';
+import { clipDuration, frameAt, geometryAt, poseTime } from '../../web/atelier/packages.js';
 import type { AtelierClip, AtelierFrame, AtelierGeometry, AtelierView } from '../../web/atelier/packages.js';
 
 export type WalkPoint = readonly [number, number];
@@ -140,6 +140,11 @@ export function motionAt(clip: AtelierClip, offsetMs: number): { displacement: n
   return { displacement: b > a ? x + (y - x) * ((elapsed - a) / (b - a)) : x, support };
 }
 
+function poseMotion(clip: AtelierClip, offsetMs: number) {
+  // The endpoint is the complete stride, including at a hold-cycle boundary.
+  return motionAt(clip, offsetMs >= clipDuration(clip) ? offsetMs : poseTime(clip, offsetMs));
+}
+
 // Inspect planted feet on displayed frames, including a complete repeat.
 export function holdContactDrift(series: WalkSeries, scale: number): number {
   const { hold, view } = series;
@@ -201,7 +206,7 @@ function originAt(base: WalkPoint, anchor: WalkPoint, scale: number): WalkPoint 
 }
 
 function baseAt(route: Pick<WalkRoute, 'start' | 'scale'>, part: WalkPart, elapsed: number): WalkPoint {
-  return [route.start[0] + route.scale * (part.displacement + motionAt(part.clip, elapsed).displacement), route.start[1]];
+  return [route.start[0] + route.scale * (part.displacement + poseMotion(part.clip, elapsed).displacement), route.start[1]];
 }
 
 function fits(rect: WalkRect, area: WalkRect, obstacles: readonly WalkRect[]) {
@@ -236,15 +241,15 @@ function withCursor(obstacles: readonly WalkRect[], cursor?: WalkPoint): WalkRec
 function phaseFits(route: WalkRoute, part: WalkPart, from: number, area: WalkRect, obstacles: readonly WalkRect[]) {
   const { clip, lengthMs } = part;
   const view = route.series.view;
-  // X is linear between motion knots, while the anchor can jump at a
-  // geometry key. Sweep a conservative full-canvas box over each interval.
+  // Sweep a conservative full-canvas box through continuous motion and any
+  // new discrete frame, using the old anchor until the geometry changes.
   const breakpoints = [from, lengthMs, ...(clip.motion ?? []).map(([time]) => time),
     ...(clip.geometry ?? []).map(({ atMs }) => atMs)];
   const times = [...new Set(breakpoints.filter((time) => from <= time && time <= lengthMs))].sort((a, b) => a - b);
   for (let i = 1; i < times.length; i++) {
     const start = times[i - 1], end = times[i];
     const a = baseAt(route, part, start), b = baseAt(route, part, end);
-    const anchor = geometryAt(view, clip, start).anchors.base;
+    const anchor = geometryAt(view, clip, poseTime(clip, start)).anchors.base;
     const origin = originAt([Math.min(a[0], b[0]), a[1]], anchor, route.scale);
     if (!fits(cropRect(view, origin, route.scale, Math.abs(b[0] - a[0])), area, obstacles)) return false;
   }
@@ -322,15 +327,15 @@ export function sampleWalk(route: WalkRoute, time: number): WalkSample {
   const elapsed = Math.max(0, time - route.startedAt);
   const part = partAt(route, elapsed);
   const offsetMs = Math.min(part.lengthMs, elapsed - part.startsMs);
-  const renderedAt = Math.min(offsetMs, clipDuration(part.clip) - epsilon);
+  const renderedAt = poseTime(part.clip, Math.min(offsetMs, clipDuration(part.clip) - epsilon));
   const geometry = geometryAt(route.series.view, part.clip, renderedAt);
   const base = baseAt(route, part, offsetMs);
   const origin = originAt(base, geometry.anchors.base, route.scale);
   const foot = (anchor: WalkPoint | undefined): WalkPoint | undefined => anchor
     && [origin[0] + route.scale * anchor[0], origin[1] + route.scale * anchor[1]];
   return { routeId: route.routeId, sceneEpoch: route.sceneEpoch, phase: part.phase, clip: part.clip,
-    offsetMs, frame: frameAt(part.clip, renderedAt), geometry, base, origin,
-    support: motionAt(part.clip, offsetMs).support, feet: { left: foot(geometry.anchors.foot_l), right: foot(geometry.anchors.foot_r) },
+    offsetMs: part.clip.motionSampling === 'frame' ? renderedAt : offsetMs, frame: frameAt(part.clip, renderedAt), geometry, base, origin,
+    support: motionAt(part.clip, renderedAt).support, feet: { left: foot(geometry.anchors.foot_l), right: foot(geometry.anchors.foot_r) },
     done: elapsed >= route.durationMs };
 }
 
@@ -348,12 +353,51 @@ export function stopWalk(route: WalkRoute, time: number, graceMs = 200): WalkRou
   const parts = route.parts.filter((part) => part.startsMs < current.startsMs);
   if (safe > 0) parts.push({ ...current, lengthMs: safe });
   parts.push({ clip: out, phase: 'out', startsMs: current.startsMs + safe,
-    lengthMs: clipDuration(out), displacement: current.displacement + motionAt(current.clip, safe).displacement });
+    lengthMs: clipDuration(out), displacement: current.displacement + poseMotion(current.clip, safe).displacement });
   const shortened = withParts(route, parts);
   return routeClearAhead(shortened, time) ? shortened : null;
 }
 
 export type IdleAction = 'rest' | 'activity' | 'walk';
+
+export interface IdleActivity {
+  id: string;
+  clips: [AtelierClip, AtelierClip, AtelierClip];
+  weight: number;
+}
+
+export function idleActivities(view: AtelierView, base: WalkPoint, scale: number, area: WalkRect,
+  obstacles: readonly WalkRect[], preferences: { activities: boolean; sleep: boolean; quiet: boolean; joy: boolean }): IdleActivity[] {
+  const candidates: IdleActivity[] = [];
+  for (const entry of view.clips) {
+    const { action, variant } = entry;
+    if (entry.phase !== 'in' || entry.from !== 'neutral') continue;
+    if (action === 'sleep' ? !preferences.sleep
+      : !(preferences.activities && (action === 'activity' || action === 'sit'))) continue;
+    if (preferences.quiet && (action !== 'activity' || variant !== 'book')) continue;
+    const partners = view.clips.filter((clip) => clip.action === action && clip.variant === variant);
+    const hold = partners.find((clip) => clip.phase === 'hold' && clip.from === entry.to && clip.to === entry.to);
+    const out = partners.find((clip) => clip.phase === 'out' && clip.from === entry.to && clip.to === 'neutral');
+    if (!hold || !out || (action === 'sit' && !hold.geometry?.some(({ anchors }) => anchors?.seat))) continue;
+    const clips: IdleActivity['clips'] = [entry, hold, out];
+    if (!viewFits(view, base, scale, area, obstacles, clips)) continue;
+    const weight = action === 'sleep' ? 0.35 : preferences.joy && variant === 'glove' ? 3 : 1;
+    candidates.push({ id: `${action}.${variant}`, clips, weight });
+  }
+  return candidates;
+}
+
+export function pickIdleActivity(candidates: readonly IdleActivity[], previous?: string, random = Math.random): IdleActivity | undefined {
+  const alternatives = candidates.filter(({ id }) => id !== previous);
+  const available = alternatives.length ? alternatives : candidates;
+  const total = available.reduce((sum, candidate) => sum + candidate.weight, 0);
+  let choice = Math.min(1 - Number.EPSILON, Math.max(0, random())) * total;
+  for (const activity of available) {
+    choice -= activity.weight;
+    if (choice < 0) return activity;
+  }
+  return undefined;
+}
 
 export function idleDelay(random = Math.random): number {
   return 60_000 + Math.round(120_000 * Math.min(1, Math.max(0, random())));
