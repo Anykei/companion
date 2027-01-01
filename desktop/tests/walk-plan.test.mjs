@@ -5,7 +5,7 @@ import { clipDuration } from '../../web/atelier/packages.js';
 import { chooseLabEdge } from '../src/edge-lab-plan.ts';
 import { tapGesture, touchReaction, touchZone } from '../src/director.ts';
 import {
-  chooseDesktopInterest, holdContactDrift, idleActivities, idleDelay, motionAt, planWalk, routeClearAhead,
+  chooseDesktopInterest, holdContactDrift, idleActivities, idleDelay, lifeDelay, motionAt, planWalk, quietActivities, routeClearAhead,
   sampleWalk, stopWalk, usesNativeSupportLine, viewFits, walkingSeries,
 } from '../src/walk-plan.ts';
 
@@ -227,10 +227,10 @@ test('tracks with interpolated motion keep moving between drawing keys', () => {
   assert.equal(midpoint.base[0], 254.25);
 });
 
-test('seeded policy waits 60 to 180 seconds for a fresh interval', () => {
-  assert.equal(idleDelay(() => 0), 60000);
-  assert.equal(idleDelay(() => 0.5), 120000);
-  assert.equal(idleDelay(() => 1), 180000);
+test('a completed desktop interest schedules the next after 30 to 75 seconds', () => {
+  assert.equal(lifeDelay(() => 0), 30000);
+  assert.equal(lifeDelay(() => 0.5), 52500);
+  assert.equal(lifeDelay(() => 1), 75000);
 });
 
 test('Storm activities require compatible poses, independent permissions, and free space', () => {
@@ -271,7 +271,7 @@ test('Жёсткие запреты отрабатывают до случайн
   for (const patch of [
     { initiativeAllowed: false }, { initiativeAllowed: undefined }, { tone: undefined }, { mode: 'observe' }, { mode: 'hidden' }, { visible: false }, { interactive: false },
     { unlocked: false }, { busy: true }, { gameActive: true }, { reduced: true }, { quiet: true },
-    { mood: 'focus' }, { mood: 'low' }, { framing: 'head' }, { framing: 'torso' },
+    { framing: 'head' }, { framing: 'torso' },
     { pose: 'edge' }, { gameActive: undefined }, { walk_weights: null }, { plans: [] },
   ]) blocked(patch);
 });
@@ -280,7 +280,7 @@ test('До книги по горизонтали можно идти тольк
   const plans = [toBook];
   assert.deepEqual(pick({ plans }, 0.95), { kind: 'walk', id: 'PB', interest: 'activity.book' });
   for (const patch of [{ walk_auto: false }, { idle_activities: false }, { walk_pinned: true },
-    { lastMoved: true }, { recent: [book.interest] }, { walk_weights: { idle: 1, activity: 0, walk: 100 } }])
+    { walk_weights: { idle: 1, activity: 0, walk: 100 } }])
     blocked({ plans, ...patch });
   for (const patch of [{ approved: false }, { released: false }, { reachable: false }, { epoch: 6 },
     { route: 'jump' }, { route: 'edge' }, { sameLevel: false }, { sameLevel: undefined }])
@@ -289,22 +289,24 @@ test('До книги по горизонтали можно идти тольк
   assert.equal(pick({ walk_auto: false, plans: [book, toBook] }, 0.9).id, 'B');
 });
 
-test('Ни число путей, ни большие веса не отменяют редкость прогулки и покой', () => {
+test('Выбор класса не зависит от числа путей, а доступные классы заполняют весь диапазон', () => {
   const paths = Array.from({ length: 60 }, (_, i) => ({ ...path, id: String(i) }));
   const many = { plans: [...paths, book], walk_weights: { idle: 1, activity: 100, walk: 100 } };
-  assert.equal(count(many, 'walk'), 150);
-  assert.equal(count(many, undefined), 550);
-  assert.equal(count({ ...many, plans: paths }, undefined), 850);
+  assert.equal(count(many, 'walk'), 500);
+  assert.equal(count(many, undefined), 0);
+  assert.equal(count({ ...many, plans: paths }, undefined), 0);
   assert.equal(count({ plans: [book, glove, { ...book, id: 'B2' }, path] }, book.interest), count({}, book.interest));
 });
 
 test('Характер и недавний опыт меняют выбор с сохранением запрета повторов', () => {
-  assert.equal(pick({ tone: 'calm' }, 0.77).id, 'B');
-  assert.equal(pick({ tone: 'playful' }, 0.77).id, 'G');
+  assert.equal(pick({ tone: 'calm' }, 0.3).id, 'B');
+  assert.equal(pick({ tone: 'playful' }, 0.3).id, 'G');
   assert.ok(count({ mood: 'joy' }, glove.interest) > count({}, glove.interest));
   assert.ok(count({ recent: ['sit.floor', book.interest] }, book.interest) < count({}, book.interest));
-  blocked({ recent: [book.interest], plans: [book, toBook] });
-  assert.equal(pick({ recent: [book.interest] }, 0.74).id, 'G');
+  assert.equal(pick({ recent: [book.interest], plans: [book, toBook], walk_auto: false }, 0.9).id, 'B');
+  assert.equal(pick({ recent: [book.interest] }, 0.3).id, 'G');
+  for (const mood of ['focus', 'low'])
+    assert.ok(count({ mood }, book.interest) > count({}, book.interest));
 });
 
 test('Облик и разрешение сна проверяются независимо', () => {
@@ -324,16 +326,16 @@ test('Результат воспроизводим. Нет поправок к 
   const a = chooseDesktopInterest(snapshot, () => 0.73);
   assert.deepEqual(a, pick({ affinity: 99 }, 0.73));
   assert.deepEqual(snapshot, before);
-  assert.deepEqual(pick(snapshot, 0), { kind: 'rest' });
+  assert.equal(pick(snapshot, 0).id, 'B');
   for (const u of [NaN, -0.001, 1, Infinity]) assert.equal(pick({}, u).kind, 'rest');
 });
 
-test('Разрешение без команды и пауза между одинаковыми интересами', () => {
+test('Единственное разрешённое занятие можно повторить после паузы', () => {
   const basis = { plans: [book], walk_auto: false };
   const idle = pick(basis, 0.1);
-  assert.deepEqual(idle, { kind: 'rest' });
+  assert.equal(idle.id, 'B');
   assert.equal(pick(basis, 0.9).id, 'B');
-  blocked({ ...basis, recent: [book.interest] });
+  assert.equal(pick({ ...basis, recent: [book.interest] }, 0.9).id, 'B');
   assert.equal(pick({ ...basis, recent: [null, book.interest] }, 0.9).id, 'B');
   assert.equal(pick({ ...basis, recent: [null, null, null] }, 0.9).id, 'B');
 });
@@ -341,7 +343,7 @@ test('Разрешение без команды и пауза между оди
 test('Для движения нужна причина, цель доступна и недавно не посещалась', () => {
   const approach = extras => ({ plans: [{ ...path, ...extras }] });
   blocked(approach({ motive: undefined }));
-  blocked(approach({ newToAvatar: false }));
+  assert.equal(pick(approach({ newToAvatar: false }), 0.94).id, 'P');
   blocked(approach({ place: 'middle' }));
   blocked({ ...approach({}), visited: ['left'] });
   blocked({ plans: [{ ...toBook, moreRoom: false }] });
@@ -351,10 +353,16 @@ test('Для движения нужна причина, цель доступн
   assert.equal(pick({ ...familiar, mood: 'warm' }, .94).id, 'P');
 });
 
-test('default probabilities retain the unavailable class as rest', () => {
-  assert.equal(count({}, undefined), 600);
-  assert.equal(count({}, 'walk'), 150);
-  assert.equal(count({ walk_auto: false }, undefined), 750);
+test('Приоритет пути и повторная попытка на месте проверяют безопасность кандидатов', () => {
+  assert.equal(count({}, 'walk'), 444);
+  assert.equal(count({ walk_auto: false }, undefined), 0);
+  assert.equal(pick({ prefer: 'walk' }, 0).id, 'P');
+  assert.equal(pick({ prefer: 'walk', walk_pinned: true }, 0).id, 'B');
+  assert.equal(pick({ prefer: 'activity' }, 0.99).id, 'G');
+  assert.equal(pick({ prefer: 'activity', idle_activities: false }, 0.99).id, 'P');
+  const secondPath = { ...path, id: 'Q', place: 'right', revisitWeight: 0.25 };
+  assert.equal(pick({ plans: [path, secondPath] }, 0.75).id, 'P');
+  assert.equal(pick({ plans: [path, secondPath] }, 0.9).id, 'Q');
 });
 
 test('AI06 uses the lab clock and rejects a lost fixture or an unavailable surface', () => {
@@ -384,9 +392,31 @@ test('in-place interests use the current look and avoid the protected pointer', 
     assert.equal(selected.kind, 'activity');
     const activity = activities.find(({ id }) => id === selected.id);
     assert.equal(activity.clips[0].from, 'neutral');
-    assert.equal(activity.clips[2].to, 'neutral');
+    assert.equal(activity.clips.at(-1).to, 'neutral');
   }
   assert.deepEqual(idleActivities(manifest('storm').views.full, [650, 860], 0.5, area, [], preferences, [650, 850]), []);
+});
+
+test('head and torso offer two pose-connected activities in each released look', () => {
+  for (const look of ['storm', 'yoruichi', 'yoruichi_cat']) {
+    const url = new URL(`../../web/atelier/packs/storm/looks/${look}/manifest.json`, import.meta.url);
+    const { views } = JSON.parse(readFileSync(url, 'utf8'));
+    for (const framing of ['head', 'torso']) {
+      const activities = quietActivities(views[framing]);
+      assert.deepEqual(activities.map(({ id }) => id), ['think.compare', 'think.reflect']);
+      for (const { clips } of activities) {
+        assert.deepEqual(clips.map(({ phase }) => phase), ['in', 'hold', 'micro', 'hold', 'out']);
+        assert.equal(clips[0].from, 'neutral');
+        assert.equal(clips.at(-1).to, 'neutral');
+        clips.slice(1).forEach(({ from }, i) => assert.equal(clips[i].to, from));
+      }
+      const plans = activities.map(({ id }) => ({ ...book, id, interest: id }));
+      const snapshot = { look, framing, plans: [...plans, path] };
+      assert.equal(pick(snapshot, 0).id, 'think.compare');
+      assert.equal(pick({ ...snapshot, recent: ['think.compare'] }, 0).id, 'think.reflect');
+      blocked({ ...snapshot, idle_activities: false });
+    }
+  }
 });
 test('reserved touch keeps the hand, softens hair and leaves clothing for carrying', () => {
   const reaction = (name, policy) => {

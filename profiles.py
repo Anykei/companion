@@ -209,12 +209,16 @@ def _settings(db, person):
     row = db.execute("SELECT settings FROM profiles WHERE character=?", (person["id"],)).fetchone()
     data = _defaults(person)
     saved = Changes.model_validate_json(row[0]).model_dump(exclude_unset=True) if row else {}
+    walking = None
     if _has_walk_settings(db):
         walking = db.execute("SELECT settings FROM walk_settings WHERE character=?", (person["id"],)).fetchone()
         if walking:
             saved.update(Changes.model_validate_json(walking[0]).model_dump(exclude_unset=True, include=WALK_FIELDS))
-    # Legacy desktop permissions keep their effect and skip the first-use choice.
-    if "desktop_initiative" not in saved and WALK_FIELDS.intersection(saved):
+    if person["id"] == "yoruichi" and row is None and walking is None:
+        saved.update(desktop_initiative=True, idle_activities=True)
+    elif "desktop_initiative" not in saved and any(saved.get(field) is True for field in (
+        "walk_auto", "idle_activities", "idle_sleep", "overlay_attention",
+    )):
         saved["desktop_initiative"] = True
     if "walk_weights" in saved:
         saved["walk_weights"] = data["walk_weights"] | saved["walk_weights"]
@@ -265,7 +269,8 @@ def update(person, changes):
         if "walk_weights" in patch:
             patch["walk_weights"] = data["walk_weights"] | patch["walk_weights"]
         data.update(patch)
-        _save_profile(db, key, data, save_walk=bool(WALK_FIELDS & patch.keys()))
+        # Preserve the resolved choice as soon as the profile acquires a row.
+        _save_profile(db, key, data, save_walk=key == "yoruichi" or bool(WALK_FIELDS & patch.keys()))
         return _public(db, key, data)
 
 
@@ -275,8 +280,10 @@ def reset(person):
         existing = _settings(db, person)
         data = _defaults(person)
         data.update(auto=existing["auto"], show_score=existing["show_score"])
-        _save_profile(db, key, data)
-        if _has_walk_settings(db):
+        if key == "yoruichi":
+            data.update(desktop_initiative=existing["desktop_initiative"], idle_activities=existing["idle_activities"])
+        _save_profile(db, key, data, save_walk=key == "yoruichi")
+        if key != "yoruichi" and _has_walk_settings(db):
             db.execute("DELETE FROM walk_settings WHERE character=?", (key,))
         db.execute("UPDATE relationships SET revision=revision+1 WHERE character=?", (key,))
         return _public(db, key, data)

@@ -1,6 +1,8 @@
+mod build_revision;
 mod build_walk_admission;
 
 fn main() {
+    build_revision::collect();
     build_walk_admission::verify();
     let commands = &[
         "get_characters",
@@ -32,6 +34,7 @@ fn main() {
         "chat_cancel",
         "service_restart",
         "desktop_diagnostics",
+        "report_desktop_life",
         "set_window_mode",
         "publish_overlay",
         "publish_utterance",
@@ -43,6 +46,7 @@ fn main() {
         "overlay_ready",
         "set_cursor_attention",
         "edge_fixture_available",
+        "preview_overlay_edge",
         "attach_overlay_edge",
         "present_overlay_edge",
         "detach_overlay_edge",

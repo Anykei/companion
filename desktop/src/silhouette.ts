@@ -13,6 +13,8 @@ export interface FrameDrawing {
   frame: AtelierFrame;
   clip?: AtelierClip;
   offsetMs: number;
+  activitySample?: boolean;
+  differentFromStill?: boolean;
   motion?: { routeId: string; epoch: number; origin: ScreenPoint; done?: boolean };
   edge?: { id: string; support: 'grip' | 'seat'; anchor: Point };
 }

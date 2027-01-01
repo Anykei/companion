@@ -275,6 +275,7 @@ export interface Settings {
   character: CharacterId;
   model: string;
   model_backend?: ModelBackend;
+  route?: ModelRoute;
   overlay_scale: number;
   shortcut: string;
   speech_mode?: 'gesture' | 'speech';
@@ -354,6 +355,12 @@ export interface OverlayDiagnostics {
 }
 
 export interface Diagnostics {
+  version?: string;
+  build_sha?: string | null;
+  build_channel?: 'debug' | 'release';
+  asset_revision?: string | null;
+  edge_attached?: boolean;
+  life_events?: { action: string; phase: 'chosen' | 'shown' | 'completed' | 'cancelled'; elapsed_ms: number }[];
   question_shortcut?: string;
   question_shortcut_detail?: string;
   os: string;
@@ -402,6 +409,7 @@ export interface ChatEvent {
   done?: boolean;
   cancelled?: boolean;
   error?: string;
+  incomplete?: boolean;
   local?: boolean;
   notice?: string;
   policy?: PersonaPolicy;

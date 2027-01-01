@@ -11,6 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { verifyDesktopEdge } from './windows-edge-smoke.mjs';
+import { verifyRealEdge } from './windows-real-edge.mjs';
 import { verifyDesktopIdle } from './windows-idle-runtime.mjs';
 import { verifyWalkingDelivery } from './windows-walk-delivery.mjs';
 
@@ -21,6 +22,7 @@ const sourceMode = exe && resolve(exe).toLowerCase() === join(root, 'start-debug
 const bmChat = option === '--bm-chat';
 const avatarChat = option === '--avatar-chat' || bmChat;
 const desktopEdge = option === '--desktop-edge';
+const realEdge = option === '--desktop-real-edge';
 const desktopIdle = option === '--desktop-idle';
 const desktopPaint = option === '--desktop-paint';
 const demoDirectory = option === '--chat' && process.env.COMPANION_TEST_DEMO_DIR;
@@ -32,8 +34,8 @@ const gameDemoDirectory = gameFixture && process.env.COMPANION_TEST_DEMO_DIR;
 const stressGame = gameFixture && process.env.COMPANION_TEST_GAME_STRESS === '1';
 const checkAtelier = process.env.COMPANION_TEST_ATELIER === '1';
 const captureKind = option === '--capture-window' ? 'window' : option === '--capture-display' ? 'display' : undefined;
-if (process.platform !== 'win32' || !exe || (option && !avatarChat && !captureKind && !['--chat', '--auto-game', '--performance', '--focus', '--system-close', '--walk', '--walk-delivery', '--utterance', '--desktop-life', '--desktop-focus', '--desktop-edge', '--desktop-idle', '--desktop-paint'].includes(option))) {
-  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs start-debug.cmd|path/to/companion-lab.exe [--avatar-chat | --bm-chat | --chat | --auto-game | --desktop-life | --desktop-focus | --desktop-edge | --desktop-idle | --desktop-paint | --performance | --focus | --walk | --walk-delivery | --utterance | --system-close | --capture-window | --capture-display] [python.exe]');
+if (process.platform !== 'win32' || !exe || (option && !avatarChat && !captureKind && !realEdge && !['--chat', '--auto-game', '--performance', '--focus', '--system-close', '--walk', '--walk-delivery', '--utterance', '--desktop-life', '--desktop-focus', '--desktop-edge', '--desktop-idle', '--desktop-paint'].includes(option))) {
+  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs start-debug.cmd|path/to/companion-lab.exe [--avatar-chat | --bm-chat | --chat | --auto-game | --desktop-life | --desktop-focus | --desktop-edge | --desktop-real-edge | --desktop-idle | --desktop-paint | --performance | --focus | --walk | --walk-delivery | --utterance | --system-close | --capture-window | --capture-display] [python.exe]');
 }
 
 class LauncherExited extends Error {}
@@ -1374,7 +1376,7 @@ async function openPanel(env) {
   panel = await windowTarget('main window', (target) => target.type === 'page' && target.title === 'Companion Lab');
   appProcessId = sourceMode ? (await processTree(launcher.pid)).find(({ ProcessName }) => ProcessName === 'companion-lab')?.Id : launcher.pid;
   assert.ok(appProcessId, 'The debug application must be owned by this test launcher.');
-  if (!avatarChat && !desktopEdge && !desktopIdle && !desktopPaint) await waitFor(panel, 'Yoruichi profile', has(yoruichiPortrait));
+  if (!avatarChat && !desktopEdge && !realEdge && !desktopIdle && !desktopPaint) await waitFor(panel, 'Yoruichi profile', has(yoruichiPortrait));
 }
 
 async function waitForDesktop() {
@@ -1631,6 +1633,11 @@ try {
   } else if (desktopIdle) {
     await waitForDesktop();
     await verifyDesktopIdle({ panel, invoke, windowTarget, until, setMotionPreference, chooseFraming, button });
+  } else if (realEdge) {
+    await waitForDesktop();
+    const overlay = await windowTarget('the native edge overlay', (target) => target.url.endsWith('/overlay.html'));
+    await setMotionPreference(overlay, 'no-preference');
+    await verifyRealEdge({ panel, overlay, python: resolve(python), fixtures, root, appProcessId, invoke, until });
   } else if (desktopEdge || desktopPaint) {
     const overlay = await windowTarget('Desktop overlay', (target) => target.url.endsWith('/overlay.html'));
     await waitForDesktop();

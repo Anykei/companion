@@ -200,6 +200,8 @@ watch([canvas, view, canvasPhase, geometryEnabled, () => props.nativeSilhouette]
   let lastSelection: ReturnType<typeof timeline.diagnostic>;
   let maskKey = '';
   let mask: Silhouette['mask'] = [];
+  let neutralPixels: Uint32Array | undefined;
+  let differentFromStill = false;
   let lastMotion = '';
   const blank = () => ctx.clearRect(0, 0, current.size[0], current.size[1]);
 
@@ -227,7 +229,22 @@ watch([canvas, view, canvasPhase, geometryEnabled, () => props.nativeSilhouette]
     const first = imageFor(frameAt(clip, 0).path);
     const rest = imageFor(current.still);
     if (!first || !rest) return false;
-    try { await Promise.all([first.decode(), rest.decode()]); }
+    const source = clip.source;
+    const changed = source.type === 'frames' ? source.frames.find(([path]) => path !== current.still) : undefined;
+    const firstMovement = changed && imageFor(changed[0]);
+    try {
+      await Promise.all([first.decode(), rest.decode(), firstMovement?.decode()]);
+      if (native && !neutralPixels) {
+        const comparison = document.createElement('canvas');
+        [comparison.width, comparison.height] = current.size;
+        const context = comparison.getContext('2d');
+        if (context) {
+          context.drawImage(rest, 0, 0);
+          const pixels = context.getImageData(0, 0, comparison.width, comparison.height).data;
+          neutralPixels = new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.byteLength / 4);
+        }
+      }
+    }
     catch { return false; }
     return element.isConnected && view.value === current && canvasPhase.value;
   };
@@ -295,11 +312,18 @@ watch([canvas, view, canvasPhase, geometryEnabled, () => props.nativeSilhouette]
           try {
             const pixels = ctx!.getImageData(0, 0, current!.size[0], current!.size[1]).data;
             mask = silhouetteMask(pixels, layout, window.innerWidth, window.innerHeight);
+            differentFromStill = false;
+            if (lastImage === `${current!.still}//` || (next.activitySample && neutralPixels)) {
+              const rgba = new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.byteLength / 4);
+              if (lastImage === `${current!.still}//`) neutralPixels = rgba;
+              else differentFromStill = rgba.some((pixel, index) => pixel !== neutralPixels![index]);
+            }
           } catch { mask = []; }
           maskKey = key;
         }
         const drawn: FrameDrawing = image && lastImage === imageKey
-          ? next : { frame: painted.frame, clip: painted.clip, offsetMs: painted.offsetMs, edge: painted.edge };
+          ? { ...next, differentFromStill: next.activitySample && differentFromStill }
+          : { frame: painted.frame, clip: painted.clip, offsetMs: painted.offsetMs, edge: painted.edge };
         const moving = drawn.motion ? `${drawn.motion.routeId}/${drawn.motion.origin.x}/${drawn.motion.origin.y}/${drawn.motion.done}` : '';
         const poseChanged = nativeFrame?.frame.clip !== drawn.clip || nativeFrame?.frame.offsetMs !== drawn.offsetMs;
         if (imageChanged || moving !== lastMotion || poseChanged) {

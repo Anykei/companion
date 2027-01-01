@@ -87,7 +87,7 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
     Math.random = () => walking.rolls?.shift() ?? walking.roll;
     const setTimer = window.setTimeout.bind(window);
     window.setTimeout = (handler, delay, ...args) => {
-      if (delay >= 60_000 && delay <= 180_000) walking.idleDeadline = performance.now() + delay;
+      if (delay === 4500 || delay >= 6000 && delay <= 75_000) walking.idleDeadline = performance.now() + delay;
       return setTimer(handler, delay, ...args);
     };
   }
@@ -1166,11 +1166,14 @@ test('cancellation before the thought and 65 seconds of silence produce no repea
   });
   const draft = page.getByRole('textbox', { name: 'Сообщение' });
   const stop = page.getByRole('button', { name: 'Остановить', exact: true });
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 100);
   await draft.fill('Ждать и отменить');
   await draft.press('Enter');
   await stop.waitFor();
   await page.clock.fastForward(11_750);
-  await stop.click();
+  await new Promise(resolve => setTimeout(resolve, 350));
+  assert.equal(await page.evaluate(() => window.__companionTest.thoughtsSeen), 0);
+  await stop.click({ force: true });
   await page.getByText('Ответ остановлен.').waitFor();
   await page.clock.fastForward(1000);
   assert.equal(await page.evaluate(() => window.__companionTest.thoughtsSeen), 0);
@@ -1183,7 +1186,7 @@ test('cancellation before the thought and 65 seconds of silence produce no repea
   await page.locator('.stage-utterance').waitFor({ state: 'detached' });
   assert.equal(await page.evaluate(() => window.__companionTest.thoughtsSeen), 1);
   assert.equal(await stop.isEnabled(), true);
-  await stop.click();
+  await stop.click({ force: true });
   await page.getByText('Ответ остановлен.').waitFor();
   assert.deepEqual(errors, []);
 });
@@ -1289,11 +1292,9 @@ async function advanceMotion(page, condition, budget = 2200) {
 }
 
 async function observeIdleMotion(page, condition) {
-  await chooseAtIdle(page, 0.99);
-  let value = await advanceMotion(page, condition);
-  const anotherInterval = await page.evaluate(() => window.__companionTest.walking.idleDeadline > performance.now());
-  if (!condition(value) && anotherInterval) {
-    // The renderer may finish preparing the neutral pose at the first idle tick.
+  let value = await currentMotion(page);
+  for (let attempt = 0; attempt < 4 && !condition(value); attempt++) {
+    if (!await page.evaluate(() => window.__companionTest.walking.idleDeadline >= performance.now())) break;
     await chooseAtIdle(page, 0.99);
     value = await advanceMotion(page, condition);
   }
@@ -1343,8 +1344,7 @@ test('R3 idle plans respect permissions and ignore legacy movement commands', { 
   });
   await page.clock.runFor(250);
   await assertResting();
-  await page.clock.fastForward(59_500);
-  await page.clock.runFor(350);
+  await page.clock.runFor(1000);
   await assertResting();
 
   const routeDrawn = await observeIdleMotion(page, ({ action, route }) => Boolean(route && action === 'walk'));
@@ -1357,19 +1357,20 @@ test('R3 idle plans respect permissions and ignore legacy movement commands', { 
     window.__companionTest.walking.ended.some(({ routeId }) => routeId === id), routeDrawn.route.routeId), true);
   assert.equal(stopped.action, 'idle');
   await publishInterest(page, { walk_auto: true });
-  await page.clock.fastForward(59_500);
+  await page.clock.runFor(1000);
   assert.equal(await page.evaluate(() => window.__companionTest.walking.begun.length), 1);
   assert.equal((await currentMotion(page)).x, stopped.x);
   assert.deepEqual(errors, []);
 });
 
-test('R3 autonomous glance precedes a short route and a book', { timeout: 30_000 }, async (t) => {
+test('an autonomous glance precedes a short route and a stationary activity', { timeout: 30_000 }, async (t) => {
   const { page, errors } = await idleFixture(t);
   await publishInterest(page, { initiative: 'event', tone: 'calm', walk_auto: true, idle_activities: true });
   const glance = await observeIdleMotion(page, ({ action }) => action === 'look');
   assert.equal(glance.action, 'look');
   assert.equal(glance.route, undefined);
-  const routeDrawn = await advanceMotion(page, ({ action, route }) => Boolean(route && action === 'walk'));
+  await advanceMotion(page, ({ action }) => action === 'idle');
+  const routeDrawn = await observeIdleMotion(page, ({ action, route }) => Boolean(route && action === 'walk'));
   assert.ok(routeDrawn.route);
   assert.equal(routeDrawn.route.guardCursor, true);
   const interest = await advanceMotion(page, ({ action }) => action === 'activity', 4500);
@@ -1399,8 +1400,8 @@ test('W02 and W03 require native admission for the displayed full view before st
     await publishInterest(page, { initiative: 'event', tone: 'balanced', walk_auto: true });
     if (allowed) await observeIdleMotion(page, ({ route }) => Boolean(route));
     else {
-      await chooseAtIdle(page, 0.99);
-      await page.clock.runFor(1000);
+      await page.clock.fastForward(25_000);
+      await page.clock.runFor(2500);
     }
     const begun = await page.evaluate(() => window.__companionTest.walking.begun);
     assert.equal(begun.length, allowed ? 1 : 0, [overlayLook, overlayFraming, admittedLooks].join('/'));
@@ -1419,17 +1420,88 @@ test('Summer can walk from the lower right on a wide work area after settings cl
   await publishInterest(page, { initiative: 'rare', tone: 'balanced', walk_auto: true, busy: true });
   await publishInterest(page, { busy: false });
   await page.evaluate(() => window.__companionTest.emit('companion://walk', { action: 'suspend' }));
-  const deadline = await page.evaluate(() => window.__companionTest.walking.idleDeadline);
-  await page.clock.fastForward(30_000);
+  await page.clock.runFor(1000);
   await publishInterest(page, { busy: true, speech_busy: false });
   await page.evaluate(() => window.__companionTest.emit('companion://walk', { action: 'pause_actions' }));
-  await page.clock.runFor(250);
+  await page.clock.runFor(3500);
+  assert.equal((await currentMotion(page)).route, undefined);
   await publishInterest(page, { busy: false });
-  assert.equal(await page.evaluate(() => window.__companionTest.walking.idleDeadline), deadline);
+  // The due glance can start on a retry shorter than the idle timer probe.
+  await advanceMotion(page, ({ action }) => action === 'look');
+  await advanceMotion(page, ({ action }) => action === 'idle');
   const walk = await observeIdleMotion(page, ({ action, route }) => Boolean(route && action === 'walk'));
   assert.equal(walk.action, 'walk');
   assert.equal(walk.route?.guardCursor, true);
   assert.ok(walk.route.limits.minX < walk.x);
+  assert.deepEqual(errors, []);
+});
+
+test('all nine Yoruichi views show a local activity without requesting a model', { timeout: 70_000 }, async (t) => {
+  for (const overlayLook of ['storm', 'yoruichi', 'yoruichi_cat']) {
+    for (const overlayFraming of ['head', 'torso', 'full']) {
+      const { page, errors } = await idleFixture(t, { overlayLook, overlayFraming });
+      await page.evaluate(() => {
+        const app = window.__companionTest;
+        app.life = [];
+        const overlay = document.querySelector('.overlay');
+        new MutationObserver(() => {
+          if (overlay.dataset.lifeState === 'shown') app.life.push(overlay.dataset.lifeAction);
+        }).observe(overlay, { attributes: true, attributeFilter: ['data-life-state'] });
+      });
+      await publishInterest(page, { initiative: 'event', tone: 'balanced', idle_activities: true, mood: 'low' });
+      const action = overlayFraming === 'full' ? /^(activity|sit|life)$/ : /^(think\.(compare|reflect)|life)$/;
+      const shown = await observeIdleMotion(page, ({ action: visible }) => action.test(visible));
+      assert.match(shown.action, action, `${overlayLook}/${overlayFraming}`);
+      for (let elapsed = 0; elapsed < 400; elapsed += 25) {
+        if (await page.evaluate(() => window.__companionTest.life.length >= 2)) break;
+        await page.clock.runFor(25);
+        await sleep(10);
+      }
+      const result = await page.evaluate(() => {
+        const { life, requests, walking } = window.__companionTest;
+        return { life, requests: requests.length, moves: walking.begun.length };
+      });
+      assert.equal(result.life[0], 'look');
+      assert.match(result.life[1] ?? '', overlayFraming === 'full' ? /^(activity|sit|life)\./ : /^(think\.|life\.solo$)/,
+        `${overlayLook}/${overlayFraming} needs an exposure visibly different from the still frame`);
+      assert.equal(result.requests, 0);
+      assert.equal(result.moves, 0);
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  }
+});
+
+test('a passive actions strip preserves a pose until an activity permission is revoked', { timeout: 22_000 }, async (t) => {
+  for (const patch of [{ initiative: 'off' }, { idle_activities: false }, { reduced: true }]) {
+    const { page, errors } = await idleFixture(t, { overlayFraming: 'torso' });
+    await publishInterest(page, { initiative: 'event', tone: 'balanced', idle_activities: true });
+    const activity = await observeIdleMotion(page, ({ action }) => action?.startsWith('think.'));
+    assert.match(activity.action, /^think\./);
+    await publishInterest(page, { busy: true, speech_busy: false });
+    await page.evaluate(() => window.__companionTest.emit('companion://walk', { action: 'pause_actions' }));
+    await page.clock.runFor(64);
+    assert.equal((await currentMotion(page)).action, activity.action);
+    await publishInterest(page, patch);
+    await page.clock.runFor(64);
+    assert.equal((await currentMotion(page)).action, 'idle');
+    assert.equal(await page.locator('.overlay').getAttribute('data-life-state'), 'cancelled');
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+});
+
+test('a new obstacle cancels the visible route in the desktop life diagnostics', { timeout: 25_000 }, async (t) => {
+  const { page, errors } = await idleFixture(t);
+  await publishInterest(page, { initiative: 'event', tone: 'balanced', walk_auto: true });
+  const walk = await observeIdleMotion(page, ({ action, route }) => Boolean(route && action === 'walk'));
+  await advanceMotion(page, ({ x }) => x < walk.x - 12);
+  assert.equal(await page.locator('.overlay').getAttribute('data-life-state'), 'shown');
+  await publishInterest(page, { walk_obstacles: [{ monitor: 'fixture', x: 0, y: 0, width: 1600, height: 940 }] });
+  await page.clock.runFor(250);
+  assert.equal(await page.locator('.overlay').getAttribute('data-life-action'), 'walk');
+  assert.equal(await page.locator('.overlay').getAttribute('data-life-state'), 'cancelled');
+  assert.equal(await page.evaluate(() => window.__companionTest.walking.ended.length), 1);
   assert.deepEqual(errors, []);
 });
 
@@ -1457,8 +1529,7 @@ test('pinned activities use the weighted choice on the first eligible idle tick'
   const initial = await currentMotion(page);
   await publishInterest(page, { initiative: 'rare', tone: 'balanced', walk_auto: true,
     walk_pinned: true, idle_activities: true, idle_sleep: true });
-  await chooseAtIdle(page, 0.99, [0.1]);
-  const motion = await advanceMotion(page, ({ action }) => action === 'activity' || action === 'sleep');
+  const motion = await observeIdleMotion(page, ({ action }) => action === 'activity' || action === 'sleep');
   assert.ok(['activity', 'sleep'].includes(motion.action));
   assert.equal(motion.x, initial.x);
   assert.deepEqual(await page.evaluate(() => window.__companionTest.walking.begun), []);
@@ -2096,14 +2167,14 @@ test('R3 desktop settings ask for individual consent and pause existing choices'
   const settings = page.getByRole('region', { name: 'Рабочий стол', exact: true });
   const initiative = settings.getByRole('switch', { name: 'Самостоятельность', exact: true });
   const activity = settings.getByRole('switch', { name: 'Занятия на месте', exact: true });
-  const undecided = settings.getByRole('button', { name: 'Оставить выключенной', exact: true });
+  const undecided = settings.getByRole('button', { name: 'Оставить как есть', exact: true });
   await undecided.waitFor();
   assert.equal(await initiative.isChecked(), false);
   assert.equal(await activity.isChecked(), false);
   assert.equal(await page.getByRole('button', { name: /Осмотреться|Прогуляться|Стой|Домой|Вернуть в угол|Переместить/ }).count(), 0);
   assert.equal(await settings.getByText('Привычки в покое', { exact: true }).count(), 0);
 
-  await activity.click();
+  await settings.getByRole('button', { name: 'Включить занятия на месте', exact: true }).click();
   await undecided.waitFor({ state: 'detached' });
   assert.equal(await initiative.isChecked(), true);
   assert.equal(await activity.isChecked(), true);
@@ -2132,14 +2203,15 @@ test('desktop settings report the pin and pause while speech quiet leaves autono
   await settings.getByRole('switch', { name: 'Занятия на месте' }).click();
   await settings.getByText('Закрой настройки, чтобы возобновить занятия. «Тишина» отключает реплики.').waitFor();
   await settings.getByText('Чтобы Йоруичи могла ходить сама, выключи «Закрепить здесь».').waitFor();
-  await settings.getByText('Для занятий и сна выбери вид в полный рост.').waitFor();
+  const activities = settings.getByText('Йоруичи может заняться чем-нибудь на месте, даже если закреплена.');
+  await activities.waitFor();
   await page.getByLabel('Крупность персонажа').selectOption('full');
-  await settings.getByText(/Через 1–3 минуты покоя/).waitFor();
+  await activities.waitFor();
   await page.waitForFunction(() => window.__companionTest.overlay.walk.speech_busy === true);
   await page.evaluate(() => window.__companionTest.emit('companion://surface', { kind: 'closed' }));
   await page.waitForFunction(() => {
     const walk = window.__companionTest.overlay.walk;
-    return !walk.busy && !walk.quiet && walk.walk_pinned && walk.idle_activities && walk.initiative === 'rare';
+    return !walk.busy && !walk.quiet && walk.walk_pinned && walk.idle_activities && walk.initiative === 'event';
   });
   assert.deepEqual(errors, []);
 });
@@ -2338,22 +2410,24 @@ test('BM stops preparing or collapses the editor before late capability can send
   assert.deepEqual(errors, []);
 });
 
-test('BM leaves prior history and advice local when the same model ID is selected at another endpoint', { timeout: 25_000 }, async (t) => {
+test('BM keeps an advice draft and its crop when the connection changes', { timeout: 25_000 }, async (t) => {
   const { page, errors } = await browserFixture(t, '/', { stormFocus: true, routedModels: true });
   page.setDefaultTimeout(4500);
-  const field = await openCompact(page);
-  await page.getByText(/http:\/\/127\.0\.0\.1:1234\/v1/).waitFor();
-  await field.fill('Как самостоятельно перепроверить цифры?');
-  await field.press('Enter');
-  await page.waitForFunction(() => window.__companionTest.overlay.reply_ready);
+  const composer = page.getByRole('textbox', { name: 'Сообщение' });
+  await composer.fill('Как самостоятельно перепроверить цифры?');
+  await composer.press('Enter');
+  await page.getByRole('button', { name: 'Ответить на совет', exact: true }).click();
+  await crop(page, fixture('card-a.png'));
+  await composer.fill('Новый независимый вопрос');
   await page.evaluate(() => window.__companionTest.emit('companion://surface', { kind: 'settings' }));
   await page.getByRole('combobox', { name: 'Подключение модели' }).selectOption('radxa_ssh');
   await page.waitForFunction(() => window.__companionTest.savedSettings().model_backend === 'radxa_ssh');
-  await openCompact(page);
+  const field = await openCompact(page);
   await page.getByText(/http:\/\/127\.0\.0\.1:1235\/v1/).waitFor();
   await page.getByText('История другого подключения не будет отправлена.', { exact: true }).waitFor();
-  await crop(page, fixture('card-a.png'));
-  await field.fill('Новый независимый вопрос');
+  assert.equal(await field.inputValue(), 'Новый независимый вопрос');
+  assert.equal(await page.getByRole('list', { name: 'Подтверждённые фрагменты' }).locator('img').count(), 1);
+  assert.equal(await page.evaluate(() => window.__companionTest.requests.length), 1);
   await field.press('Enter');
   const consent = page.getByRole('dialog', { name: 'Отправить подтверждённые фрагменты?' });
   await consent.getByText(/Radxa · SSH · http:\/\/127\.0\.0\.1:1235\/v1 · fixture-vision/).waitFor();

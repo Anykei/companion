@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { Diagnostics, Settings, Vision } from './types';
 
 const props = defineProps<{ settings: Settings; diagnostics?: Diagnostics; hasModel: boolean; vision: Vision }>();
@@ -11,6 +11,20 @@ const combination = ref(props.settings.shortcut);
 const overlaySupport = {
   unverified: 'Требует проверки', unavailable: 'Недоступно', supported: 'Поддерживается системой', configured: 'Настроено в текущем окне',
 };
+const activityLabels: Record<string, string> = {
+  look: 'Осматривается', walk: 'Идёт', 'think.compare': 'Сравнивает', 'think.reflect': 'Размышляет',
+  'activity.book': 'Читает', 'activity.glove': 'Поправляет перчатку', 'activity.hair': 'Поправляет волосы',
+  'activity.groom': 'Умывается', 'activity.yarn': 'Играет с клубком', 'sit.floor': 'Сидит',
+  'sit.loaf': 'Сидит', 'sleep.doze': 'Дремлет', 'sleep.curled': 'Дремлет', 'life.solo': 'Занята на месте',
+};
+const phaseLabels = { chosen: 'Выбрано', shown: 'Показано', completed: 'Завершено', cancelled: 'Отменено' };
+const desktopActivity = computed(() => {
+  if (props.diagnostics?.edge_attached) return 'Сидит на кромке окна';
+  const event = props.diagnostics?.life_events?.at(-1);
+  if (event?.phase === 'shown') return activityLabels[event.action] ?? 'Занята на месте';
+  if (event?.phase === 'chosen') return 'Готовится к занятию';
+  return 'В покое';
+});
 watch(() => props.settings.shortcut, (value) => { combination.value = value; });
 </script>
 
@@ -52,6 +66,9 @@ watch(() => props.settings.shortcut, (value) => { combination.value = value; });
       <section class="settings-group">
         <div class="group-title"><h3>Диагностика</h3><button class="quiet" type="button" @click="emit('refresh')">Обновить</button></div>
         <dl v-if="diagnostics" class="diagnostics">
+          <dt>Сборка</dt><dd>{{ [diagnostics.version, diagnostics.build_channel, diagnostics.build_sha].filter(Boolean).join(' · ') || 'Нет данных' }}</dd>
+          <dt>Ревизия графики</dt><dd :title="diagnostics.asset_revision || undefined">{{ diagnostics.asset_revision?.slice(0, 12) || 'Нет данных' }}</dd>
+          <dt>Чем сейчас занята</dt><dd>{{ desktopActivity }}</dd>
           <dt>Среда</dt><dd>{{ diagnostics.os }} · {{ diagnostics.session }}</dd>
           <dt>Локальная служба</dt><dd>{{ diagnostics.service_ready ? 'Работает' : diagnostics.service_error || 'Недоступна' }}</dd>
           <template v-if="diagnostics.overlay">
@@ -65,6 +82,14 @@ watch(() => props.settings.shortcut, (value) => { combination.value = value; });
           <dt>Захват дисплея</dt><dd>{{ diagnostics.capture_display ? 'Доступен' : 'Недоступен' }}</dd>
           <dt>Источник кадров</dt><dd>{{ diagnostics.capture_detail }}</dd>
         </dl>
+        <details v-if="diagnostics?.build_channel === 'debug' && diagnostics.life_events?.length">
+          <summary>Недавние действия на рабочем столе</summary>
+          <ol>
+            <li v-for="(event, index) in diagnostics.life_events" :key="index">
+              {{ (event.elapsed_ms / 1000).toFixed(2) }} с · {{ activityLabels[event.action] || event.action }} · {{ phaseLabels[event.phase] }}
+            </li>
+          </ol>
+        </details>
       </section>
     </div>
     <footer class="workspace-footer"><button class="quiet reset-button" type="button" @click="emit('quit')">Выйти из Companion Lab</button></footer>

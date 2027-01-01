@@ -7,6 +7,7 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -75,6 +76,23 @@ struct WindowState {
     desktop_placed: bool,
     walk: walk::WalkState,
     edge: Option<edge_attachment::Lease>,
+    life: VecDeque<LifeEvent>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum LifePhase {
+    Chosen,
+    Shown,
+    Completed,
+    Cancelled,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct LifeEvent {
+    action: String,
+    phase: LifePhase,
+    elapsed_ms: u64,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -115,6 +133,12 @@ struct Desktop {
 
 #[derive(Serialize)]
 pub struct Diagnostics {
+    version: &'static str,
+    build_sha: Option<&'static str>,
+    build_channel: &'static str,
+    asset_revision: Option<&'static str>,
+    edge_attached: bool,
+    life_events: Vec<LifeEvent>,
     os: &'static str,
     session: String,
     mode: Mode,
@@ -558,6 +582,25 @@ fn overlay_ready(window: WebviewWindow, state: State<'_, Desktop>) {
     }
 }
 
+#[tauri::command]
+fn report_desktop_life(window: WebviewWindow, state: State<'_, Desktop>, event: LifeEvent) {
+    if window.label() != "overlay" || event.action.is_empty() || event.action.len() > 64
+        || !event.action.bytes().all(|byte| byte.is_ascii_lowercase()
+            || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        return;
+    }
+    let mut window = state.window.lock().unwrap();
+    if window.mode.mode != Mode::Desktop && event.phase != LifePhase::Cancelled {
+        return;
+    }
+    let limit = if cfg!(debug_assertions) { 32 } else { 1 };
+    if window.life.len() == limit {
+        window.life.pop_front();
+    }
+    window.life.push_back(event);
+}
+
 fn snapshot(state: &WindowState) -> Option<Value> {
     let mut view = state.overlay.clone()?;
     view["interactive"] = json!(state.mode.interactive);
@@ -712,7 +755,7 @@ fn maintain_overlay(app: &AppHandle) {
 #[tauri::command]
 async fn desktop_diagnostics(app: AppHandle) -> Diagnostics {
     let desktop = app.state::<Desktop>();
-    let (mode, readiness, creation_failed, mask_ready, can_pin) = {
+    let (mode, readiness, creation_failed, mask_ready, can_pin, edge_attached, life_events) = {
         let window = desktop.window.lock().unwrap();
         (
             window.mode,
@@ -720,6 +763,8 @@ async fn desktop_diagnostics(app: AppHandle) -> Diagnostics {
             window.overlay_creation_failed,
             window.walk.mask_ready(),
             window.walk.can_pin(),
+            window.edge.is_some(),
+            window.life.iter().cloned().collect(),
         )
     };
     let shortcut = desktop.shortcut.lock().unwrap().clone();
@@ -756,6 +801,12 @@ async fn desktop_diagnostics(app: AppHandle) -> Diagnostics {
         support.selective_input = OverlayCapability::Configured;
     }
     Diagnostics {
+        version: env!("CARGO_PKG_VERSION"),
+        build_sha: option_env!("COMPANION_BUILD_SHA"),
+        build_channel: if cfg!(debug_assertions) { "debug" } else { "release" },
+        asset_revision: option_env!("COMPANION_ASSET_REV"),
+        edge_attached,
+        life_events,
         os: std::env::consts::OS,
         session: platform::session_description(),
         mode: mode.mode,
@@ -1218,6 +1269,7 @@ pub fn run() {
             ipc::chat_cancel,
             ipc::service_restart,
             desktop_diagnostics,
+            report_desktop_life,
             set_window_mode,
             publish_overlay,
             utterance::publish_utterance,
@@ -1229,6 +1281,7 @@ pub fn run() {
             overlay_ready,
             cursor_attention::set_cursor_attention,
             edge_attachment::edge_fixture_available,
+            edge_attachment::preview_overlay_edge,
             edge_attachment::attach_overlay_edge,
             edge_attachment::present_overlay_edge,
             edge_attachment::detach_overlay_edge,

@@ -1,0 +1,164 @@
+"""Open a uniquely named temporary document or folder for the edge acceptance test."""
+
+import ctypes
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from ctypes import wintypes
+
+from windows_capture_target import MonitorInfo, api
+from windows_native import check, owned_window
+
+
+def visible_windows(user, name=None):
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    title = api(user, "GetWindowTextW", [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int], ctypes.c_int)
+    visible = api(user, "IsWindowVisible", [wintypes.HWND], wintypes.BOOL)
+    windows = []
+
+    @callback
+    def collect(window, _):
+        label = ctypes.create_unicode_buffer(512)
+        if name is None or visible(window) and title(window, label, len(label)) and name in label.value:
+            windows.append(window)
+        return True
+
+    api(user, "EnumWindows", [callback, wintypes.LPARAM], wintypes.BOOL)(collect, 0)
+    return set(windows)
+
+
+def target_window(user, name, existing):
+    windows = visible_windows(user, name) - existing
+    return windows.pop() if len(windows) == 1 else None
+
+
+def main(kind):
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
+    hwnd, number, boolean = wintypes.HWND, wintypes.DWORD, wintypes.BOOL
+    api(user, "SetProcessDpiAwarenessContext", [hwnd], boolean)(hwnd(-4))
+    monitor_for = api(user, "MonitorFromWindow", [hwnd, number], hwnd)
+    monitor_info = api(user, "GetMonitorInfoW", [hwnd, ctypes.POINTER(MonitorInfo)], boolean)
+    window_dpi = api(user, "GetDpiForWindow", [hwnd], number)
+    set_pos = api(user, "SetWindowPos", [hwnd, hwnd, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, number], boolean)
+    show = api(user, "ShowWindow", [hwnd, ctypes.c_int], boolean)
+    foreground = api(user, "GetForegroundWindow", [], hwnd)
+    focus = api(user, "SetForegroundWindow", [hwnd], boolean)
+    post = api(user, "PostMessageW", [hwnd, number, wintypes.WPARAM, wintypes.LPARAM], boolean)
+    frame_bounds = api(dwm, "DwmGetWindowAttribute", [hwnd, number, ctypes.c_void_p, number], ctypes.c_long)
+    rect = api(user, "GetWindowRect", [hwnd, ctypes.POINTER(wintypes.RECT)], boolean)
+    screen = api(user, "ClientToScreen", [hwnd, ctypes.POINTER(wintypes.POINT)], boolean)
+    window_style = api(user, "GetWindowLongPtrW", [hwnd, ctypes.c_int], ctypes.c_ssize_t)
+    next_window = api(user, "GetWindow", [hwnd, number], hwnd)
+    ancestor = api(user, "GetAncestor", [hwnd, number], hwnd)
+    maximized = api(user, "IsZoomed", [hwnd], boolean)
+    minimized = api(user, "IsIconic", [hwnd], boolean)
+    visible = api(user, "IsWindowVisible", [hwnd], boolean)
+    owner_of = api(user, "GetWindowThreadProcessId", [hwnd, ctypes.POINTER(number)], number)
+
+    def coords(area):
+        return [area.left, area.top, area.right, area.bottom]
+
+    def dwm_rect(window, kind):
+        area = wintypes.RECT()
+        return coords(area) if frame_bounds(window, kind, ctypes.byref(area), ctypes.sizeof(area)) == 0 else None
+    with tempfile.TemporaryDirectory(prefix="companion-real-edge-", ignore_cleanup_errors=True) as storage:
+        root = Path(storage)
+        name = f"CompanionEdge-{uuid.uuid4().hex[:12]}"
+        if kind == "notepad":
+            document = root / f"{name}.txt"
+            document.write_text("Companion Lab edge test\n", encoding="utf-8")
+            command = ["notepad.exe", str(document)]
+        elif kind == "explorer":
+            folder = root / name
+            folder.mkdir()
+            command = ["explorer.exe", f"/n,{folder}"]
+        else:
+            document = root / "index.html"
+            document.write_text(f"<title>{name}</title><textarea>Companion Lab edge test</textarea>", encoding="utf-8")
+            browser = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft/Edge/Application/msedge.exe"
+            command = [str(browser), f"--user-data-dir={root / 'browser'}", "--no-first-run",
+                       "--no-default-browser-check", "--disable-background-networking",
+                       "--disable-features=msEdgeOnboarding,msEdgeSignIn", "--new-window", document.as_uri()]
+        existing = visible_windows(user)
+        subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 16
+        window = None
+        while time.monotonic() < deadline and not window:
+            window = target_window(user, name, existing)
+            time.sleep(0.1)
+        check(window, f"The isolated {kind} window did not appear.")
+        try:
+            print(json.dumps({"ready": kind}), flush=True)
+            for line in sys.stdin:
+                request = json.loads(line)
+                action = request["action"]
+                if action == "close":
+                    break
+                app_pid = request["pid"]
+                overlay = owned_window(user, "Companion Lab · Компактный режим", app_pid)
+                check(overlay and target_window(user, name, existing) == window, "Could not identify the owned test windows.")
+                if action == "place":
+                    info = MonitorInfo(ctypes.sizeof(MonitorInfo))
+                    check(monitor_info(monitor_for(overlay, 2), ctypes.byref(info)), "No working monitor.")
+                    scale = window_dpi(overlay) / 96
+                    work = info.work
+                    width, height = round(800 * scale), round(260 * scale)
+                    check(work.right - work.left >= width and work.bottom - work.top >= round(580 * scale),
+                          "The monitor does not have enough room for the test window.")
+                    show(window, 9)
+                    check(set_pos(window, None, work.right - width - round(30 * scale),
+                                  work.bottom - height - round(95 * scale), width, height, 0x0040),
+                          "Could not place the test window.")
+                    focus(window)
+                elif action == "minimize":
+                    show(window, 6)
+                time.sleep(0.12)
+                edge = wintypes.RECT()
+                if frame_bounds(window, 9, ctypes.byref(edge), ctypes.sizeof(edge)) != 0:
+                    check(rect(window, ctypes.byref(edge)), "Test window has no frame bounds.")
+                origin = wintypes.POINT()
+                check(screen(overlay, ctypes.byref(origin)), "Overlay has no screen origin.")
+                state = {"edge": coords(edge), "origin": [origin.x, origin.y], "scale": window_dpi(overlay) / 96,
+                         "focused": foreground() == window}
+                if action == "probe":
+                    raw = wintypes.RECT()
+                    rect(window, ctypes.byref(raw))
+                    above = []
+                    candidate = next_window(window, 3)
+                    while candidate and len(above) < 10:
+                        if (candidate != overlay and (area := dwm_rect(candidate, 9))
+                                and area[1] < edge.top + 180 and area[3] > edge.top - 280
+                                and area[0] < edge.right and area[2] > edge.left):
+                            cloak = number()
+                            frame_bounds(candidate, 14, ctypes.byref(cloak), ctypes.sizeof(cloak))
+                            process, target_process = number(), number()
+                            owner_of(candidate, ctypes.byref(process))
+                            owner_of(window, ctypes.byref(target_process))
+                            above.append({"bounds": area, "cloaked": cloak.value,
+                                          "visible": bool(visible(candidate)), "minimized": bool(minimized(candidate)),
+                                          "same_process": process.value == target_process.value,
+                                          "companion": process.value == app_pid,
+                                          "owned": next_window(candidate, 4) == window})
+                        candidate = next_window(candidate, 3)
+                    state["probe"] = {"raw": coords(raw), "caption": dwm_rect(window, 5), "covering": above,
+                                      "same_monitor": monitor_for(window, 2) == monitor_for(overlay, 2),
+                                      "root": ancestor(window, 2) == window, "owned": bool(next_window(window, 4)),
+                                      "maximized": bool(maximized(window)), "minimized": bool(minimized(window)),
+                                      "style": hex(window_style(window, -16) & 0xFFFFFFFF),
+                                      "extended_style": hex(window_style(window, -20) & 0xFFFFFFFF)}
+                print(json.dumps(state), flush=True)
+        finally:
+            if target_window(user, name, existing) == window:
+                post(window, 0x0010, 0, 0)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2 or sys.argv[1] not in {"notepad", "explorer", "edge"}:
+        raise SystemExit("Use notepad, explorer or edge.")
+    main(sys.argv[1])

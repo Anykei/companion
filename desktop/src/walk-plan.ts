@@ -1,4 +1,4 @@
-import { clipDuration, frameAt, geometryAt, motionSeries, poseTime } from '../../web/atelier/packages.js';
+import { clipDuration, findExactClip, frameAt, geometryAt, motionSeries, poseTime } from '../../web/atelier/packages.js';
 import type { AtelierClip, AtelierFrame, AtelierGeometry, AtelierView } from '../../web/atelier/packages.js';
 import type { CompanionMoodName, Mode, WalkPreferences, WalkWeights } from './types';
 
@@ -372,7 +372,7 @@ export function stopWalk(route: WalkRoute, time: number, graceMs = 200): WalkRou
 
 export interface IdleActivity {
   id: string;
-  clips: [AtelierClip, AtelierClip, AtelierClip];
+  clips: AtelierClip[];
 }
 
 export function idleActivities(view: AtelierView, base: WalkPoint, scale: number, area: WalkRect,
@@ -390,11 +390,41 @@ export function idleActivities(view: AtelierView, base: WalkPoint, scale: number
     const hold = partners.find((clip) => clip.phase === 'hold' && clip.from === entry.to && clip.to === entry.to);
     const out = partners.find((clip) => clip.phase === 'out' && clip.from === entry.to && clip.to === 'neutral');
     if (!hold || !out || (action === 'sit' && !hold.geometry?.some(({ anchors }) => anchors?.seat))) continue;
-    const clips: IdleActivity['clips'] = [entry, hold, out];
+    const clips = [entry, hold, hold, out];
     if (!viewFits(view, base, scale, area, reserved, clips)) continue;
     candidates.push({ id: `${action}.${variant}`, clips });
   }
+  const solo = preferences.activities && neutralLifeClip(view, 'solo');
+  if (solo && viewFits(view, base, scale, area, reserved, [solo])) candidates.push({ id: 'life.solo', clips: [solo] });
   return candidates;
+}
+
+export function neutralLifeClip(view: AtelierView | undefined, variant: string, direction: AtelierClip['direction'] = 'front') {
+  if (!view) return null;
+  const clip = findExactClip(view, 'life', variant, 'micro', { from: 'neutral', to: 'neutral', direction });
+  if (!clip || clip.source.type !== 'frames' || clip.source.frames[0]?.[0] !== view.still
+      || clip.source.frames.at(-1)?.[0] !== view.still) return null;
+  return clip;
+}
+
+export function quietActivities(view: AtelierView): IdleActivity[] {
+  const candidates: IdleActivity[] = [];
+  const solo = neutralLifeClip(view, 'solo');
+  if (solo) candidates.push({ id: 'life.solo', clips: [solo] });
+  for (const [action, detail] of [['think.compare', 'shift'], ['think.reflect', 'breath']] as const) {
+    const entry = findExactClip(view, action, 'a', 'in', { from: 'neutral' });
+    if (!entry || entry.to === 'neutral') continue;
+    const pose = { from: entry.to, to: entry.to };
+    const hold = findExactClip(view, action, 'a', 'hold', pose);
+    const micro = findExactClip(view, action, detail, 'micro', pose);
+    const out = findExactClip(view, action, 'a', 'out', { from: entry.to, to: 'neutral' });
+    if (hold && micro && out) candidates.push({ id: action, clips: [entry, hold, micro, hold, out] });
+  }
+  return candidates;
+}
+
+export function lifeDelay(random = Math.random): number {
+  return 30_000 + Math.round(45_000 * Math.min(1, Math.max(0, random())));
 }
 
 export function idleDelay(random = Math.random): number {
@@ -420,6 +450,7 @@ export interface InterestPlan {
   reachable?: boolean;
   sameLevel?: boolean;
   released?: boolean;
+  revisitWeight?: number;
 }
 
 export interface InterestSnapshot extends Pick<WalkPreferences,
@@ -442,6 +473,7 @@ export interface InterestSnapshot extends Pick<WalkPreferences,
   here?: string;
   favorite?: string;
   visited: readonly (string | null)[];
+  prefer?: 'walk' | 'activity';
 }
 
 export type DesktopInterest = { kind: 'rest' } | { kind: 'activity' | 'walk'; id: string; interest: string };
@@ -450,9 +482,9 @@ export function interestAllowed(s: InterestSnapshot) {
   const weights = s.walk_weights;
   return s.initiativeAllowed === true && s.mode === 'desktop' && s.visible === true && s.interactive === true
     && s.unlocked === true && s.busy === false && s.gameActive === false && s.reduced === false && s.quiet === false
-    && s.pose === 'neutral' && s.framing === 'full' && repertoire.has(s.look)
+    && s.pose === 'neutral' && ['head', 'torso', 'full'].includes(s.framing) && repertoire.has(s.look)
     && (s.tone === 'balanced' || s.tone === 'calm' || s.tone === 'playful')
-    && (s.mood === 'steady' || s.mood === 'warm' || s.mood === 'joy')
+    && ['steady', 'warm', 'joy', 'focus', 'low'].includes(s.mood)
     && Number.isSafeInteger(s.epoch) && s.epoch >= 0
     && Array.isArray(s.plans) && Array.isArray(s.recent)
     && [weights?.idle, weights?.activity, weights?.walk].every(n => Number.isInteger(n) && n >= 0 && n <= 100)
@@ -461,18 +493,21 @@ export function interestAllowed(s: InterestSnapshot) {
 
 function permitsPath(s: InterestSnapshot, p: InterestPlan) {
   if (typeof p.place !== 'string' || !p.place.trim() || typeof s.here !== 'string' || !s.here.trim() || !Array.isArray(s.visited)
-      || p.place === s.here || s.visited.slice(0, 3).includes(p.place)) return false;
-  const explore = p.motive === 'explore' && p.newToAvatar === true;
+      || p.place === s.here || s.visited.includes(p.place)) return false;
+  const explore = p.motive === 'explore';
   const settle = p.motive === 'settle' && p.interest !== 'walk' && p.moreRoom === true;
   const returns = p.motive === 'return' && p.place === s.favorite && s.mood === 'warm';
-  return (explore || settle || returns) && s.walk_auto === true && s.walk_pinned === false
-    && s.lastMoved === false && s.walk_weights.walk > 0
+  return (explore || settle || returns) && s.framing === 'full' && s.walk_auto === true && s.walk_pinned === false
+    && s.walk_weights.walk > 0
     && p.released === true && p.reachable === true && p.sameLevel === true;
 }
 
 function interestWeight(key: string, s: InterestSnapshot) {
   let weight = key.startsWith('sleep.') ? 0.35 : 1;
   if (s.tone === 'calm' && (key === 'activity.book' || key === 'activity.groom')) weight *= 3;
+  if ((s.mood === 'focus' || s.mood === 'low') && (key === 'activity.book' || key === 'activity.groom' || key.startsWith('think.'))) {
+    weight *= 3;
+  }
   if (['activity.glove', 'activity.hair', 'activity.yarn'].includes(key)) {
     if (s.tone === 'playful') weight *= 3;
     if (s.mood === 'joy') weight *= 1.5;
@@ -502,33 +537,51 @@ export function chooseDesktopInterest(s: InterestSnapshot, random = Math.random)
   if (!s || !interestAllowed(s) || typeof random !== 'function') return rest;
   const weights = s.walk_weights;
   const seen = new Set<string>();
-  const groups = { activity: new Map<string, string[]>(), walk: new Map<string, string[]>() };
+  const groups = { activity: new Map<string, InterestPlan[]>(), walk: new Map<string, InterestPlan[]>() };
   for (const p of s.plans) {
     if (typeof p?.id !== 'string' || !p.id.trim() || seen.has(p.id)) return rest;
     seen.add(p.id);
-    if (p.approved !== true || p.epoch !== s.epoch || p.interest === s.recent[0]) continue;
+    if (p.approved !== true || p.epoch !== s.epoch) continue;
     const moves = p.route === 'horizontal';
     if (moves ? !permitsPath(s, p) : p.route !== 'here') continue;
     if (p.interest === 'walk') {
       if (!moves) continue;
     } else {
-      if (!weights.activity || !repertoire.get(s.look)?.includes(p.interest)) continue;
+      const compatible = p.interest === 'life.solo' || (s.framing === 'full' ? repertoire.get(s.look)?.includes(p.interest)
+        : p.interest === 'think.compare' || p.interest === 'think.reflect');
+      if (!weights.activity || !compatible) continue;
       if (p.interest.startsWith('sleep.') ? s.idle_sleep !== true : s.idle_activities !== true) continue;
     }
     const group = moves ? groups.walk : groups.activity;
-    const ids = group.get(p.interest) ?? [];
-    ids.push(p.id);
-    group.set(p.interest, ids);
+    const plans = group.get(p.interest) ?? [];
+    plans.push(p);
+    group.set(p.interest, plans);
   }
 
-  const selected = interestClass(weights, s.tone === 'calm', groups.activity.size > 0, groups.walk.size > 0, random);
-  if (!selected) return rest;
-  const { kind, unit } = selected;
-  const choices = [...groups[kind]].map(([key, ids]) => ({ key, ids, weight: interestWeight(key, s) }));
-  let pick = unit * choices.reduce((sum, choice) => sum + choice.weight, 0);
-  for (const { key, ids, weight } of choices) {
-    if (pick < weight) return { kind, id: ids[Math.min(ids.length - 1, Math.floor(pick / weight * ids.length))], interest: key };
-    pick -= weight;
+  const keys = new Set([...groups.activity.keys(), ...groups.walk.keys()]);
+  if (keys.size > 1 && s.recent[0]) {
+    groups.activity.delete(s.recent[0]);
+    if (s.prefer !== 'walk') groups.walk.delete(s.recent[0]);
+  }
+  const activityWeight = groups.activity.size ? weights.activity : 0;
+  const walkWeight = groups.walk.size ? weights.walk * (s.tone === 'calm' ? 0.6 : 1) : 0;
+  if (!activityWeight && !walkWeight) return rest;
+  const roll = random();
+  if (!Number.isFinite(roll) || roll < 0 || roll >= 1) return rest;
+  const split = activityWeight / (activityWeight + walkWeight);
+  const availablePreference = s.prefer && groups[s.prefer].size ? s.prefer : undefined;
+  const kind = availablePreference ?? (roll < split ? 'activity' : 'walk');
+  const unit = availablePreference ? roll : kind === 'activity' ? roll / split : (roll - split) / (1 - split);
+  const choices = [...groups[kind]].map(([key, plans]) => ({ plans, weight: interestWeight(key, s) }));
+  let choicePoint = unit * choices.reduce((sum, choice) => sum + choice.weight, 0);
+  for (const { plans, weight } of choices) {
+    if (choicePoint < weight) {
+      const adjusted = plans.map((plan) => plan.revisitWeight ?? 1);
+      let planPoint = choicePoint / weight * adjusted.reduce((sum, value) => sum + value, 0);
+      const plan = plans.find((_, index) => (planPoint -= adjusted[index]) < 0) ?? plans[plans.length - 1];
+      return { kind, id: plan.id, interest: plan.interest };
+    }
+    choicePoint -= weight;
   }
   return rest;
 }

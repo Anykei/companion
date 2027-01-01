@@ -14,6 +14,10 @@ const visible = ref(document.visibilityState === 'visible');
 const revision = ref<number>();
 const avatar = ref<InstanceType<typeof Avatar>>();
 const walk = useOverlayWalk(state, mode, visible, revision, (clip) => avatar.value?.prepareReaction(clip) ?? Promise.resolve(false));
+watch(walk.lifeEvent, event => {
+  if (event) void invoke('report_desktop_life', { event: { ...event, elapsed_ms: Math.round(performance.now()) } })
+    .catch(() => undefined);
+}, { flush: 'sync' });
 const attention = useOverlayAttention(state, mode, visible, revision, walk.attend, walk.attentionBlocked,
   { tracking: walk.edgeSeated, update: walk.edgeSector });
 let disposed = false;
@@ -198,6 +202,7 @@ onBeforeUnmount(() => {
 <template>
   <main v-if="(mode === 'observe' || mode === 'desktop') && visible && state?.avatar" class="overlay"
     :class="{ 'overlay--desktop': mode === 'desktop' }" :inert="mode === 'observe' ? true : undefined"
+    :data-life-state="walk.lifeEvent.value?.phase" :data-life-action="walk.lifeEvent.value?.action"
     @pointerdown="press" @pointermove="move" @pointerleave="leaveAvatar()" @pointerup="release($event)"
     @pointercancel="release($event, true)" @lostpointercapture="release($event, true)"
     @contextmenu.prevent="popup">
@@ -207,6 +212,9 @@ onBeforeUnmount(() => {
         :native-silhouette="mode === 'desktop'" :frame-override="mode === 'desktop' ? walk.sample : undefined"
         overlay-geometry @present="presented" />
     </div>
+    <span v-if="walk.edgePreview.value" class="edge-preview" aria-hidden="true"
+      :style="{ left: `${walk.edgePreview.value.x}px`, top: `${walk.edgePreview.value.y}px` }" />
+    <p v-if="walk.edgeNotice.value" class="edge-notice" role="status">{{ walk.edgeNotice.value }}</p>
   </main>
 </template>
 
@@ -215,4 +223,9 @@ onBeforeUnmount(() => {
 .overlay { position: relative; pointer-events: none; }
 .overlay--desktop { pointer-events: auto; touch-action: none; user-select: none; }
 .overlay-stage { position: absolute; inset: 0; }
+.edge-preview { position: absolute; width: 18px; height: 3px; border-radius: 2px; pointer-events: none;
+  background: #d7bcff; box-shadow: 0 0 4px #302344; transform: translate(-50%, -50%); }
+.edge-notice { position: absolute; inset: auto 8px 8px; width: fit-content; max-width: calc(100% - 16px);
+  margin: auto; padding: 5px 9px; border-radius: 8px; pointer-events: none;
+  background: #2a2438; color: #fff; font: 13px/1.3 system-ui, sans-serif; }
 </style>

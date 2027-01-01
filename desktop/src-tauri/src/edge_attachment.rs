@@ -4,20 +4,21 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tokio::sync::{Mutex, Notify, oneshot};
 
-#[cfg(all(windows, debug_assertions))]
+#[cfg(windows)]
 #[path = "edge_fixture_windows.rs"]
 mod native;
 
-const SNAP: f64 = 16.0;
-const FOLLOW: f64 = 16.0;
+const SNAP: f64 = 24.0;
+const RELEASE: f64 = 36.0;
 const LOST: &str = "companion://edge-lost";
-const UNAVAILABLE: &str = "Посадка на окно доступна в отладочном режиме Windows.";
+const UNAVAILABLE: &str = "Посадка на окно доступна в Windows с выборочной обработкой ввода.";
 const STALE: &str = "Кромка окна или сцена изменилась.";
 
 #[derive(Default)]
 pub(super) struct Transport {
     serial: Mutex<()>,
     changed: Notify,
+    preview: std::sync::Mutex<Option<Preview>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -33,11 +34,17 @@ impl Point {
     }
 
     fn add(self, offset: Self) -> Self {
-        Self { x: self.x + offset.x, y: self.y + offset.y }
+        Self {
+            x: self.x + offset.x,
+            y: self.y + offset.y,
+        }
     }
 
     fn subtract(self, offset: Self) -> Self {
-        Self { x: self.x - offset.x, y: self.y - offset.y }
+        Self {
+            x: self.x - offset.x,
+            y: self.y - offset.y,
+        }
     }
 }
 
@@ -46,12 +53,14 @@ pub(super) struct WindowIdentity {
     pub handle: usize,
     pub pid: u32,
     pub thread: u32,
+    pub birth: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct FixtureEdge {
     pub token: usize,
     pub identity: Option<WindowIdentity>,
+    pub frame_left: f64,
     pub left: f64,
     pub right: f64,
     pub top: f64,
@@ -78,6 +87,43 @@ pub(super) struct Accepted {
     pub grip: Point,
 }
 
+#[derive(Clone, Debug)]
+struct Preview {
+    id: String,
+    stamp: Stamp,
+    drag_id: String,
+    target: FixtureEdge,
+    contact: Point,
+    envelope: Envelope,
+    accepted_at: Instant,
+    confirmed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Envelope {
+    left: f64,
+    right: f64,
+    above: f64,
+    below: f64,
+}
+
+impl Envelope {
+    fn valid(self) -> bool {
+        [self.left, self.right, self.above, self.below]
+            .into_iter()
+            .all(|extent| (0.0..=1200.0).contains(&extent))
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub(super) enum PreviewResult {
+    Candidate { id: String, point: Point },
+    Lost,
+    None,
+}
+
 #[derive(Clone, Serialize)]
 struct Lost {
     id: String,
@@ -92,6 +138,7 @@ pub(super) struct Lease {
     x_offset: f64,
     return_origin: Point,
     grip: Point,
+    envelope: Envelope,
     support: Option<Point>,
     last_frame: Option<u64>,
     accepted_at: Instant,
@@ -105,24 +152,48 @@ pub(super) enum Support {
 }
 
 impl Lease {
-    pub(super) fn begin(id: String, stamp: Stamp, target: FixtureEdge, origin: Point, seat: Point, grip: Point,
-        return_origin: Point) -> Option<(Self, Accepted)> {
-        let candidate = origin.add(seat);
-        let hold = Point { x: candidate.x, y: target.top };
-        if !target.safe_at(hold.x) || candidate.distance(hold) > SNAP {
+    fn begin(
+        id: String,
+        stamp: Stamp,
+        target: FixtureEdge,
+        hold: Point,
+        grip: Point,
+        return_origin: Point,
+        envelope: Envelope,
+    ) -> Option<(Self, Accepted)> {
+        if !target.safe_at(hold.x) || hold.y != target.top {
             return None;
         }
-        let grip = origin.add(grip);
         if !grip.x.is_finite() || !grip.y.is_finite() {
             return None;
         }
-        let accepted = Accepted { id: id.clone(), contact: hold, grip };
-        Some((Self { id, stamp, target, x_offset: hold.x - target.left, return_origin, grip,
-            support: None, last_frame: None, accepted_at: Instant::now() }, accepted))
+        let accepted = Accepted {
+            id: id.clone(),
+            contact: hold,
+            grip,
+        };
+        Some((
+            Self {
+                id,
+                stamp,
+                target,
+                x_offset: hold.x - target.frame_left,
+                return_origin,
+                grip,
+                envelope,
+                support: None,
+                last_frame: None,
+                accepted_at: Instant::now(),
+            },
+            accepted,
+        ))
     }
 
     fn contact(&self) -> Point {
-        Point { x: self.target.left + self.x_offset, y: self.target.top }
+        Point {
+            x: self.target.frame_left + self.x_offset,
+            y: self.target.top,
+        }
     }
 
     pub(super) fn return_origin(&self) -> Point {
@@ -130,11 +201,14 @@ impl Lease {
     }
 
     pub(super) fn follow(&mut self, next: FixtureEdge) -> bool {
-        let previous = self.contact();
-        let new = Point { x: next.left + self.x_offset, y: next.top };
-        if next.token != self.target.token || next.identity != self.target.identity
-            || !next.safe_at(new.x) || previous.distance(new) > FOLLOW
-            || (next.right - next.left - (self.target.right - self.target.left)).abs() > 0.1
+        let new = Point {
+            x: next.frame_left + self.x_offset,
+            y: next.top,
+        };
+        if next.token != self.target.token
+            || next.identity != self.target.identity
+            || !next.safe_at(new.x)
+            || (self.support.is_none() && new.distance(self.contact()) > 2.0)
         {
             return false;
         }
@@ -142,8 +216,16 @@ impl Lease {
         true
     }
 
-    pub(super) fn present(&mut self, serial: u64, support: Support, offset: Point) -> Option<Point> {
-        if self.last_frame.is_some_and(|last| serial <= last) || !offset.x.is_finite() || !offset.y.is_finite() {
+    pub(super) fn present(
+        &mut self,
+        serial: u64,
+        support: Support,
+        offset: Point,
+    ) -> Option<Point> {
+        if self.last_frame.is_some_and(|last| serial <= last)
+            || !offset.x.is_finite()
+            || !offset.y.is_finite()
+        {
             return None;
         }
         // A grip-supported transition can only precede stable seat support.
@@ -167,23 +249,40 @@ impl Lease {
     }
 }
 
-#[cfg(all(windows, debug_assertions))]
-fn select(window: &WebviewWindow, contact: Point) -> Option<FixtureEdge> {
-    native::select(window, contact)
+#[cfg(windows)]
+fn select(
+    window: &WebviewWindow,
+    contact: Point,
+    previous: Option<FixtureEdge>,
+    envelope: Envelope,
+    pointer: Option<Point>,
+) -> Option<(FixtureEdge, Point)> {
+    native::select(window, contact, previous, envelope, pointer)
 }
 
-#[cfg(not(all(windows, debug_assertions)))]
-fn select(_: &WebviewWindow, _: Point) -> Option<FixtureEdge> {
+#[cfg(not(windows))]
+fn select(
+    _: &WebviewWindow,
+    _: Point,
+    _: Option<FixtureEdge>,
+    _: Envelope,
+    _: Option<Point>,
+) -> Option<(FixtureEdge, Point)> {
     None
 }
 
-#[cfg(all(windows, debug_assertions))]
-fn sample(window: &WebviewWindow, target: FixtureEdge, contact: Point) -> Option<FixtureEdge> {
-    native::follow(window, target, contact)
+#[cfg(windows)]
+fn sample(
+    window: &WebviewWindow,
+    target: FixtureEdge,
+    contact: Point,
+    envelope: Envelope,
+) -> Option<FixtureEdge> {
+    native::follow(window, target, contact, envelope)
 }
 
-#[cfg(not(all(windows, debug_assertions)))]
-fn sample(_: &WebviewWindow, _: FixtureEdge, _: Point) -> Option<FixtureEdge> {
+#[cfg(not(windows))]
+fn sample(_: &WebviewWindow, _: FixtureEdge, _: Point, _: Envelope) -> Option<FixtureEdge> {
     None
 }
 
@@ -192,46 +291,75 @@ pub(super) fn edge_fixture_available(window: WebviewWindow) -> bool {
     if window.label() != "overlay" {
         return false;
     }
-    #[cfg(all(windows, debug_assertions))]
+    #[cfg(windows)]
     return native::available() && crate::platform::selective_overlay_input(window.app_handle());
-    #[cfg(not(all(windows, debug_assertions)))]
+    #[cfg(not(windows))]
     false
 }
 
 fn current(state: &WindowState, stamp: Stamp) -> bool {
-    state.mode.mode == Mode::Desktop && state.mode.interactive && state.overlay_ready
-        && !state.input_locked && matches!(state.surface.kind, Kind::Closed | Kind::Actions)
-        && state.mode.revision == stamp.revision && state.walk.edge_epoch(stamp.epoch)
+    state.mode.mode == Mode::Desktop
+        && state.mode.interactive
+        && state.overlay_ready
+        && !state.input_locked
+        && state.mode.revision == stamp.revision
+        && state.walk.edge_epoch(stamp.epoch)
         && state.overlay.as_ref().is_some_and(|snapshot| {
-            snapshot["avatar"]["id"] == "yoruichi" && snapshot["avatar"]["framing"] == "full"
-                && snapshot["avatar"]["motion"] == true && snapshot["walk"]["overlay_drag"] == true
-                && snapshot["walk"]["reduced"] != true && snapshot["walk"]["speech_busy"] != true
-                && (snapshot["walk"]["busy"] != true || snapshot["walk"]["speech_busy"] == false)
-                && snapshot["walk"]["quiet"] != true && snapshot["actions_suppressed"] != true
+            snapshot["avatar"]["id"] == "yoruichi"
+                && snapshot["avatar"]["framing"] == "full"
+                && snapshot["avatar"]["motion"] == true
+                && snapshot["walk"]["overlay_drag"] == true
+                && snapshot["walk"]["reduced"] != true
+                && snapshot["actions_suppressed"] != true
                 && snapshot["animation"]["epoch"].as_u64() == Some(stamp.scene_epoch)
         })
 }
 
-async fn move_checked(window: &WebviewWindow, id: &str, stamp: Stamp, origin: Point, restore: bool) -> Result<(), String> {
+fn can_attach(state: &WindowState, stamp: Stamp) -> bool {
+    current(state, stamp)
+        && matches!(state.surface.kind, Kind::Closed | Kind::Actions)
+        && state
+            .overlay
+            .as_ref()
+            .is_some_and(|snapshot| snapshot["walk"]["speech_busy"] != true)
+}
+
+async fn move_checked(
+    window: &WebviewWindow,
+    id: &str,
+    stamp: Stamp,
+    origin: Point,
+    restore: bool,
+) -> Result<(), String> {
     let target = window.clone();
     let id = id.to_owned();
     let (result, receive) = oneshot::channel();
-    window.run_on_main_thread(move || {
-        let desktop = target.state::<Desktop>();
-        let allowed = {
-            let state = desktop.window.lock().unwrap();
-            if restore {
-                state.edge.is_none() && state.mode.mode == Mode::Desktop && state.mode.revision == stamp.revision
-                    && state.walk.edge_epoch(stamp.epoch) && state.overlay.as_ref().is_some_and(|snapshot| {
-                        snapshot["animation"]["epoch"].as_u64() == Some(stamp.scene_epoch)
-                    })
+    window
+        .run_on_main_thread(move || {
+            let desktop = target.state::<Desktop>();
+            let allowed = {
+                let state = desktop.window.lock().unwrap();
+                if restore {
+                    state.edge.is_none()
+                        && state.mode.mode == Mode::Desktop
+                        && state.mode.revision == stamp.revision
+                        && state.walk.edge_epoch(stamp.epoch)
+                        && state.overlay.as_ref().is_some_and(|snapshot| {
+                            snapshot["animation"]["epoch"].as_u64() == Some(stamp.scene_epoch)
+                        })
+                } else {
+                    state.edge.as_ref().is_some_and(|lease| lease.id == id)
+                        && current(&state, stamp)
+                }
+            };
+            let outcome = if allowed {
+                walk::move_edge(&target, origin, restore)
             } else {
-                state.edge.as_ref().is_some_and(|lease| lease.id == id) && current(&state, stamp)
-            }
-        };
-        let outcome = if allowed { walk::move_edge(&target, origin, restore) } else { Err(STALE.into()) };
-        let _ = result.send(outcome);
-    }).map_err(|error| error.to_string())?;
+                Err(STALE.into())
+            };
+            let _ = result.send(outcome);
+        })
+        .map_err(|error| error.to_string())?;
     receive.await.map_err(|_| STALE.to_owned())?
 }
 
@@ -248,29 +376,160 @@ async fn revoke(window: &WebviewWindow, id: &str, restore: bool, notify: bool) {
         let _ = move_checked(window, &lease.id, lease.stamp, lease.return_origin(), true).await;
     }
     if notify {
-        let _ = window.app_handle().emit_to("overlay", LOST, Lost { id: lease.id, stamp: lease.stamp });
+        let _ = window.app_handle().emit_to(
+            "overlay",
+            LOST,
+            Lost {
+                id: lease.id,
+                stamp: lease.stamp,
+            },
+        );
     }
     desktop.edge.changed.notify_one();
 }
 
+#[cfg(windows)]
+fn near(window: &WebviewWindow, contact: Point, seat: Point, pointer: Option<Point>) -> bool {
+    native::near(window, contact, seat, pointer)
+}
+
+#[cfg(not(windows))]
+fn near(_: &WebviewWindow, _: Point, _: Point, _: Option<Point>) -> bool {
+    false
+}
+
 #[tauri::command]
-pub(super) async fn attach_overlay_edge(window: WebviewWindow, stamp: Stamp, drag_id: String,
-    seat: Point, grip: Point, hold: Point) -> Result<Option<Accepted>, String> {
+pub(super) async fn preview_overlay_edge(
+    window: WebviewWindow,
+    stamp: Stamp,
+    drag_id: String,
+    seat: Point,
+    hold: Point,
+    envelope: Envelope,
+    origin: Option<Point>,
+    pointer: Option<Point>,
+    confirm: bool,
+) -> Result<PreviewResult, String> {
+    if !edge_fixture_available(window.clone()) || !envelope.valid() {
+        return Ok(PreviewResult::None);
+    }
+    let app = window.app_handle();
+    let desktop = app.state::<Desktop>();
+    let _guard = desktop.edge.serial.lock().await;
+    if game_session::blocks_desktop_initiative(app)
+        || desktop.capture.is_running()
+        || !window.is_visible().unwrap_or(false)
+    {
+        return Ok(PreviewResult::Lost);
+    }
+    let (position, bounds) = walk::edge_window(&window)?;
+    let origin = origin.unwrap_or(position);
+    if !bounds.anchor(seat) || !bounds.anchor(hold) || !bounds.origin(origin) {
+        return Ok(PreviewResult::None);
+    }
+    let valid = {
+        let state = desktop.window.lock().unwrap();
+        state.edge.is_none()
+            && can_attach(&state, stamp)
+            && state.walk.edge_drag_origin(&drag_id).is_some()
+    };
+    let mut stored = desktop.edge.preview.lock().unwrap();
+    if !valid {
+        *stored = None;
+        return Ok(PreviewResult::Lost);
+    }
+    let previous = stored
+        .take()
+        .filter(|preview| preview.drag_id == drag_id && preview.stamp == stamp);
+    if let Some(preview) = previous
+        .as_ref()
+        .filter(|preview| preview.confirmed && !confirm)
+    {
+        *stored = Some(preview.clone());
+        return Ok(PreviewResult::None);
+    }
+    let seat = origin.add(seat);
+    let selected = select(
+        &window,
+        seat,
+        previous.as_ref().map(|value| value.target),
+        envelope,
+        pointer,
+    )
+    .filter(|&(_, contact)| bounds.origin(contact.subtract(hold)));
+    if let Some(old) = &previous
+        && near(&window, old.contact, seat, pointer)
+        && selected.is_none_or(|(target, _)| {
+            target.identity != old.target.identity || target.token != old.target.token
+        })
+    {
+        // Keep the reservation through the release so a destroyed/occluded target cannot turn
+        // an intended window placement into a successful desk move and home change.
+        *stored = previous;
+        return Ok(PreviewResult::Lost);
+    }
+    let Some((target, mut contact)) = selected else {
+        return Ok(PreviewResult::None);
+    };
+    if confirm
+        && let Some(previous) = &previous
+        && previous.target.identity == target.identity
+        && previous.target.token == target.token
+        && previous.contact.distance(contact) <= 8.0
+    {
+        let marked = Point {
+            x: previous.contact.x,
+            y: target.top,
+        };
+        if target.safe_at(marked.x) && bounds.origin(marked.subtract(hold)) {
+            contact = marked;
+        }
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    *stored = Some(Preview {
+        id: id.clone(),
+        stamp,
+        drag_id,
+        target,
+        contact,
+        envelope,
+        accepted_at: Instant::now(),
+        confirmed: confirm,
+    });
+    Ok(PreviewResult::Candidate {
+        id,
+        point: contact.subtract(position),
+    })
+}
+
+#[tauri::command]
+pub(super) async fn attach_overlay_edge(
+    window: WebviewWindow,
+    stamp: Stamp,
+    drag_id: String,
+    grip: Point,
+    hold: Point,
+    envelope: Envelope,
+    candidate_id: String,
+) -> Result<Option<Accepted>, String> {
     if !edge_fixture_available(window.clone()) {
         return Err(UNAVAILABLE.into());
     }
     let app = window.app_handle();
     let desktop = app.state::<Desktop>();
     let _guard = desktop.edge.serial.lock().await;
-    if game_session::blocks_desktop_initiative(app) || desktop.capture.is_running() {
+    if game_session::blocks_desktop_initiative(app)
+        || desktop.capture.is_running()
+        || !window.is_visible().unwrap_or(false)
+    {
         return Ok(None);
     }
     let (position, bounds) = walk::edge_window(&window)?;
-    if !bounds.anchor(seat) || !bounds.anchor(grip) || !bounds.anchor(hold) {
+    if !envelope.valid() || !bounds.anchor(grip) || !bounds.anchor(hold) {
         return Ok(None);
     }
     let return_point = |state: &WindowState| {
-        if state.edge.is_some() || !current(state, stamp) {
+        if state.edge.is_some() || !can_attach(state, stamp) {
             return None;
         }
         state.walk.edge_drag_origin(&drag_id)
@@ -278,11 +537,48 @@ pub(super) async fn attach_overlay_edge(window: WebviewWindow, stamp: Stamp, dra
     if return_point(&desktop.window.lock().unwrap()).is_none() {
         return Err(STALE.into());
     }
-    let Some(target) = select(&window, position.add(seat)) else { return Ok(None) };
+    let preview = {
+        let mut stored = desktop.edge.preview.lock().unwrap();
+        if stored.as_ref().is_some_and(|preview| {
+            preview.id == candidate_id
+                && preview.drag_id == drag_id
+                && preview.stamp == stamp
+                && preview.envelope == envelope
+                && preview.confirmed
+                && preview.accepted_at.elapsed() <= Duration::from_secs(3)
+        }) {
+            stored.take()
+        } else {
+            None
+        }
+    };
+    let Some(preview) = preview else {
+        return Ok(None);
+    };
+    let Some(target) = sample(&window, preview.target, preview.contact, envelope) else {
+        return Ok(None);
+    };
+    let contact = Point {
+        x: target.frame_left + (preview.contact.x - preview.target.frame_left),
+        y: target.top,
+    };
+    if contact.distance(preview.contact) > RELEASE {
+        return Ok(None);
+    }
     let mut state = desktop.window.lock().unwrap();
     let return_origin = return_point(&state).ok_or(STALE)?;
     let id = uuid::Uuid::new_v4().to_string();
-    let Some((lease, accepted)) = Lease::begin(id, stamp, target, position, seat, grip, return_origin) else { return Ok(None) };
+    let Some((lease, accepted)) = Lease::begin(
+        id,
+        stamp,
+        target,
+        contact,
+        position.add(grip),
+        return_origin,
+        envelope,
+    ) else {
+        return Ok(None);
+    };
     if !bounds.origin(accepted.contact.subtract(hold)) {
         return Ok(None);
     }
@@ -293,22 +589,42 @@ pub(super) async fn attach_overlay_edge(window: WebviewWindow, stamp: Stamp, dra
 }
 
 #[tauri::command]
-pub(super) async fn present_overlay_edge(window: WebviewWindow, id: String, frame: u64, support: Support,
-    offset: Point) -> Result<(), String> {
+pub(super) async fn present_overlay_edge(
+    window: WebviewWindow,
+    id: String,
+    frame: u64,
+    support: Support,
+    offset: Point,
+) -> Result<(), String> {
     if window.label() != "overlay" {
         return Err(UNAVAILABLE.into());
     }
     let desktop = window.state::<Desktop>();
     let _guard = desktop.edge.serial.lock().await;
     let geometry = walk::edge_window(&window).ok();
-    let visible = window.is_visible().unwrap_or(false) && !desktop.capture.is_running()
+    let visible = window.is_visible().unwrap_or(false)
+        && !desktop.capture.is_running()
         && !game_session::blocks_desktop_initiative(window.app_handle());
     let placement = geometry.and_then(|(position, bounds)| {
         if !bounds.anchor(offset) || !visible {
             return None;
         }
+        let mut candidate = desktop
+            .window
+            .lock()
+            .unwrap()
+            .edge
+            .as_ref()
+            .filter(|lease| lease.id == id)?
+            .clone();
+        if candidate.last_frame.is_none() {
+            let contact = candidate.contact();
+            let target = sample(&window, candidate.target, contact, candidate.envelope)?;
+            if !candidate.follow(target) {
+                return None;
+            }
+        }
         let mut state = desktop.window.lock().unwrap();
-        let mut candidate = state.edge.as_ref().filter(|lease| lease.id == id)?.clone();
         if !current(&state, candidate.stamp) {
             return None;
         }
@@ -324,7 +640,9 @@ pub(super) async fn present_overlay_edge(window: WebviewWindow, id: String, fram
         revoke(&window, &id, true, true).await;
         return Err(STALE.into());
     };
-    if origin.distance(position) > 0.3 && let Err(error) = move_checked(&window, &id, stamp, origin, false).await {
+    if origin.distance(position) > 0.3
+        && let Err(error) = move_checked(&window, &id, stamp, origin, false).await
+    {
         revoke(&window, &id, true, true).await;
         return Err(error);
     }
@@ -332,7 +650,11 @@ pub(super) async fn present_overlay_edge(window: WebviewWindow, id: String, fram
 }
 
 #[tauri::command]
-pub(super) async fn detach_overlay_edge(window: WebviewWindow, id: String, restore: bool) -> Result<(), String> {
+pub(super) async fn detach_overlay_edge(
+    window: WebviewWindow,
+    id: String,
+    restore: bool,
+) -> Result<(), String> {
     if window.label() != "overlay" {
         return Err(UNAVAILABLE.into());
     }
@@ -343,7 +665,7 @@ pub(super) async fn detach_overlay_edge(window: WebviewWindow, id: String, resto
 }
 
 pub(super) async fn run(app: AppHandle) {
-    if !cfg!(all(windows, debug_assertions)) {
+    if !cfg!(windows) {
         return;
     }
     let desktop = app.state::<Desktop>();
@@ -353,32 +675,54 @@ pub(super) async fn run(app: AppHandle) {
         tokio::select! {
             _ = desktop.shutdown.cancelled() => break,
             _ = changed => continue,
-            _ = tokio::time::sleep(Duration::from_millis(300)), if active => {},
+            _ = tokio::time::sleep(Duration::from_millis(120)), if active => {},
         }
         let _guard = desktop.edge.serial.lock().await;
-        let Ok(window) = overlay_window(&app) else { continue };
-        let eligible = !game_session::blocks_desktop_initiative(&app) && !desktop.capture.is_running()
-            && window.is_visible().unwrap_or(false) && walk::edge_window(&window).is_ok();
-        let target = desktop.window.lock().unwrap().edge.as_ref().map(|lease| (lease.target, lease.contact()));
+        let Ok(window) = overlay_window(&app) else {
+            continue;
+        };
+        let eligible = !game_session::blocks_desktop_initiative(&app)
+            && !desktop.capture.is_running()
+            && window.is_visible().unwrap_or(false)
+            && walk::edge_window(&window).is_ok();
+        let target = desktop
+            .window
+            .lock()
+            .unwrap()
+            .edge
+            .as_ref()
+            .map(|lease| (lease.target, lease.contact(), lease.envelope));
         let next = target
             .filter(|_| eligible)
-            .and_then(|(target, contact)| sample(&window, target, contact));
+            .and_then(|(target, contact, envelope)| sample(&window, target, contact, envelope));
         let (id, stamp, goal, lost) = {
             let mut state = desktop.window.lock().unwrap();
-            let Some(lease) = state.edge.as_ref() else { continue };
+            let Some(lease) = state.edge.as_ref() else {
+                continue;
+            };
             let id = lease.id.clone();
             let stamp = lease.stamp;
-            if !lease.waiting_for_first_frame() && current(&state, lease.stamp)
+            if !lease.waiting_for_first_frame()
+                && current(&state, lease.stamp)
                 && next.is_some_and(|sample| state.edge.as_mut().unwrap().follow(sample))
             {
-                (id, stamp, state.edge.as_ref().and_then(Lease::settled_origin), false)
+                (
+                    id,
+                    stamp,
+                    state.edge.as_ref().and_then(Lease::settled_origin),
+                    false,
+                )
             } else {
                 (id, stamp, None, true)
             }
         };
         if lost {
             revoke(&window, &id, true, true).await;
-        } else if let Some(goal) = goal && move_checked(&window, &id, stamp, goal, false).await.is_err() {
+        } else if let Some(goal) = goal
+            && move_checked(&window, &id, stamp, goal, false)
+                .await
+                .is_err()
+        {
             revoke(&window, &id, true, true).await;
         }
     }
@@ -390,45 +734,149 @@ mod tests {
 
     const TARGET: FixtureEdge = FixtureEdge {
         token: 17,
-        identity: Some(WindowIdentity { handle: 17, pid: 18, thread: 19 }),
+        identity: Some(WindowIdentity {
+            handle: 17,
+            pid: 18,
+            thread: 19,
+            birth: 20,
+        }),
+        frame_left: -1100.0,
         left: -1000.0,
         right: -600.0,
         top: 350.0,
     };
-    const STAMP: Stamp = Stamp { epoch: 1, scene_epoch: 2, revision: 3 };
-    const POINT: Point = Point { x: -950.0, y: 200.0 };
+    const STAMP: Stamp = Stamp {
+        epoch: 1,
+        scene_epoch: 2,
+        revision: 3,
+    };
+    const POINT: Point = Point {
+        x: -950.0,
+        y: 200.0,
+    };
     const SEAT: Point = Point { x: 120.0, y: 134.0 };
     const GRIP: Point = Point { x: 100.0, y: 60.0 };
-    const RETURN: Point = Point { x: -1100.0, y: 380.0 };
+    const RETURN: Point = Point {
+        x: -1100.0,
+        y: 380.0,
+    };
+    const CONTACT: Point = Point {
+        x: -830.0,
+        y: 350.0,
+    };
 
     #[test]
     fn snaps_inside_safe_segment_in_monitor_logical_coordinates() {
-        let (mut lease, accepted) = Lease::begin("first".into(), STAMP, TARGET, POINT, SEAT, GRIP, RETURN).unwrap();
+        let (mut lease, accepted) = Lease::begin(
+            "first".into(),
+            STAMP,
+            TARGET,
+            CONTACT,
+            POINT.add(GRIP),
+            RETURN,
+            Envelope::default(),
+        )
+        .unwrap();
         assert_eq!(lease.id, "first");
         assert_eq!(lease.stamp, STAMP);
-        assert_eq!(accepted.contact, Point { x: -830.0, y: 350.0 });
+        assert_eq!(accepted.contact, CONTACT);
         assert_eq!(lease.return_origin(), RETURN);
         assert_eq!(lease.present(1, Support::Grip, GRIP), Some(POINT));
-        assert_eq!(lease.present(2, Support::Seat, SEAT), Some(Point { x: -950.0, y: 216.0 }));
+        assert_eq!(
+            lease.present(2, Support::Seat, SEAT),
+            Some(Point {
+                x: -950.0,
+                y: 216.0
+            })
+        );
         assert!(lease.present(3, Support::Grip, GRIP).is_none());
         assert!(lease.present(2, Support::Seat, SEAT).is_none());
-        assert!(Lease::begin("outside".into(), STAMP, TARGET, POINT, Point { x: 5.0, y: 133.0 }, GRIP, RETURN).is_none());
+        assert!(
+            Lease::begin(
+                "outside".into(),
+                STAMP,
+                TARGET,
+                Point {
+                    x: -1001.0,
+                    ..CONTACT
+                },
+                GRIP,
+                RETURN,
+                Envelope::default()
+            )
+            .is_none()
+        );
     }
 
     #[test]
-    fn follows_slow_movement_and_rejects_reuse_or_geometry_changes() {
-        let (mut lease, _) = Lease::begin("first".into(), STAMP, TARGET, POINT, SEAT, GRIP, RETURN).unwrap();
+    fn movement_invalidates_a_handoff_until_the_seat_takes_support() {
+        let (mut lease, _) = Lease::begin(
+            "first".into(),
+            STAMP,
+            TARGET,
+            CONTACT,
+            POINT.add(GRIP),
+            RETURN,
+            Envelope::default(),
+        )
+        .unwrap();
+        let moved = FixtureEdge {
+            top: TARGET.top + 10.0,
+            ..TARGET
+        };
+        assert!(lease.present(1, Support::Grip, GRIP).is_some());
+        assert!(!lease.follow(moved));
+        assert!(lease.present(2, Support::Seat, SEAT).is_some());
+        assert!(lease.follow(moved));
+    }
+
+    #[test]
+    fn follows_movement_and_resize_until_the_saved_support_is_unsafe() {
+        let (mut lease, _) = Lease::begin(
+            "first".into(),
+            STAMP,
+            TARGET,
+            CONTACT,
+            POINT.add(GRIP),
+            RETURN,
+            Envelope::default(),
+        )
+        .unwrap();
         lease.present(1, Support::Seat, SEAT).unwrap();
-        let small = FixtureEdge { left: -993.0, right: -593.0, top: 343.0, ..TARGET };
+        let small = FixtureEdge {
+            frame_left: -1093.0,
+            left: -993.0,
+            right: -593.0,
+            top: 343.0,
+            ..TARGET
+        };
         assert!(lease.follow(small));
-        assert_eq!(lease.settled_origin(), Some(Point { x: -943.0, y: 209.0 }));
+        assert_eq!(
+            lease.settled_origin(),
+            Some(Point {
+                x: -943.0,
+                y: 209.0
+            })
+        );
         assert!(!lease.follow(FixtureEdge { token: 18, ..small }));
         assert!(!lease.follow(FixtureEdge {
-            identity: Some(WindowIdentity { handle: 17, pid: 20, thread: 19 }),
+            identity: Some(WindowIdentity {
+                handle: 17,
+                pid: 18,
+                thread: 19,
+                birth: 21
+            }),
             ..small
         }));
-        assert!(!lease.follow(FixtureEdge { top: 260.0, ..small }));
-        assert!(!lease.follow(FixtureEdge { right: -550.0, ..small }));
+        assert!(lease.follow(FixtureEdge {
+            top: 260.0,
+            right: -550.0,
+            ..small
+        }));
+        assert!(!lease.follow(FixtureEdge {
+            right: -824.0,
+            ..small
+        }));
         assert_eq!(lease.return_origin(), RETURN);
     }
 }

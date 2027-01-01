@@ -8,7 +8,7 @@ const emit = defineEmits<{ pin: []; save: [ProfilePatch]; refresh: [] }>();
 const obstacle = reactive({ x: 0, y: 0, width: 120, height: 100 });
 const obstacles = computed(() => props.profile.walk_obstacles ?? []);
 const firstChoice = computed(() => props.profile.desktop_initiative === null);
-const initiativeEnabled = computed(() => !firstChoice.value && props.profile.desktop_initiative !== false);
+const initiativeEnabled = computed(() => props.profile.desktop_initiative === true);
 const desktopUnavailable = computed(() => props.diagnostics?.overlay?.selective_input === 'unavailable'
   || props.diagnostics?.overlay?.selective_input === 'unverified');
 const desktopRestriction = computed(() => {
@@ -29,6 +29,11 @@ const movementRestriction = computed(() => {
   }
   return '';
 });
+const hasLocalAction = computed(() => props.profile.idle_activities && props.profile.walk_weights?.activity !== 0
+  || props.profile.framing === 'full' && (props.profile.idle_sleep && props.profile.walk_weights?.activity !== 0
+    || props.profile.walk_auto && props.profile.walk_weights?.walk !== 0 && !movementRestriction.value));
+const offerDesktopLife = computed(() => props.diagnostics?.os === 'windows' && !desktopUnavailable.value
+  && props.profile.look !== 'yoruichi_cat' && props.profile.framing !== 'full' && initiativeEnabled.value);
 
 const mayPin = computed(() => Boolean(props.diagnostics?.overlay?.can_pin)
   || (props.desktopActive && props.diagnostics?.overlay?.selective_input === 'configured')
@@ -53,6 +58,14 @@ function toggleInitiative(event: Event) {
   emit('save', { desktop_initiative: !initiativeEnabled.value });
 }
 
+function enableLocalActivity() {
+  const patch: ProfilePatch = { desktop_initiative: true, idle_activities: true };
+  if (props.profile.walk_weights?.activity === 0) {
+    patch.walk_weights = { ...props.profile.walk_weights, activity: 25 };
+  }
+  emit('save', patch);
+}
+
 function setInitiativeChoice(key: InitiativeChoice, event: Event) {
   const input = event.target as HTMLInputElement;
   const checked = input.checked;
@@ -66,13 +79,24 @@ function setInitiativeChoice(key: InitiativeChoice, event: Event) {
     <h3 id="walk-heading">Рабочий стол</h3>
     <p v-if="desktopRestriction" class="subtle" role="status">{{ desktopRestriction }}</p>
     <div v-if="firstChoice" class="inline-controls">
-      <p class="subtle">Выбери, что разрешить героине в свободное время. Первое разрешение включает самостоятельность.</p>
-      <button class="quiet" type="button" :disabled="busy" @click="emit('save', { desktop_initiative: false })">Оставить выключенной</button>
+      <p class="subtle">Включить самостоятельные занятия в свободное время?</p>
+      <button class="quiet" type="button" :disabled="busy" @click="enableLocalActivity">Включить занятия на месте</button>
+      <button class="quiet" type="button" :disabled="busy" @click="emit('save', { desktop_initiative: false })">Оставить как есть</button>
     </div>
     <label class="switch-field"><span>Самостоятельность</span>
       <input type="checkbox" role="switch" :checked="initiativeEnabled" :disabled="busy" @change="toggleInitiative" />
     </label>
     <p v-if="initiativeReason && !desktopRestriction && !firstChoice" class="subtle" role="status">{{ initiativeReason }}</p>
+    <div v-if="initiativeEnabled && !hasLocalAction && !desktopUnavailable" class="inline-controls">
+      <p class="subtle">Для этого вида сейчас нет разрешённых самостоятельных занятий.</p>
+      <button class="quiet" type="button" :disabled="busy" @click="enableLocalActivity">Включить занятия на месте</button>
+    </div>
+    <details v-if="offerDesktopLife">
+      <summary>Жить на рабочем столе</summary>
+      <p class="subtle">Йоруичи перейдёт в полный рост. Разрешатся прогулки, если путь свободен. Перенос за силуэт позволяет вручную посадить её на окно.</p>
+      <button class="quiet" type="button" :disabled="busy"
+        @click="emit('save', { framing: 'full', walk_auto: true })">Выбрать полный рост и прогулки</button>
+    </details>
     <label class="switch-field"><span>Самостоятельные перемещения</span>
       <input type="checkbox" role="switch" :checked="profile.walk_auto" :disabled="busy"
         @change="setInitiativeChoice('walk_auto', $event)" />
@@ -87,8 +111,8 @@ function setInitiativeChoice(key: InitiativeChoice, event: Event) {
         @change="setInitiativeChoice('idle_sleep', $event)" />
     </label>
     <p v-if="!desktopUnavailable && (profile.idle_activities || profile.idle_sleep)" class="subtle">
-      {{ profile.framing !== 'full' ? 'Для занятий и сна выбери вид в полный рост.'
-        : 'Через 1–3 минуты покоя Йоруичи может заняться чем-нибудь на месте, даже если закреплена.' }}
+      {{ profile.idle_sleep && profile.framing !== 'full' ? 'Дремота доступна в полный рост.'
+        : 'Йоруичи может заняться чем-нибудь на месте, даже если закреплена.' }}
     </p>
     <label class="switch-field"><span>Замечать курсор</span>
       <input type="checkbox" role="switch" :checked="profile.overlay_attention === true" :disabled="busy || attentionUnavailable"
@@ -100,6 +124,9 @@ function setInitiativeChoice(key: InitiativeChoice, event: Event) {
         @change="($event.target as HTMLInputElement).checked = Boolean(profile.walk_pinned); emit('pin')" />
     </label>
     <p v-if="!mayPin && !desktopRestriction" class="subtle">Фиксация доступна в режиме «Рабочий стол».</p>
+    <p v-if="profile.walk_pinned && profile.overlay_drag !== false" class="subtle">
+      Закреплённая точка сохранится при переносе. Для смены точки сначала выключи «Закрепить здесь».
+    </p>
     <label class="switch-field"><span>Касания на рабочем столе</span>
       <input type="checkbox" role="switch" :checked="profile.overlay_touch" :disabled="busy"
         @change="emit('save', { overlay_touch: ($event.target as HTMLInputElement).checked })" />

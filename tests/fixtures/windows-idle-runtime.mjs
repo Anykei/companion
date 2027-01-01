@@ -4,10 +4,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const portrait = '.avatar__portrait';
 const settingsClose = '[aria-label="Закрыть настройки приложения"]';
 
-async function observePaint(overlay, fast, roll, early, until) {
+async function observePaint(overlay, roll, until) {
   const source = `(() => {
     if (window.__idleRuntime) return;
-    const probe = window.__idleRuntime = { seen: new Map(), frames: new WeakMap(), timers: [], completedIdle: false };
+    const probe = window.__idleRuntime = { frames: new WeakMap(), states: [] };
     const draw = CanvasRenderingContext2D.prototype.drawImage;
     CanvasRenderingContext2D.prototype.drawImage = function (asset, ...coordinates) {
       draw.call(this, asset, ...coordinates);
@@ -15,32 +15,13 @@ async function observePaint(overlay, fast, roll, early, until) {
         probe.frames.set(this.canvas, { path: new URL(asset.src).pathname, coordinates });
       }
     };
-    // Keep the weighted choice reproducible. Even the fast mode leaves frame
-    // presentation, image loading and communication with the native window real.
-    Math.random = () => ${early} && !probe.completedIdle ? 0 : ${roll};
-    const set = window.setTimeout.bind(window);
-    const clear = window.clearTimeout.bind(window);
-    window.setTimeout = (callback, delay, ...args) => {
-      if (typeof callback !== 'function' || !Number.isFinite(delay) || delay < 60_000 || delay > 180_000) {
-        return set(callback, delay, ...args);
-      }
-      const event = { delay, scheduled: Math.round(performance.now()), type: 'scheduled' };
-      probe.timers.push(event);
-      const id = set((...values) => {
-        event.type = 'fired';
-        event.actual = Math.round(performance.now()) - event.scheduled;
-        probe.completedIdle = true;
-        callback(...values);
-      }, ${fast ? '1500' : 'delay'}, ...args);
-      probe.seen.set(id, event);
-      return id;
-    };
-    window.clearTimeout = (id) => {
-      const event = probe.seen.get(id);
-      if (event?.type === 'scheduled') event.type = 'cancelled';
-      probe.seen.delete(id);
-      clear(id);
-    };
+    Math.random = () => ${roll};
+    new MutationObserver(() => {
+      const { lifeState: phase, lifeAction: action } = document.querySelector('.overlay')?.dataset ?? {};
+      if (!phase || !action || probe.states.at(-1)?.phase === phase && probe.states.at(-1)?.action === action) return;
+      const frame = probe.frames.get(document.querySelector(${JSON.stringify(portrait)}));
+      probe.states.push({ phase, action, frame, time: performance.now() });
+    }).observe(document, { subtree: true, attributes: true, attributeFilter: ['data-life-state', 'data-life-action'] });
   })()`;
   const previousDocument = await overlay.js('performance.timeOrigin');
   await overlay.send('Page.enable');
@@ -55,13 +36,13 @@ async function observePaint(overlay, fast, roll, early, until) {
 }
 
 export async function verifyDesktopIdle({ panel, invoke, windowTarget, until, setMotionPreference, chooseFraming, button }) {
-  const fast = process.env.COMPANION_TEST_IDLE_FAST === '1';
-  const early = !fast && process.env.COMPANION_TEST_IDLE_EARLY === '1';
   const look = process.env.COMPANION_TEST_IDLE_LOOK ?? 'yoruichi';
+  const framing = process.env.COMPANION_TEST_IDLE_FRAMING ?? 'full';
   const expected = process.env.COMPANION_TEST_IDLE_EXPECT ?? 'activity';
   assert.ok(['storm', 'yoruichi', 'yoruichi_cat'].includes(look), 'Unknown Yoruichi look.');
+  assert.ok(['head', 'torso', 'full'].includes(framing), 'Unknown Yoruichi framing.');
   assert.ok(['activity', 'walk'].includes(expected), 'Unknown independent action.');
-  assert.ok(look !== 'yoruichi_cat' || expected === 'activity', 'This Cat probe covers stationary animation.');
+  assert.ok(expected !== 'walk' || look !== 'yoruichi_cat' && framing === 'full', 'Walking requires an admitted full view.');
   await setMotionPreference(panel, 'no-preference');
   const overlay = await windowTarget('native idle overlay', (target) => target.url.endsWith('/overlay.html'));
   const warnings = [];
@@ -73,7 +54,7 @@ export async function verifyDesktopIdle({ panel, invoke, windowTarget, until, se
     if (warnings.length > 10) warnings.shift();
   });
   await overlay.send('Runtime.enable');
-  await observePaint(overlay, fast, expected === 'walk' ? 0.94 : 0.82, early, until);
+  await observePaint(overlay, expected === 'walk' ? 0.99 : 0, until);
   await setMotionPreference(overlay, 'no-preference');
 
   const snapshot = () => invoke(overlay, 'overlay_snapshot');
@@ -87,7 +68,7 @@ export async function verifyDesktopIdle({ panel, invoke, windowTarget, until, se
       variant: figure?.dataset.variant, frame: figure && probe?.frames.get(figure),
       source: figure?.currentSrc, size: [figure?.width, figure?.height], viewport: [innerWidth, innerHeight],
       document: document.readyState, observed: Boolean(probe), visibility: document.visibilityState,
-      reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, timers: probe?.timers.slice(-12) };
+      reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, states: probe?.states };
   })()`);
   const click = (selector) => panel.js(`(() => {
     const button = document.querySelector(${JSON.stringify(selector)});
@@ -122,19 +103,20 @@ export async function verifyDesktopIdle({ panel, invoke, windowTarget, until, se
   await button(panel, editor + ' button', 'Общение');
   await until('balanced tone chosen', () => chooseProfile('balanced'));
   await button(panel, editor + ' footer button', 'Сохранить');
-  await chooseFraming(panel, 'full');
-  for (const [label, field] of [
-    ['Самостоятельность', 'desktop_initiative'], ['Самостоятельные перемещения', 'walk_auto'],
-    ['Занятия на месте', 'idle_activities'], ['Дремать в покое', 'idle_sleep'], ['Замечать курсор', 'overlay_attention'],
+  await chooseFraming(panel, framing);
+  for (const [label, field, enabled] of [
+    ['Самостоятельность', 'desktop_initiative', true], ['Самостоятельные перемещения', 'walk_auto', expected === 'walk'],
+    ['Занятия на месте', 'idle_activities', expected !== 'walk'], ['Дремать в покое', 'idle_sleep', false],
+    ['Замечать курсор', 'overlay_attention', false],
   ]) {
-    await until(`enable ${field} in settings`, () => panel.js(`(() => {
+    await until(`set ${field} in settings`, () => panel.js(`(() => {
       const label = [...document.querySelectorAll('label')].find(item => item.textContent.trim() === ${JSON.stringify(label)});
       const input = label?.querySelector('input[type="checkbox"]');
       if (!input || input.disabled) return false;
-      if (!input.checked) input.click();
+      if (input.checked !== ${enabled}) input.click();
       return true;
     })()`));
-    await until(`saved setting ${field}`, async () => (await profile())?.[field] === true);
+    await until(`saved setting ${field}`, async () => (await profile())?.[field] === enabled);
   }
   const settings = await panel.js(`(() => {
     const scale = document.querySelector('.settings-body input[type="range"]');
@@ -150,8 +132,9 @@ export async function verifyDesktopIdle({ panel, invoke, windowTarget, until, se
     const [scene, room, art] = await Promise.all([snapshot(), space(), sample()]);
     const avatar = scene?.avatar;
     const walk = scene?.walk;
-    if (avatar?.look === look && avatar.framing === 'full' && avatar.motion === true && scene.scale === 1.25
-        && walk?.walk_auto && walk.idle_activities && walk.idle_sleep && walk.attention
+    if (avatar?.look === look && avatar.framing === framing && avatar.motion === true && scene.scale === 1.25
+        && walk?.walk_auto === (expected === 'walk') && walk.idle_activities === (expected !== 'walk')
+        && !walk.idle_sleep && !walk.attention
         && room.interactive && art.tag === 'CANVAS' && art.frame?.path) return true;
     const saved = await profile();
     throw new Error(JSON.stringify({
@@ -164,6 +147,7 @@ export async function verifyDesktopIdle({ panel, invoke, windowTarget, until, se
     }));
   });
   const attentionInSettings = await attention();
+  const since = await overlay.js('performance.now()');
   assert.equal(await click(settingsClose), true);
 
   const started = Date.now();
@@ -176,36 +160,41 @@ export async function verifyDesktopIdle({ panel, invoke, windowTarget, until, se
   });
   const frames = new Set(), actions = new Set();
   const firstRoom = await space();
-  console.log('Native idle profile after closing settings', JSON.stringify({ ...eligible, look, expected, fast, early,
+  console.log('Native idle profile after closing settings', JSON.stringify({ ...eligible, look, framing, expected,
     work: firstRoom.work, origin: firstRoom.origin, size: firstRoom.size, cursor: firstRoom.cursor,
     admittedLooks: firstRoom.walk_admitted_looks, dpi: firstRoom.scale * 96 }));
   let latest;
   let movement = 0;
-  let attentionAfterClose = false;
-  const acted = () => expected === 'walk' ? movement > 100 : ['activity', 'sit', 'sleep'].some((action) => actions.has(action));
-  const deadline = started + (fast ? 20_000 : early ? 75_000 : 190_000);
+  let firstGlance;
+  let firstActivity;
+  const stationary = (action) => /^(activity\.|sit\.|think\.|life\.solo$)/.test(action);
+  const deadline = started + 30_000;
   do {
     latest = await sample();
     if (latest.frame && latest.action === 'idle') frames.add(JSON.stringify(latest.frame));
     if (latest.action) actions.add(latest.action);
-    if (attentionInSettings?.supported && !attentionAfterClose && latest.action === 'idle') {
-      attentionAfterClose = (await attention())?.active === true;
-    }
+    const visibleStates = latest.states?.filter(({ phase, time, frame }) => phase === 'shown' && time >= since && frame) ?? [];
+    firstGlance = visibleStates.find(({ action }) => action === 'look');
+    firstActivity = visibleStates.find(({ action }) => expected === 'walk' ? action === 'walk' : stationary(action));
     if (latest.action === 'walk') {
       const room = await space();
       movement = Math.max(movement, Math.abs(room.origin.x - firstRoom.origin.x));
     }
-    if (frames.size > 1 && acted() && (!attentionInSettings?.supported || attentionAfterClose)) break;
+    if (frames.size > 1 && firstGlance && firstActivity && (expected !== 'walk' || movement > 100)) break;
     await sleep(220);
   } while (Date.now() < deadline);
-  const report = { look, expected, elapsedMs: Date.now() - started, idleFrames: frames.size, actions: [...actions], movement,
-    timers: latest?.timers, visibility: latest?.visibility, warnings,
-    attention: { supported: attentionInSettings?.supported, inSettings: attentionInSettings?.active, afterClose: attentionAfterClose } };
+  const report = { look, framing, expected, elapsedMs: Date.now() - started, idleFrames: frames.size, actions: [...actions], movement,
+    glanceMs: firstGlance && Math.round(firstGlance.time - since), activityMs: firstActivity && Math.round(firstActivity.time - since),
+    states: latest?.states, visibility: latest?.visibility, warnings };
   console.log('Native idle animation and independent activity', JSON.stringify(report));
   assert.ok(frames.size > 1, 'The native overlay stayed on one resting frame.');
-  assert.ok(acted(), `No independent ${expected} reached actual native presentation.`);
+  assert.ok(firstGlance, 'No independent orientation reached actual native presentation.');
+  assert.ok(firstGlance.time - since <= 8000, 'Independent orientation took more than eight seconds.');
+  assert.ok(firstActivity, `No independent ${expected} reached actual native presentation.`);
+  assert.ok(firstActivity.time - since <= 25000, 'Independent activity took more than 25 seconds.');
+  if (expected === 'walk') assert.ok(movement > 100, 'The native overlay did not walk far enough.');
   if (attentionInSettings?.supported) {
     assert.equal(attentionInSettings.active, false, 'Cursor attention must pause while settings are open.');
-    assert.equal(attentionAfterClose, true, 'Cursor attention must resume after settings close.');
+    assert.equal((await attention())?.active, false, 'Cursor tracking requires a separate permission.');
   }
 }

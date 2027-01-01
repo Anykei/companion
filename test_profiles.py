@@ -56,12 +56,12 @@ class ProfileTests(unittest.TestCase):
     def test_walking_preferences_are_opt_in_and_partial_profile_updates_preserve_the_anchor(self):
         yoruichi = URL + "/yoruichi"
         initial = next(profile for profile in self.client.get(URL).json() if profile["id"] == "yoruichi")
-        self.assertIsNone(initial["desktop_initiative"])
+        self.assertTrue(initial["desktop_initiative"])
         self.assertFalse(initial["walk_auto"])
         self.assertFalse(initial["walk_pinned"])
         self.assertIsNone(initial["walk_home"])
         self.assertIsNone(initial["pinned_anchor"])
-        self.assertFalse(initial["idle_activities"])
+        self.assertTrue(initial["idle_activities"])
         self.assertFalse(initial["idle_sleep"])
         self.assertFalse(initial["overlay_touch"])
         self.assertFalse(initial["overlay_attention"])
@@ -126,6 +126,28 @@ class ProfileTests(unittest.TestCase):
             self.assertTrue(profile["idle_activities"])
             self.assertFalse(profile["walk_auto"])
             self.assertEqual(profile["walk_weights"]["walk"], 0)
+
+    def test_self_direction_survives_first_look_change_and_legacy_drag_remains_ambiguous(self):
+        yoruichi = URL + "/yoruichi"
+        changed = self.client.put(yoruichi, json={"look": "storm"})
+        self.assertTrue(changed.json()["desktop_initiative"])
+        self.assertTrue(changed.json()["idle_activities"])
+        with TestClient(app.app, base_url=BASE) as fresh:
+            profile = next(person for person in fresh.get(URL).json() if person["id"] == "yoruichi")
+            self.assertTrue(profile["desktop_initiative"])
+            self.assertTrue(profile["idle_activities"])
+        with closing(sqlite3.connect(Path(self.home) / "profiles.sqlite3")) as db, db:
+            db.execute("UPDATE walk_settings SET settings=? WHERE character='yoruichi'",
+                       (json.dumps({"overlay_drag": True}),))
+        profile = next(person for person in self.client.get(URL).json() if person["id"] == "yoruichi")
+        self.assertIsNone(profile["desktop_initiative"])
+        self.assertFalse(profile["idle_activities"])
+        self.assertTrue(profile["overlay_drag"])
+        self.client.put(yoruichi, json={"desktop_initiative": False})
+        with TestClient(app.app, base_url=BASE) as fresh:
+            profile = next(person for person in fresh.get(URL).json() if person["id"] == "yoruichi")
+            self.assertIs(profile["desktop_initiative"], False)
+            self.assertFalse(profile["idle_activities"])
 
     def test_atelier_looks_belong_to_independent_profiles(self):
         roster = self.client.get("/api/characters").json()
