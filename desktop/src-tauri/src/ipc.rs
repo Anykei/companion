@@ -119,6 +119,8 @@ pub struct ChatEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    incomplete: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     cancelled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     local: Option<bool>,
@@ -151,6 +153,7 @@ impl ChatEvent {
             delta: None,
             done: None,
             error: None,
+            incomplete: None,
             cancelled: None,
             local: None,
             notice: None,

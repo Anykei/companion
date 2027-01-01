@@ -76,7 +76,7 @@ export const ipc = {
     invoke<void>('clear_conversation', { character, threadId }),
   feedback: (character: CharacterId, message_id: string, feedback: Feedback, thread_id: string) =>
     invoke<Profile>('react_profile', { character, reaction: { message_id, feedback, thread_id } }),
-  models: () => invoke<{ models: string[]; route?: ModelRoute }>('get_models'),
+  models: () => invoke<{ models: string[]; model?: string; route?: ModelRoute }>('get_models'),
   capability: (model: string, route?: ModelRoute) =>
     invoke<{ vision: Vision; declared?: Vision; route?: ModelRoute }>('get_model_capability', { model, route }),
   verifyCapability: (model: string, route?: ModelRoute) =>

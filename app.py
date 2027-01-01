@@ -143,6 +143,7 @@ class Chat(BaseModel):
     discuss_choice: bool = False
     send_as_is: bool = False
     compare_shortcut: bool = False
+    route: ModelRoute | None = None
 
     @field_validator("images")
     @classmethod
@@ -157,7 +158,6 @@ class DesktopChat(Chat):
     request_id: UUID
     return_to_overlay: bool = False
     compact_reply: bool = Field(default=False, strict=True)
-    route: ModelRoute | None = None
     messages: list[Message] = Field(min_length=1, max_length=13)
 
     @field_validator("messages")
@@ -177,6 +177,12 @@ class VisionProbe(BaseModel):
 
 class DesktopSettingsPatch(profiles.AppSettings):
     model_backend: BackendId | None = None
+
+
+class BrowserModelSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model: profiles.ModelName
+    route: ModelRoute
 
 
 class ClearConversation(BaseModel):
@@ -433,8 +439,10 @@ async def models(request: Request):
     try:
         if state.routes is None:
             return {"models": await state.model_provider.models()}
+        legacy_model = "" if state.routes.browser else (await run_in_threadpool(profiles.read_app_settings)).model
         route = state.routes.current()
-        return {"models": await state.routes.models(route, refresh=True), "route": route}
+        catalog = await state.routes.models(route, refresh=True, legacy_model=legacy_model)
+        return {"models": catalog, "route": route, "model": state.routes.selected_model(legacy_model)}
     except provider.ModelError as error:
         raise HTTPException(502, str(error)) from None
     except RouteError as error:
@@ -459,15 +467,24 @@ async def _chat_response(request, body, *, desktop=False):
     state = request.app.state
     routes = state.routes
     route = None
+    legacy_model = ""
     try:
         if desktop:
+            legacy_model = (await run_in_threadpool(profiles.read_app_settings)).model
             route = routes.resolve(body.route, explicit=bool(body.images) or routes.path.is_file())
+        elif routes is not None:
+            route = routes.resolve(body.route, explicit=True)
+        if route is not None:
+            routes.assert_model(route, body.model, legacy_model)
         model_provider = routes.provider(route) if route is not None else state.model_provider
         if body.images:
             if not body.images_confirmed or not body.model.strip():
                 raise RouteError("Подтверди отправку этих фрагментов выбранной модели или выбери только текст.")
-            if desktop and await _vision(body.model, model_provider, routes, route) != "supported":
-                raise RouteError("Сначала проверь поддержку изображений или отправь только текст.")
+            if route is not None:
+                if routes.browser:
+                    raise RouteError("В браузере для Radxa доступен текст. Для снимков проверь зрение в настольном приложении.")
+                if await _vision(body.model, model_provider, routes, route) != "supported":
+                    raise RouteError("Сначала проверь поддержку изображений или отправь только текст.")
     except RouteError as error:
         raise HTTPException(error.status, str(error)) from None
     request_id = body.request_id or uuid4()
@@ -483,7 +500,7 @@ async def _chat_response(request, body, *, desktop=False):
     meta = {"request_id": str(request_id)} if body.request_id is not None else {}
     if turn.decision.kind == "model":
         messages = [{"role": "system", "content": turn.instruction}, *(m.model_dump() for m in body.messages)]
-        source = _model_events(state, body, route, model_provider, messages)
+        source = _model_events(state, body, route, model_provider, messages, legacy_model)
     else:
         source = _local_response(turn.decision, turn.presentation)
 
@@ -513,13 +530,12 @@ async def _chat_response(request, body, *, desktop=False):
     return desktop_runtime.ChatResponse(stream(), close)
 
 
-async def _model_events(state, body, route, model_provider, messages):
+async def _model_events(state, body, route, model_provider, messages, legacy_model):
     try:
         async with state.personas.scheduler.foreground():
             if route is not None:
-                await state.routes.admit(route, body.model)
+                await state.routes.admit(route, body.model, legacy_model)
                 if body.images:
-                    await state.routes.verify_listener(route, images=True)
                     if await _vision(body.model, model_provider, state.routes, route) != "supported":
                         raise RouteError("Проверка зрения устарела. Проверь модель или выбери только текст.")
                     state.routes.resolve(route, explicit=True)
@@ -531,8 +547,10 @@ async def _model_events(state, body, route, model_provider, messages):
                     raise RouteError("Модель не прошла проверку зрения. Отправь только текст.")
             async with aclosing(model_provider.stream(model=body.model, messages=messages, images=body.images)) as stream:
                 async for event in stream:
-                    if "error" in event and route is not None:
-                        state.routes.invalidate(route)
+                    if route is not None:
+                        state.routes.resolve(route, explicit=True)
+                        if "error" in event and not event.get("incomplete"):
+                            state.routes.invalidate(route)
                     yield event
     except (RouteError, provider.ModelError) as error:
         yield {"error": str(error)}
@@ -541,6 +559,23 @@ async def _model_events(state, body, route, model_provider, messages):
 @browser_routes.post("/api/chat")
 async def chat(request: Request, body: Chat):
     return await _chat_response(request, body)
+
+
+@browser_routes.put("/api/models/selection")
+async def select_browser_model(request: Request, body: BrowserModelSelection):
+    routes = request.app.state.routes
+    if routes is None:
+        raise HTTPException(404)
+    try:
+        route = routes.resolve(body.route, explicit=True)
+        if body.model not in await routes.models(route):
+            raise RouteError("Выбранная модель отсутствует на этом сервере.")
+        routes.select(None, body.model, "")
+        return {"model": routes.selected_model(), "route": routes.current()}
+    except provider.ModelError as error:
+        raise HTTPException(502, str(error)) from None
+    except RouteError as error:
+        raise HTTPException(error.status, str(error)) from None
 
 
 @desktop_routes.get("/api/health")
@@ -557,7 +592,7 @@ async def app_settings(request: Request):
 
 def _desktop_settings(saved, routes, selection):
     vision = routes.vision_overrides(selection["model_backend"], saved.vision_overrides)
-    return {**saved.model_dump(), **selection, "vision_overrides": vision}
+    return {**saved.model_dump(), **selection, "vision_overrides": vision, "route": routes.current()}
 
 
 @desktop_routes.put("/api/settings")
@@ -575,7 +610,7 @@ async def change_app_settings(request: Request, changes: DesktopSettingsPatch):
     if before != routes.current():
         await request.app.state.personas.discard_appraisals()
     saved = await run_in_threadpool(profiles.update_app_settings, profiles.AppSettings(**patch)) if patch else legacy
-    return _desktop_settings(saved, routes, selection)
+    return _desktop_settings(saved, routes, routes.settings(saved.model))
 
 
 async def _vision(model, model_provider, routes, route):
@@ -590,6 +625,7 @@ async def model_capabilities(request: Request, model: profiles.ModelName, route:
     routes = request.app.state.routes
     try:
         chosen = routes.resolve(ModelRoute.model_validate_json(route) if route else None)
+        await routes.verify_listener(chosen)
         return await _capability(routes, chosen, model)
     except ValidationError:
         raise HTTPException(422, "Проверь адресат вопроса.") from None
@@ -598,6 +634,7 @@ async def model_capabilities(request: Request, model: profiles.ModelName, route:
 
 
 async def _capability(routes, chosen, model):
+    routes.assert_model(chosen, model)
     current = routes.provider(chosen)
     vision = await _vision(model, current, routes, chosen)
     declared = await current.declared_vision(model) if hasattr(current, "declared_vision") else "unknown"
@@ -614,8 +651,8 @@ async def verify_model_capabilities(request: Request, body: VisionProbe):
         chosen = routes.resolve(body.route)
         async with asyncio.timeout(50):
             async with state.personas.scheduler.foreground():
-                await routes.admit(chosen, body.model)
-                await routes.verify_listener(chosen, images=True)
+                legacy = await run_in_threadpool(profiles.read_app_settings)
+                await routes.admit(chosen, body.model, legacy.model)
                 await routes.provider(chosen).verify_vision(body.model)
                 return await _capability(routes, chosen, body.model)
     except provider.ModelError as error:
@@ -660,8 +697,11 @@ def create_app(*, port=8765, token=None, model_provider=None):
     service.add_exception_handler(OSError, storage_failure)
     service.state.personas = PersonaRuntime()
     service.state.chats = desktop_runtime.DesktopChats()
-    service.state.model_provider = model_provider or provider.LMStudioProvider()
-    service.state.routes = ModelRoutes(provider_override=model_provider) if token is not None else None
+    routes = None
+    if token is not None or provider.PORT == provider.RADXA_PORT:
+        routes = ModelRoutes(provider_override=model_provider, browser=token is None)
+    service.state.routes = routes
+    service.state.model_provider = model_provider or (provider.LMStudioProvider() if routes is None else None)
     service.include_router(common_routes)
     if token is None:
         service.include_router(browser_routes)

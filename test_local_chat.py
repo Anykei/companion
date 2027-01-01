@@ -4,7 +4,7 @@ import io
 import json
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from PIL import Image
@@ -70,6 +70,7 @@ class LocalChatTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertFalse(any(event.get("done") for event in events))
                     self.assertNotIn("secret upstream body", terminal[0]["error"])
+                    self.assertEqual(terminal[0].get("incomplete", False), label == "length")
                     errors.add(terminal[0]["error"])
                     if label == "length":
                         self.assertEqual(events[0], {"delta": "Оборвано на"})
@@ -83,6 +84,9 @@ class LocalChatTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(local_chat, "llm", lambda _: mock_client(handle)):
             provider = local_chat.LMStudioProvider()
+            with patch.object(provider, "models", new=AsyncMock()) as load:
+                self.assertEqual(await provider.declared_vision(MODEL), "unknown")
+                load.assert_not_awaited()
             self.assertEqual(await provider.models(), [MODEL])
             self.assertEqual(await provider.vision(MODEL), "unknown")
             self.assertEqual(await provider.declared_vision(MODEL), "supported")
@@ -141,16 +145,19 @@ class LocalChatTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"LM_API_TOKEN": "fixture-local", "BM_API_TOKEN": "fixture-bm"}), \
                 patch.object(local_chat.httpx, "AsyncClient", make_client):
             self.assertEqual(await local_chat.LMStudioProvider(port=1234).models(), [MODEL])
-            self.assertEqual(await local_chat.LMStudioProvider(port=1235, token_env="BM_API_TOKEN").models(), [MODEL])
+            guard = AsyncMock()
+            remote = local_chat.LMStudioProvider(port=1235, token_env="BM_API_TOKEN", before_request=guard)
+            self.assertEqual(await remote.models(), [MODEL])
+            guard.assert_awaited_once()
             with patch.object(local_chat, "PORT", 1235):
-                self.assertEqual(await local_chat.LMStudioProvider().models(), [MODEL])
+                with self.assertRaises(local_chat.ModelError):
+                    await local_chat.LMStudioProvider().models()
             with self.assertRaises(ValueError):
                 local_chat.LMStudioProvider(port=1234, token_env="BM_API_TOKEN")
             with self.assertRaises(ValueError):
                 local_chat.LMStudioProvider(port=1235, token_env="LM_API_TOKEN")
         self.assertEqual([(entry["base_url"], entry["headers"]) for entry in captured], [
             ("http://127.0.0.1:1234/v1/", {"Authorization": "Bearer fixture-local"}),
-            ("http://127.0.0.1:1235/v1/", {"Authorization": "Bearer fixture-bm"}),
             ("http://127.0.0.1:1235/v1/", {"Authorization": "Bearer fixture-bm"}),
         ])
         self.assertTrue(all(not entry["trust_env"] and not entry["follow_redirects"] for entry in captured))

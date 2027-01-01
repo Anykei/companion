@@ -8,7 +8,7 @@ from model_routes import ModelRoutes, RouteError
 
 
 class FixtureProvider:
-    def __init__(self, *, port, token_env):
+    def __init__(self, *, port, token_env, before_request=None):
         self.port = port
         self.token_env = token_env
         self.ids = ["shared-model"]
@@ -32,13 +32,14 @@ class DesktopRoutesTests(unittest.IsolatedAsyncioTestCase):
             routes = ModelRoutes()
             local = routes.current()
             await routes.admit(local, "shared-model")
-            routes.select("radxa_ssh", None, "old-local-choice")
+            local_provider = routes.provider(local)
+            routes.select("radxa_ssh", "shared-model", "old-local-choice")
             remote = routes.current()
             self.assertNotEqual(local.endpoint, remote.endpoint)
             self.assertNotEqual(local.connection_revision, remote.connection_revision)
-            self.assertEqual(routes.provider(local).token_env, "LM_API_TOKEN")
+            self.assertEqual(local_provider.token_env, "LM_API_TOKEN")
             self.assertEqual(routes.provider(remote).token_env, "BM_API_TOKEN")
-            self.assertEqual(routes.provider(local).invalidations, 1)
+            self.assertEqual(local_provider.invalidations, 1)
             with self.assertRaises(RouteError):
                 await routes.admit(local, "shared-model")
             await routes.admit(remote, "shared-model")
@@ -48,8 +49,8 @@ class DesktopRoutesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(routes.vision_overrides("radxa_ssh", {}), denial)
             self.assertEqual(routes.vision_overrides("lm_studio", {}), {})
             routes.select("lm_studio", None, "")
-            self.assertEqual(routes.settings("")["model"], "old-local-choice")
-            self.assertEqual(ModelRoutes().settings("different")["model"], "old-local-choice")
+            self.assertEqual(routes.settings("")["model"], "shared-model")
+            self.assertEqual(ModelRoutes().settings("different")["model"], "shared-model")
             self.assertFalse((Path(home) / "profiles.sqlite3").exists())
 
     async def test_catalog_update_preserves_choice_and_invalidation_changes_revision(self):
@@ -57,8 +58,8 @@ class DesktopRoutesTests(unittest.IsolatedAsyncioTestCase):
                 patch("model_routes.local_chat.PORT", 1235), \
                 patch("model_routes.local_chat.LMStudioProvider", FixtureProvider):
             routes = ModelRoutes()
-            route = routes.current()
             routes.select(None, "shared-model", "")
+            route = routes.current()
             self.assertEqual(route.backend_id, "radxa_ssh")
             provider = routes.provider(route)
             provider.ids = ["other-model"]
@@ -70,3 +71,28 @@ class DesktopRoutesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(provider.invalidations, 1)
             self.assertNotEqual(routes.current().connection_revision, route.connection_revision)
             self.assertEqual(routes.ports["lm_studio"], 1234)
+
+    async def test_empty_setting_pins_first_catalog_model_and_by_id_rejects_stale_requests(self):
+        with TemporaryDirectory() as home, patch.dict(os.environ, {"COMPANION_DATA_DIR": home}), \
+                patch("model_routes.local_chat.PORT", 1234), \
+                patch("model_routes.local_chat.LMStudioProvider", FixtureProvider):
+            routes = ModelRoutes()
+            original_route = routes.current()
+            original_provider = routes.provider(original_route)
+            self.assertEqual(await routes.models(original_route, refresh=True), ["shared-model"])
+            self.assertEqual(ModelRoutes().settings("")["model"], "shared-model")
+            original_provider.ids = ["new-model"]
+            self.assertEqual(await routes.models(original_route, refresh=True), ["new-model"])
+            for model in ("shared-model", "new-model"):
+                with self.assertRaises(RouteError):
+                    await routes.admit(original_route, model)
+            routes.select(None, "new-model", "")
+            updated_route = routes.current()
+            self.assertNotEqual(original_route.connection_revision, updated_route.connection_revision)
+            self.assertEqual(original_route.endpoint, updated_route.endpoint)
+            routes.provider(updated_route).ids = ["shared-model", "new-model"]
+            await routes.admit(updated_route, "new-model")
+            with self.assertRaises(RouteError):
+                await routes.admit(original_route, "shared-model")
+            with self.assertRaises(RouteError):
+                await routes.admit(updated_route, "shared-model")

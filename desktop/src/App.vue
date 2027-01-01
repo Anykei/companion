@@ -458,7 +458,7 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
           </label>
           <label class="field">Локальная модель
             <select aria-label="Локальная модель" :value="state.model" :disabled="Boolean(state.active) || state.preparing || state.backendChanging || !state.models.length"
-              @change="state.updateSettings({ model: ($event.target as HTMLSelectElement).value })">
+              @change="state.chooseModel(($event.target as HTMLSelectElement).value)">
               <option v-if="state.model && !state.models.includes(state.model)" :value="state.model" disabled>{{ state.model }} · недоступна</option>
               <option v-else-if="!state.models.length" value="">{{ state.modelBusy ? 'Поиск моделей…' : 'Нет модели' }}</option>
               <option v-for="item in state.models" :key="item" :value="item">{{ item }}</option>
@@ -523,8 +523,8 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
         <header class="workspace-head chat-head">
           <div><h2 id="chat-heading">Диалог</h2><p class="provider"><span :class="{ connected: state.model && !state.modelBlocked }"></span>{{ state.backendLabels[state.modelBackend] }}</p></div>
           <div class="model-controls">
-            <select aria-label="Локальная модель" :value="state.model" :disabled="!state.models.length || state.preparing || Boolean(state.active)"
-              @change="state.updateSettings({ model: ($event.target as HTMLSelectElement).value })">
+            <select aria-label="Локальная модель" :value="state.model" :disabled="!state.models.length || state.preparing || state.backendChanging || Boolean(state.active)"
+              @change="state.chooseModel(($event.target as HTMLSelectElement).value)">
               <option v-if="state.model && !state.models.includes(state.model)" :value="state.model" disabled>{{ state.model }} · недоступна</option>
               <option v-else-if="!state.models.length" value="">{{ state.modelBusy ? 'Поиск моделей…' : 'Нет модели' }}</option>
               <option v-for="item in state.models" :key="item" :value="item">{{ item }}</option>

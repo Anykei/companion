@@ -87,7 +87,8 @@ export function useDesktop() {
   const models = ref<string[]>([]);
   const modelBackend = computed<ModelBackend>(() => settings.value.model_backend ?? 'lm_studio');
   const modelRoute = shallowRef<ModelRoute>();
-  const model = computed(() => settings.value.model || models.value[0] || '');
+  const pinnedModel = ref<string>();
+  const model = computed(() => pinnedModel.value ?? settings.value.model);
   const backendChanging = ref(false);
   let modelLoad = 0;
   const modelBlocked = computed(() => backendChanging.value
@@ -218,9 +219,7 @@ export function useDesktop() {
     if (gameBlocksDesktop.value) return 'Занятия приостановлены игровой сессией.';
     if (reducedMotion.value) return 'В системе включено уменьшение движения.';
     if (!profile.value?.motion) return 'Анимация героини выключена.';
-    if (cooler.value || restrainedMood.value) return 'Йоруичи сейчас отдыхает от инициативных действий.';
     if (profile.value?.desktop_initiative === false) return 'Самостоятельность выключена.';
-    if (policy.value.initiative === 'off') return 'Инициатива выключена в настройках характера.';
     if (readingReply.value || active.value) return 'Йоруичи занята текущим ответом.';
     if (mode.value !== 'desktop') return 'Для самостоятельных действий включи режим «Рабочий стол».';
     if (compactSurfaceBusy.value) return settings.value.speech_quiet
@@ -573,9 +572,10 @@ export function useDesktop() {
       const result = await ipc.models();
       if (load !== modelLoad || backend !== modelBackend.value) return;
       if (result.route && result.route.backend_id !== backend) throw new Error('Провайдер изменился. Обнови список моделей.');
-      modelRoute.value = result.route;
       models.value = result.models;
-      modelError.value = !models.value.length && !settings.value.model ? 'Подключи модель и обнови список.' : '';
+      pinnedModel.value = result.model ?? (settings.value.model || result.models[0] || '');
+      modelRoute.value = result.route;
+      modelError.value = !models.value.length && !model.value ? 'Подключи модель и обнови список.' : '';
     } catch (error) {
       if (load !== modelLoad || backend !== modelBackend.value) return;
       modelRoute.value = undefined;
@@ -584,15 +584,26 @@ export function useDesktop() {
     } finally { if (load === modelLoad) modelBusy.value = false; }
   }
 
-  async function chooseBackend(backend: ModelBackend) {
-    if (backend === modelBackend.value || backendChanging.value || preparation.value || active.value) return;
+  async function changeModelSettings(changes: Pick<Partial<Settings>, 'model' | 'model_backend'>) {
+    if (backendChanging.value || preparation.value || active.value) return;
     backendChanging.value = true;
     ++modelLoad;
     modelRoute.value = undefined;
-    models.value = [];
-    try { await updateSettings({ model_backend: backend }); }
+    if (changes.model_backend) models.value = [];
+    try {
+      await updateSettings(changes);
+      pinnedModel.value = settings.value.model;
+      await loadModels();
+    }
     finally { backendChanging.value = false; }
-    await loadModels();
+  }
+
+  function chooseBackend(backend: ModelBackend) {
+    if (backend !== modelBackend.value) void changeModelSettings({ model_backend: backend });
+  }
+
+  function chooseModel(id: string) {
+    if (id !== model.value && models.value.includes(id)) void changeModelSettings({ model: id });
   }
 
   async function refreshPolicy(characterId = settings.value.character) {
@@ -1177,8 +1188,12 @@ export function useDesktop() {
     chat.value.missingAdvice = undefined;
   }
 
-  function retryAsNew() {
+  function clearAdviceLink() {
     chat.value.relatedAnswerId = chat.value.missingAdvice = undefined;
+  }
+
+  function retryAsNew() {
+    clearAdviceLink();
     void submit();
   }
 
@@ -1271,6 +1286,7 @@ export function useDesktop() {
     let done = false;
     let cancelled = false;
     let local = false;
+    let incomplete = false;
     let notice = '';
     let failure = '';
     let sceneResult: MatchEvent | undefined;
@@ -1334,6 +1350,7 @@ export function useDesktop() {
           done = event.done === true && !task.stopping;
           cancelled = event.cancelled === true || task.stopping;
           failure = event.error ?? '';
+          incomplete = event.incomplete === true;
           removeThought(id);
           if (director.end(epoch, id, sceneNow(), done ? 'done' : cancelled ? 'cancelled' : 'error')) sampleAnimation();
           streamStatus.value = '';
@@ -1398,7 +1415,7 @@ export function useDesktop() {
       if (sceneResult?.status === 'unresolved') announce('Выбери «Следующий матч», чтобы отметить новый исход.');
     }
     void refreshCompanion(characterId);
-    if (failure) void healthCheck();
+    if (failure && !incomplete) void healthCheck();
   }
 
   async function stop() {
@@ -1577,7 +1594,7 @@ export function useDesktop() {
     const surfaceKind = surface.value?.kind;
     const speechBusy = Boolean(active.value || readingReply.value || preparing.value || captureBusy.value || pendingCrop.value
       || prompt.value || compactSurfaceBusy.value);
-    const initiative = current.desktop_initiative === false ? 'off' : policy.value.initiative;
+    const initiative = current.desktop_initiative === true ? (current.tone === 'calm' ? 'rare' : 'event') : 'off';
     return { avatar, name: current.name, view: '2d', mood: mood.value, animation: animation.value,
       scale: settings.value.overlay_scale, reply_ready: Boolean(currentAnswer.value), question_busy: Boolean(active.value || preparing.value),
       question_retry: Boolean(!active.value && !preparing.value && chat.value.draft.trim() && chat.value.notice),
@@ -1586,7 +1603,7 @@ export function useDesktop() {
         busy: speechBusy || surfaceKind === 'actions' || mode.value === 'panel' && walkMenuOpen.value || gameBlocksDesktop.value,
         speech_busy: speechBusy,
         reduced: reducedMotion.value || !current.motion,
-        quiet: cooler.value || restrainedMood.value || chat.value.mode === 'defeat',
+        quiet: chat.value.mode === 'defeat',
         touch: current.overlay_touch ? touchPolicy.value : 'off',
         attention: current.overlay_attention === true && initiative !== 'off',
         initiative,
@@ -1669,7 +1686,7 @@ export function useDesktop() {
       cancelPreparation('Подключение изменилось. Проверь получателя и повтори отправку.');
     }
     const related = chat.value.exchanges.find(item => item.id === chat.value.relatedAnswerId);
-    if (!blocked && related && exchangeThreads.get(related)?.key !== currentModelKey.value) retryAsNew();
+    if (!blocked && related && exchangeThreads.get(related)?.key !== currentModelKey.value) clearAdviceLink();
     void refreshCapability(id, route);
   });
   watch(() => settings.value.character, (id) => {
@@ -1787,7 +1804,7 @@ export function useDesktop() {
 
   return {
     cast, profiles, profile, companion, match, matchResolutionRequired, character, chat, settings, diagnostics, mode, models, model,
-    backendLabels, modelBackend, backendChanging, chooseBackend, modelNotice, modelBlocked, modelDestination, otherModelHistory,
+    backendLabels, modelBackend, backendChanging, chooseBackend, chooseModel, modelNotice, modelBlocked, modelDestination, otherModelHistory,
     serviceError, actionError, vision,
     surface, showSurface, syncSurface, closeSurface, readItem, currentAnswer,
     active, loading, modelBusy, captureBusy, profileBusy, sceneBusy, preparing, inputBusy, clearing, greetingText, mood, animation, pendingCrop, prompt,

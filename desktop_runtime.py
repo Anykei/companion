@@ -140,6 +140,8 @@ class DesktopChats:
                     break
                 if "error" in event:
                     terminal = {"error": event["error"]}
+                    if event.get("incomplete"):
+                        terminal["incomplete"] = True
                     outcome = "error"
                     break
                 if event.get("cancelled"):

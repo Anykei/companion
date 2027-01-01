@@ -1,4 +1,4 @@
-"""Desktop model selection and same-connection admission."""
+"""Model selection and same-connection admission for guarded providers."""
 
 import asyncio
 import os
@@ -42,18 +42,18 @@ class RouteError(Exception):
 
 
 class ModelRoutes:
-    def __init__(self, *, provider_override=None):
+    def __init__(self, *, provider_override=None, browser=False):
         self.lm_port = local_chat.PORT if local_chat.PORT != RADXA_PORT else 1234
         self.ports = {"lm_studio": self.lm_port, "radxa_ssh": RADXA_PORT}
         self.default_backend = "radxa_ssh" if local_chat.PORT == RADXA_PORT else "lm_studio"
         self.providers = {}
         self.provider_override = provider_override
-        self.selection = None
+        self.browser = browser
+        self.selection = Selection(backend="radxa_ssh") if browser else None
         self.revision = uuid4().hex
         self.catalog = None
         self.catalog_until = 0.0
         self.listener_identity = None
-        self.listener_observed = False
         self.listing = asyncio.Lock()
 
     @property
@@ -80,7 +80,7 @@ class ModelRoutes:
             return self.settings(legacy_model)
         before = self.preferences()
         choice = before.model_copy()
-        if choice.lm_studio is None:
+        if choice.lm_studio is None and legacy_model:
             choice.lm_studio = legacy_model
         if backend is not None:
             choice.backend = backend
@@ -89,6 +89,15 @@ class ModelRoutes:
         if radxa_vision is not None:
             choice.radxa_vision_overrides = radxa_vision
         if choice != before:
+            self.save(choice)
+            if (choice.backend != before.backend
+                    or getattr(choice, choice.backend) != getattr(before, before.backend)):
+                self.invalidate(self.current())
+            self.selection = choice
+        return self.settings(legacy_model)
+
+    def save(self, choice):
+        if not self.browser:
             path = self.path
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             temporary = None
@@ -100,10 +109,14 @@ class ModelRoutes:
             finally:
                 if temporary is not None:
                     temporary.unlink(missing_ok=True)
-            if choice.backend != before.backend:
-                self.invalidate(self.current())
-            self.selection = choice
-        return self.settings(legacy_model)
+
+    def pin(self, backend, model):
+        choice = self.preferences().model_copy(update={backend: model})
+        self.save(choice)
+        self.selection = choice
+
+    def selected_model(self, legacy_model=""):
+        return self.settings(legacy_model)["model"]
 
     def vision_overrides(self, backend, legacy):
         return self.preferences().radxa_vision_overrides if backend == "radxa_ssh" else legacy
@@ -116,13 +129,21 @@ class ModelRoutes:
         )
 
     def provider(self, route):
-        if self.provider_override is not None:
+        self.resolve(route, explicit=True)
+        if self.provider_override is not None and route.backend_id == "lm_studio":
             return self.provider_override
-        if route.backend_id not in self.providers:
+        if route not in self.providers:
             port = self.ports[route.backend_id]
-            token = "BM_API_TOKEN" if route.backend_id == "radxa_ssh" else "LM_API_TOKEN"
-            self.providers[route.backend_id] = local_chat.LMStudioProvider(port=port, token_env=token)
-        return self.providers[route.backend_id]
+            if route.backend_id == "radxa_ssh":
+                async def before_request():
+                    await self.verify_listener(route)
+
+                current = local_chat.LMStudioProvider(port=port, token_env="BM_API_TOKEN",
+                                                     before_request=before_request)
+            else:
+                current = local_chat.LMStudioProvider(port=port, token_env="LM_API_TOKEN")
+            self.providers[route] = current
+        return self.providers[route]
 
     def resolve(self, requested, *, explicit=False):
         current = self.current()
@@ -135,39 +156,35 @@ class ModelRoutes:
             return
         self.revision = uuid4().hex
         self.catalog = None
-        current_provider = self.providers.get(route.backend_id)
+        current_provider = self.providers.pop(route, None)
         if current_provider is not None:
             current_provider.invalidate_vision()
 
-    async def verify_listener(self, route, *, images=False):
-        if route.backend_id != "radxa_ssh" or self.provider_override is not None:
+    async def verify_listener(self, route):
+        self.resolve(route, explicit=True)
+        if route.backend_id != "radxa_ssh":
             return
         from bm_ssh import probe_radxa_listener
 
         observed = await probe_radxa_listener()
         self.resolve(route, explicit=True)
         if observed.state == "unsupported":
-            if images:
-                raise RouteError("На этой платформе проверка SSH-подключения доступна только для текста.")
-            return
+            raise RouteError("На этой платформе не удалось безопасно проверить владельца порта Radxa.", status=503)
         if observed.state != "verified":
-            self.listener_observed = True
             self.listener_identity = None
             self.invalidate(route)
             if observed.state == "missing":
                 raise RouteError("Туннель Radxa недоступен. Проверь локальный порт 1235.", status=503)
             raise RouteError("Владелец порта Radxa не подтверждён как системный OpenSSH.", status=503)
-        if self.listener_observed and self.listener_identity != observed.identity:
+        if self.listener_identity is not None and self.listener_identity != observed.identity:
             self.listener_identity = observed.identity
             self.invalidate(route)
             raise RouteError("SSH-туннель изменился. Обнови список моделей и повтори проверку зрения.")
-        self.listener_observed = True
         self.listener_identity = observed.identity
 
-    async def models(self, route, *, refresh=False):
+    async def models(self, route, *, refresh=False, legacy_model=""):
         async with self.listing:
             self.resolve(route, explicit=True)
-            await self.verify_listener(route)
             if refresh or self.catalog is None or self.catalog_until <= monotonic():
                 try:
                     models = await self.provider(route).models()
@@ -177,10 +194,21 @@ class ModelRoutes:
                 self.resolve(route, explicit=True)
                 self.catalog = tuple(models)
                 self.catalog_until = monotonic() + 30
+            if self.catalog and not self.selected_model():
+                initial = legacy_model or self.catalog[0]
+                if initial:
+                    self.pin(route.backend_id, initial)
             return list(self.catalog)
 
-    async def admit(self, route, model):
+    def assert_model(self, route, model, legacy_model=""):
         self.resolve(route, explicit=True)
-        if model not in await self.models(route):
+        chosen = self.selected_model(legacy_model)
+        if chosen and model != chosen:
+            raise RouteError("Выбранная модель изменилась. Проверь адресата и повтори отправку.")
+
+    async def admit(self, route, model, legacy_model=""):
+        self.assert_model(route, model, legacy_model)
+        catalog = await self.models(route, legacy_model=legacy_model)
+        self.assert_model(route, model, legacy_model)
+        if model not in catalog:
             raise RouteError("Выбранная модель отсутствует на этом сервере.")
-        self.resolve(route, explicit=True)

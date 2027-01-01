@@ -6,7 +6,7 @@ import json
 import os
 import re
 from collections.abc import AsyncGenerator
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from typing import Literal, Protocol, TypedDict
 
 import httpx
@@ -49,6 +49,7 @@ class StreamEvent(TypedDict, total=False):
     delta: str
     done: bool
     error: str
+    incomplete: bool
 
 
 class ModelProvider(Protocol):
@@ -77,6 +78,8 @@ def _token_environment(port):
 
 
 def llm(timeout):
+    if PORT == RADXA_PORT:
+        raise ValueError("Для подключения Radxa нужен маршрут с проверкой владельца порта.")
     return _loopback_client(timeout, PORT, _token_environment(PORT))
 
 
@@ -146,23 +149,30 @@ def _observed_colors(choice):
 
 
 class LMStudioProvider:
-    def __init__(self, *, port: int | None = None, token_env: TokenEnvironment | None = None):
+    def __init__(self, *, port: int | None = None, token_env: TokenEnvironment | None = None,
+                 before_request=None):
         self.port = PORT if port is None else port
         _validate_port(self.port)
         expected_token = _token_environment(self.port)
         self.token_env = token_env if token_env is not None else expected_token
-        if self.token_env not in ("LM_API_TOKEN", "BM_API_TOKEN") or (
-                self.port in (LM_STUDIO_PORT, RADXA_PORT) and self.token_env != expected_token):
+        if self.token_env != expected_token:
             raise ValueError("Токен не подходит выбранному локальному профилю.")
         self._legacy = port is None and token_env is None
+        self._before_request = before_request
         self._declared: dict[str, Vision] | None = None
         self._observed: dict[str, Vision] = {}
         self._vision_checks: dict[str, object] = {}
 
-    def _client(self, timeout):
-        if self._legacy:
-            return llm(timeout)
-        return _loopback_client(timeout, self.port, self.token_env)
+    @asynccontextmanager
+    async def _client(self, timeout):
+        if self.port == RADXA_PORT:
+            if self._before_request is None:
+                raise ModelError("Подключение Radxa требует проверки владельца порта.")
+            await self._before_request()
+        client = (llm(timeout) if self._legacy and self.port != RADXA_PORT
+                  else _loopback_client(timeout, self.port, self.token_env))
+        async with client:
+            yield client
 
     def _reason(self, error):
         return reason(error, self.port, self.token_env)
@@ -206,11 +216,6 @@ class LMStudioProvider:
         return self._observed.get(model, "unknown")
 
     async def declared_vision(self, model):
-        if self._declared is None:
-            try:
-                await self.models()
-            except ModelError:
-                return "unknown"
         return (self._declared or {}).get(model, "unknown")
 
     async def verify_vision(self, model):
@@ -224,15 +229,15 @@ class LMStudioProvider:
         orders = (("red", "blue"), ("blue", "red"))
         matched = True
         try:
-            async with self._client(45) as client:
-                for order in orders:
-                    messages = with_images([{"role": "user", "content": question}], [_probe_image(*order)])
-                    payload = {"model": model, "messages": messages, "stream": False, "max_tokens": 32}
+            for order in orders:
+                messages = with_images([{"role": "user", "content": question}], [_probe_image(*order)])
+                payload = {"model": model, "messages": messages, "stream": False, "max_tokens": 32}
+                async with self._client(45) as client:
                     response = await client.post("chat/completions", json=payload)
-                    if self._vision_checks.get(model) is not attempt:
-                        return "unknown"
-                    choice = response.raise_for_status().json()["choices"][0]
-                    matched = (_observed_colors(choice) == order) and matched
+                if self._vision_checks.get(model) is not attempt:
+                    return "unknown"
+                choice = response.raise_for_status().json()["choices"][0]
+                matched = (_observed_colors(choice) == order) and matched
             if self._vision_checks.get(model) is not attempt:
                 return "unknown"
             self._observed[model] = "supported" if matched else "unsupported"
@@ -276,6 +281,9 @@ class LMStudioProvider:
                         if finish == "stop":
                             finished = True
                             break
+                        if finish == "length":
+                            yield StreamEvent(error=STREAM_FAILURES[finish], incomplete=True)
+                            return
                         if finish is not None:
                             raise ModelError(STREAM_FAILURES.get(finish, "Сервер завершил ответ с неизвестным статусом."))
         except (ModelError, httpx.HTTPError, ValueError, IndexError, KeyError, TypeError, AttributeError) as error:

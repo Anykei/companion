@@ -22,6 +22,7 @@ const state = () => chats.get(person.id);
 let person, cast, busy = false, reading = false, running = null;
 const thread = $("thread"), question = $("question"), model = $("models");
 let selectedModel = "";
+let modelRoute;
 const newThread = () => ({
   log: [], draft: "", files: [], threadId: crypto.randomUUID(), mode: "chat", scenario: "",
   relatedAnswerId: null, coolerAnswerId: null, coolerLeft: 0, sendAsIs: false, compare: false, discussChoice: false,
@@ -111,7 +112,7 @@ function avatar(item) {
 function toggle() {
   const editorBusy = Boolean(personaEditor?.working || emotionEditor?.working);
   const locked = Boolean(running) || reading || saving || editorBusy;
-  $("attach").disabled = locked || state().files.length >= 2;
+  $("attach").disabled = locked || modelRoute?.backend_id === "radxa_ssh" || state().files.length >= 2;
   $("clear").disabled = locked || !(state().log.length || state().files.length || question.value);
   $("reload").disabled = busy || locked;
   model.disabled = busy || locked || !Array.from(model.options).some(option => option.value && !option.disabled);
@@ -215,7 +216,6 @@ function choose(next) {
 async function loadModels() {
   busy = true;
   toggle();
-  const old = selectedModel;
   $("status").classList.remove("ready");
   $("status").textContent = "LM Studio";
   model.replaceChildren(new Option("Поиск модели…", ""));
@@ -223,14 +223,17 @@ async function loadModels() {
     const r = await fetch("/api/models");
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || "Сервер недоступен.");
+    modelRoute = data.route;
+    if (modelRoute) selectedModel = data.model;
+    if (modelRoute?.backend_id === "radxa_ssh") $("status").textContent = "Radxa";
     if (!data.models.length) throw new Error("Список моделей пуст. Загрузи модель в LM Studio и обнови список.");
     model.replaceChildren(...data.models.map(n => new Option(n,n)));
-    if (old && !data.models.includes(old)) {
+    if (selectedModel && !data.models.includes(selectedModel)) {
       model.prepend(new Option("Выбранная модель недоступна", "", true, true));
       notice("Выбранная модель недоступна. Выбери модель в списке или восстанови подключение.");
       return;
     }
-    selectedModel = old || data.models[0];
+    selectedModel ||= data.models[0];
     model.value = selectedModel;
     $("status").classList.add("ready");
     notice();
@@ -239,9 +242,23 @@ async function loadModels() {
     notice(e.message + " Нажми «Обновить список моделей» вверху.");
   } finally {busy = false; toggle();}
 }
-model.addEventListener("change", () => {
+model.addEventListener("change", async () => {
   if (!model.value) return;
-  selectedModel = model.value;
+  if (!modelRoute) {
+    selectedModel = model.value;
+  } else {
+    busy = true;
+    toggle();
+    try {
+      const selected = await jsonRequest("/api/models/selection", "PUT", {model: model.value, route: modelRoute});
+      selectedModel = selected.model;
+      modelRoute = selected.route;
+    } catch (error) {
+      model.value = selectedModel;
+      notice(error.message);
+      return;
+    } finally {busy = false; toggle();}
+  }
   notice();
 });
 function previews() {
@@ -263,6 +280,7 @@ function previews() {
 }
 async function add(files) {
   if (running || reading || draft || saving || !files.length) return;
+  if (modelRoute?.backend_id === "radxa_ssh") return notice("Для Radxa снимки можно проверить и отправить в настольном приложении.");
   if (files.length + state().files.length > 2) return notice("В один запрос можно вложить два снимка.");
   if (files.some(f => !["image/png","image/jpeg","image/webp"].includes(f.type) || f.size > 6 * 1024**2))
     return notice("Подходят PNG, JPEG и WebP до 6 МиБ каждый.");
@@ -405,21 +423,23 @@ async function submitMessage(sendAsIs = false) {
   if (!question.value.trim() || busy || running || reading || draft || saving) return;
   const chat = state();
   const destination = model.value;
+  const route = modelRoute;
   if (!destination && (selectedModel || chat.files.length)) {
     notice("Выбранная модель недоступна. Черновик и вложения сохранены.");
     return;
   }
   const who = person;
   const requestId = crypto.randomUUID();
-  const user = {role:"user", content:question.value.trim(), n:chat.files.length, model:destination};
-  const messages = chat.log.filter(m => !m.stopped && !m.local && m.model === destination).slice(-12)
+  const modelKey = route ? JSON.stringify([route.endpoint, destination, route.connection_revision]) : destination;
+  const user = {role:"user", content:question.value.trim(), n:chat.files.length, model:destination, modelKey};
+  const messages = chat.log.filter(m => !m.stopped && !m.local && m.modelKey === modelKey).slice(-12)
     .concat(user).map(m => ({role:m.role, content:m.content.slice(0,32000)}));
   const images = [...chat.files];
-  const answer = {role:"assistant", content:"", model:destination};
+  const answer = {role:"assistant", content:"", model:destination, modelKey};
   const controller = new AbortController();
   const started = performance.now();
   let first = 0;
-  let local = false, complete = false, localNotice = "", matchReported = false;
+  let local = false, complete = false, incomplete = false, localNotice = "", matchReported = false;
   const seconds = t => ((t - started) / 1000).toFixed(2).replace(".", ",") + " с";
   running = controller;
   beginAvatarTurn(requestId, chat.compare || chat.scenario === "compare");
@@ -436,7 +456,7 @@ async function submitMessage(sendAsIs = false) {
     const res = await fetch("/api/chat", {
       method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({
-        character: who.id, model: destination, messages, images, images_confirmed: images.length > 0, request_id: requestId,
+        character: who.id, model: destination, route, messages, images, images_confirmed: images.length > 0, request_id: requestId,
         thread_id: chat.threadId, mode: chat.mode, scenario: chat.scenario || undefined, related_answer_id: chat.relatedAnswerId,
         match_id: chat.match?.id, discuss_choice: !sendAsIs && chat.discussChoice,
         send_as_is: sendAsIs, compare_shortcut: !sendAsIs && chat.compare && user.content === comparePrompt
@@ -450,7 +470,10 @@ async function submitMessage(sendAsIs = false) {
       if (!line.trim() || controller.signal.aborted) return;
       const event = JSON.parse(line);
       if (event.request_id && event.request_id !== requestId) return;
-      if (event.error) throw new Error(event.error);
+      if (event.error) {
+        incomplete = event.incomplete === true;
+        throw new Error(event.error);
+      }
       if (event.policy || event.mood || Object.hasOwn(event, "match") || Number.isInteger(event.cooler_left)) {
         chat.policyRequest++;
         applyChatPresentation(who.id, event);
@@ -523,6 +546,10 @@ async function submitMessage(sendAsIs = false) {
     chat.files = images;
     notice(controller.signal.aborted ? "Ответ остановлен." : error.message);
     render();
+    if (incomplete && answer.content) {
+      displayMessage(user);
+      displayMessage(answer);
+    }
   } finally {
     endAvatarTurn(requestId, "cancelled");
     running = null;
