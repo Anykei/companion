@@ -19,6 +19,10 @@ type Playback = { id: string; stamp: Stamp; render(time: number): EdgeDrawing | 
 export type EdgeConfirmation = { status: 'candidate'; id: string; point: ScreenPoint } | { status: 'none' | 'lost' };
 type EdgePlan = NonNullable<ReturnType<typeof edgeClips>>;
 type Envelope = { left: number; right: number; above: number; below: number };
+type PreviewRequest = {
+  view: AtelierView; look: string; shown: Silhouette; stamp: Stamp;
+  dragId: string; origin: ScreenPoint; pointer: ScreenPoint;
+};
 
 function extendEnvelope(envelope: Envelope, view: AtelierView, clip: AtelierClip, scale: number,
   handoff?: { time: number; offset: [number, number] }) {
@@ -79,6 +83,9 @@ export function useOverlayEdge(changed: () => void) {
   let previewSerial = 0;
   let lastPreview = -Infinity;
   let previewBusy = false;
+  let previewTimer: ReturnType<typeof setTimeout> | undefined;
+  let queuedPreview: PreviewRequest | undefined;
+  let previewDragId: string | undefined;
 
   onMounted(() => {
     void capability();
@@ -97,10 +104,16 @@ export function useOverlayEdge(changed: () => void) {
     return allowed;
   }
 
-  function clearPreview() {
+  function clearPreview(dismiss = true) {
+    const dragId = previewDragId;
     previewSerial++;
+    previewDragId = undefined;
+    queuedPreview = undefined;
+    clearTimeout(previewTimer);
+    previewTimer = undefined;
     previewPoint.value = undefined;
     lastPreview = -Infinity;
+    if (dismiss && dragId) void invoke('dismiss_overlay_edge_preview', { dragId }).catch(() => undefined);
   }
 
   function sameStamp(a: Stamp, b: Stamp) {
@@ -142,22 +155,41 @@ export function useOverlayEdge(changed: () => void) {
       .catch(() => unavailable);
   }
 
-  async function preview(view: AtelierView, look: string, shown: Silhouette, stamp: Stamp, dragId: string, origin?: ScreenPoint) {
-    const time = sceneNow();
-    if (previewBusy || time - lastPreview < 60) return;
-    lastPreview = time;
-    const serial = ++previewSerial;
+  function flushPreview() {
+    if (!queuedPreview || previewBusy || previewTimer !== undefined || closed) return;
+    const delay = 60 - (sceneNow() - lastPreview);
+    if (delay > 0) {
+      previewTimer = setTimeout(() => {
+        previewTimer = undefined;
+        flushPreview();
+      }, Math.ceil(delay));
+      return;
+    }
+    const request = queuedPreview;
+    queuedPreview = undefined;
+    const serial = previewSerial;
     previewBusy = true;
-    try {
-      const selected = await resolve(view, look, shown, stamp, dragId, origin, false);
+    lastPreview = sceneNow();
+    const { view, look, shown, stamp, dragId, origin, pointer } = request;
+    void resolve(view, look, shown, stamp, dragId, origin, false, pointer).then(selected => {
       if (previewSerial === serial) previewPoint.value = selected.status === 'candidate' ? selected.point : undefined;
-    } finally { previewBusy = false; }
+    }).finally(() => {
+      previewBusy = false;
+      flushPreview();
+    });
+  }
+
+  function preview(request: PreviewRequest) {
+    if (previewDragId && previewDragId !== request.dragId) clearPreview();
+    previewDragId = request.dragId;
+    queuedPreview = request;
+    flushPreview();
   }
 
   function confirm(view: AtelierView, look: string, shown: Silhouette, stamp: Stamp, dragId: string, origin: ScreenPoint,
     pointer?: ScreenPoint) {
     const selection = resolve(view, look, shown, stamp, dragId, origin, true, pointer);
-    clearPreview();
+    clearPreview(false);
     return selection;
   }
 

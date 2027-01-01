@@ -37,7 +37,7 @@ def target_window(user, name, existing):
     return windows.pop() if len(windows) == 1 else None
 
 
-def main(kind):
+def main(kind, marker_class=None):
     user = ctypes.WinDLL("user32", use_last_error=True)
     dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
     hwnd, number, boolean = wintypes.HWND, wintypes.DWORD, wintypes.BOOL
@@ -60,9 +60,94 @@ def main(kind):
     minimized = api(user, "IsIconic", [hwnd], boolean)
     visible = api(user, "IsWindowVisible", [hwnd], boolean)
     owner_of = api(user, "GetWindowThreadProcessId", [hwnd, ctypes.POINTER(number)], number)
+    if marker_class:
+        get_class = api(user, "GetClassNameW", [hwnd, wintypes.LPWSTR, ctypes.c_int], ctypes.c_int)
+        point = wintypes.POINT
+        at_point = api(user, "WindowFromPoint", [point], hwnd)
+        get_cursor = api(user, "GetCursorPos", [ctypes.POINTER(point)], boolean)
+        key_state = api(user, "GetAsyncKeyState", [ctypes.c_int], ctypes.c_short)
+        set_cursor = api(user, "SetCursorPos", [ctypes.c_int, ctypes.c_int], boolean)
+        mouse = api(user, "mouse_event", [number, number, number, number, wintypes.WPARAM], None)
+        create = api(user, "CreateWindowExW", [number, wintypes.LPCWSTR, wintypes.LPCWSTR, number,
+                     ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, hwnd, hwnd, hwnd,
+                     ctypes.c_void_p], hwnd)
+        destroy = api(user, "DestroyWindow", [hwnd], boolean)
+        peek = api(user, "PeekMessageW", [ctypes.POINTER(wintypes.MSG), hwnd, number, number, number], boolean)
+        dispatch = api(user, "DispatchMessageW", [ctypes.POINTER(wintypes.MSG)], wintypes.LPARAM)
+        get_dc = api(user, "GetDC", [hwnd], wintypes.HDC)
+        release_dc = api(user, "ReleaseDC", [hwnd, wintypes.HDC], ctypes.c_int)
+        gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+        pixel = api(gdi, "GetPixel", [wintypes.HDC, ctypes.c_int, ctypes.c_int], number)
+    focus_fixture = None
 
     def coords(area):
         return [area.left, area.top, area.right, area.bottom]
+
+    def pump_messages():
+        message = wintypes.MSG()
+        while peek(ctypes.byref(message), None, 0, 0, 1):
+            dispatch(ctypes.byref(message))
+
+    def activate(window):
+        check(set_pos(window, hwnd(-1), 0, 0, 0, 0, 0x0053), "Could not raise the owned focus fixture.")
+        focus(window)
+        pump_messages()
+        time.sleep(0.12)
+        if foreground() == window:
+            return
+        bounds = wintypes.RECT()
+        check(rect(window, ctypes.byref(bounds)), "Could not read the owned focus fixture bounds.")
+        choices = [point(bounds.left + (bounds.right - bounds.left) * x // 5,
+                         bounds.top + (bounds.bottom - bounds.top) * y // 5)
+                   for y in (3, 2, 4) for x in (2, 3, 1, 4)]
+        old = point()
+        check(get_cursor(ctypes.byref(old)), "Could not save pointer position.")
+        try:
+            for click in choices:
+                if ancestor(at_point(click), 2) != window or not set_cursor(click.x, click.y):
+                    continue
+                pump_messages()
+                actual = point()
+                if (get_cursor(ctypes.byref(actual)) and (actual.x, actual.y) == (click.x, click.y)
+                        and ancestor(at_point(actual), 2) == window):
+                    mouse(0x0002, 0, 0, 0, 0)
+                    mouse(0x0004, 0, 0, 0, 0)
+                    break
+            deadline = time.monotonic() + 0.20
+            while time.monotonic() < deadline and foreground() != window:
+                pump_messages()
+                time.sleep(0.01)
+        finally:
+            set_cursor(old.x, old.y)
+
+    def markers(pid):
+        results = []
+        for candidate in visible_windows(user):
+            owner, label = number(), ctypes.create_unicode_buffer(256)
+            owner_of(candidate, ctypes.byref(owner))
+            if owner.value != pid or not visible(candidate):
+                continue
+            if not get_class(candidate, label, len(label)) or label.value != marker_class:
+                continue
+            bounds = wintypes.RECT()
+            check(rect(candidate, ctypes.byref(bounds)), "The visible marker has no screen bounds.")
+            cloak = number()
+            frame_bounds(candidate, 14, ctypes.byref(cloak), ctypes.sizeof(cloak))
+            center = point((bounds.left + bounds.right) // 2, (bounds.top + bounds.bottom) // 2)
+            dc = get_dc(None)
+            check(dc, "Could not inspect the marker center pixel.")
+            try:
+                rgb = pixel(dc, center.x, center.y)
+            finally:
+                release_dc(None, dc)
+            check(rgb != 0xFFFFFFFF, "Could not read the marker center pixel.")
+            style = window_style(candidate, -20)
+            results.append({"bounds": coords(bounds), "cloaked": bool(cloak.value),
+                            "click_through": bool(style & 0x20), "no_activate": bool(style & 0x08000000),
+                            "hit_marker": ancestor(at_point(center), 2) == candidate,
+                            "foreground": foreground() == candidate,
+                            "pixel": [(rgb >> shift) & 255 for shift in (0, 8, 16)]})
+        return results
 
     def dwm_rect(window, kind):
         area = wintypes.RECT()
@@ -135,8 +220,13 @@ def main(kind):
                     show(window, 9)
                     enlarged = request["scale"] >= 2
                     bottom_margin = 230 if enlarged else 95
-                    left = work.left + round(80 * scale) if enlarged else work.right - width - round(30 * scale)
-                    check(set_pos(window, None, left,
+                    if marker_class:
+                        left = work.left + round((work.right - work.left) * .16)
+                    else:
+                        left = work.left + round(80 * scale) if enlarged else work.right - width - round(30 * scale)
+                    # Keep the temporary test window reachable on a desktop with other overlays open.
+                    z_order = hwnd(-1) if marker_class else None
+                    check(set_pos(window, z_order, left,
                                   work.bottom - height - round(bottom_margin * scale), width, height, 0x0040),
                           "Could not place the test window.")
                     if kind == "edge":
@@ -144,6 +234,23 @@ def main(kind):
                     focus(window)
                 elif action == "minimize":
                     show(window, 6)
+                elif action == "focus_other" and marker_class:
+                    if not focus_fixture:
+                        info = MonitorInfo(ctypes.sizeof(MonitorInfo))
+                        check(monitor_info(monitor_for(window, 2), ctypes.byref(info)), "No working monitor.")
+                        work = info.work
+                        width, height = round(220 * window_dpi(window) / 96), round(100 * window_dpi(window) / 96)
+                        target = wintypes.RECT()
+                        check(rect(window, ctypes.byref(target)), "The edge target has no bounds.")
+                        focus_fixture = create(0, "BUTTON", "Companion Lab isolated focus fixture", 0x00CF0000,
+                                               work.left + 25, max(work.top + 25, target.top - height - 220), width, height,
+                                               None, None, None, None)
+                        check(focus_fixture, "Could not create the isolated focus fixture.")
+                        check(set_pos(focus_fixture, hwnd(-1), 0, 0, 0, 0, 0x0053),
+                              "Could not show the isolated focus fixture.")
+                    activate(focus_fixture)
+                elif action == "focus_target" and marker_class:
+                    activate(window)
                 elif action == "move":
                     area = wintypes.RECT()
                     check(rect(window, ctypes.byref(area)), "Test window has no bounds.")
@@ -158,6 +265,14 @@ def main(kind):
                 check(screen(overlay, ctypes.byref(origin)), "Overlay has no screen origin.")
                 state = {"edge": coords(edge), "origin": [origin.x, origin.y], "scale": window_dpi(overlay) / 96,
                          "focused": foreground() == window}
+                if marker_class:
+                    state["markers"] = markers(app_pid)
+                    state["pointer_held"] = bool(key_state(1) & 0x8000)
+                    state["other_focused"] = bool(focus_fixture and foreground() == focus_fixture)
+                    if focus_fixture:
+                        bounds = wintypes.RECT()
+                        check(rect(focus_fixture, ctypes.byref(bounds)), "The focus fixture lost its bounds.")
+                        state["other_bounds"] = coords(bounds)
                 if action == "probe":
                     raw = wintypes.RECT()
                     rect(window, ctypes.byref(raw))
@@ -186,11 +301,13 @@ def main(kind):
                                       "extended_style": hex(window_style(window, -20) & 0xFFFFFFFF)}
                 print(json.dumps(state), flush=True)
         finally:
+            if focus_fixture:
+                destroy(focus_fixture)
             if target_window(user, name, existing) == window:
                 post(window, 0x0010, 0, 0)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or sys.argv[1] not in {"notepad", "explorer", "edge"}:
+    if len(sys.argv) not in {2, 3} or sys.argv[1] not in {"notepad", "explorer", "edge"}:
         raise SystemExit("Use notepad, explorer or edge.")
-    main(sys.argv[1])
+    main(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else None)

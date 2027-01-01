@@ -6,7 +6,8 @@
     "core:event:allow-listen", "core:event:allow-unlisten",
     "allow-overlay-snapshot", "allow-overlay-ready", "allow-get-overlay-space", "allow-present-utterance-anchor",
     "allow-set-cursor-attention", "allow-report-desktop-life",
-    "allow-edge-fixture-available", "allow-preview-overlay-edge", "allow-attach-overlay-edge", "allow-present-overlay-edge", "allow-detach-overlay-edge",
+    "allow-edge-fixture-available", "allow-preview-overlay-edge", "allow-dismiss-overlay-edge-preview",
+    "allow-attach-overlay-edge", "allow-present-overlay-edge", "allow-detach-overlay-edge",
     "allow-begin-overlay-motion", "allow-present-overlay-frame", "allow-end-overlay-motion",
     "allow-restore-overlay-home", "allow-walk-overlay-menu", "allow-walk-overlay-actions",
     "allow-walk-overlay-profile"

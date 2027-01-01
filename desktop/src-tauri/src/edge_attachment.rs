@@ -66,6 +66,21 @@ pub(super) struct FixtureEdge {
     pub top: f64,
 }
 
+pub(super) enum SupportSample {
+    Clear(FixtureEdge),
+    Obscured,
+    Lost,
+}
+
+impl SupportSample {
+    fn clear(self) -> Option<FixtureEdge> {
+        match self {
+            Self::Clear(target) => Some(target),
+            Self::Obscured | Self::Lost => None,
+        }
+    }
+}
+
 impl FixtureEdge {
     fn safe_at(self, x: f64) -> bool {
         x.is_finite() && self.top.is_finite() && (self.left..=self.right).contains(&x)
@@ -140,6 +155,7 @@ pub(super) struct Lease {
     grip: Point,
     envelope: Envelope,
     support: Option<Point>,
+    obscured: bool,
     last_frame: Option<u64>,
     accepted_at: Instant,
 }
@@ -182,6 +198,7 @@ impl Lease {
                 grip,
                 envelope,
                 support: None,
+                obscured: false,
                 last_frame: None,
                 accepted_at: Instant::now(),
             },
@@ -214,6 +231,22 @@ impl Lease {
         }
         self.target = next;
         true
+    }
+
+    fn observe(&mut self, sample: SupportSample) -> bool {
+        match sample {
+            SupportSample::Clear(target) => {
+                self.obscured = false;
+                self.follow(target)
+            }
+            // Foreground activation can briefly reorder windows. Keep the existing support
+            // through one probe without moving it through an obstructed corridor.
+            SupportSample::Obscured if self.support.is_some() && !self.obscured => {
+                self.obscured = true;
+                true
+            }
+            SupportSample::Obscured | SupportSample::Lost => false,
+        }
     }
 
     pub(super) fn present(
@@ -253,7 +286,7 @@ impl Lease {
 fn select(
     window: &WebviewWindow,
     contact: Point,
-    previous: Option<FixtureEdge>,
+    previous: Option<(FixtureEdge, Point)>,
     envelope: Envelope,
     pointer: Option<Point>,
 ) -> Option<(FixtureEdge, Point)> {
@@ -264,7 +297,7 @@ fn select(
 fn select(
     _: &WebviewWindow,
     _: Point,
-    _: Option<FixtureEdge>,
+    _: Option<(FixtureEdge, Point)>,
     _: Envelope,
     _: Option<Point>,
 ) -> Option<(FixtureEdge, Point)> {
@@ -277,13 +310,13 @@ fn sample(
     target: FixtureEdge,
     contact: Point,
     envelope: Envelope,
-) -> Option<FixtureEdge> {
+) -> SupportSample {
     native::follow(window, target, contact, envelope)
 }
 
 #[cfg(not(windows))]
-fn sample(_: &WebviewWindow, _: FixtureEdge, _: Point, _: Envelope) -> Option<FixtureEdge> {
-    None
+fn sample(_: &WebviewWindow, _: FixtureEdge, _: Point, _: Envelope) -> SupportSample {
+    SupportSample::Lost
 }
 
 #[tauri::command]
@@ -410,19 +443,47 @@ pub(super) async fn preview_overlay_edge(
     pointer: Option<Point>,
     confirm: bool,
 ) -> Result<PreviewResult, String> {
+    if window.label() != "overlay" {
+        return Ok(PreviewResult::None);
+    }
+    let desktop = window.state::<Desktop>();
+    let _guard = desktop.edge.serial.lock().await;
+    let result = resolve_preview(
+        &window, stamp, drag_id, seat, hold, envelope, origin, pointer, confirm,
+    );
+    match &result {
+        Ok(PreviewResult::Candidate { point, .. }) if !confirm => {
+            desktop.edge_marker.show(&window, *point);
+            desktop.edge.changed.notify_one();
+        }
+        _ => desktop.edge_marker.hide(&window),
+    }
+    result
+}
+
+fn resolve_preview(
+    window: &WebviewWindow,
+    stamp: Stamp,
+    drag_id: String,
+    seat: Point,
+    hold: Point,
+    envelope: Envelope,
+    origin: Option<Point>,
+    pointer: Option<Point>,
+    confirm: bool,
+) -> Result<PreviewResult, String> {
     if !edge_fixture_available(window.clone()) || !envelope.valid() {
         return Ok(PreviewResult::None);
     }
     let app = window.app_handle();
     let desktop = app.state::<Desktop>();
-    let _guard = desktop.edge.serial.lock().await;
     if game_session::blocks_desktop_initiative(app)
         || desktop.capture.is_running()
         || !window.is_visible().unwrap_or(false)
     {
         return Ok(PreviewResult::Lost);
     }
-    let (position, bounds) = walk::edge_window(&window)?;
+    let (position, bounds) = walk::edge_window(window)?;
     let origin = origin.unwrap_or(position);
     if !bounds.anchor(seat) || !bounds.anchor(hold) || !bounds.origin(origin) {
         return Ok(PreviewResult::None);
@@ -450,15 +511,15 @@ pub(super) async fn preview_overlay_edge(
     }
     let seat = origin.add(seat);
     let selected = select(
-        &window,
+        window,
         seat,
-        previous.as_ref().map(|value| value.target),
+        previous.as_ref().map(|value| (value.target, value.contact)),
         envelope,
         pointer,
     )
     .filter(|&(_, contact)| bounds.origin(contact.subtract(hold)));
     if let Some(old) = &previous
-        && near(&window, old.contact, seat, pointer)
+        && near(window, old.contact, seat, pointer)
         && selected.is_none_or(|(target, _)| {
             target.identity != old.target.identity || target.token != old.target.token
         })
@@ -496,10 +557,24 @@ pub(super) async fn preview_overlay_edge(
         accepted_at: Instant::now(),
         confirmed: confirm,
     });
-    Ok(PreviewResult::Candidate {
-        id,
-        point: contact.subtract(position),
-    })
+    Ok(PreviewResult::Candidate { id, point: contact })
+}
+
+#[tauri::command]
+pub(super) async fn dismiss_overlay_edge_preview(window: WebviewWindow, drag_id: String) {
+    if window.label() != "overlay" {
+        return;
+    }
+    let desktop = window.state::<Desktop>();
+    let _guard = desktop.edge.serial.lock().await;
+    let mut preview = desktop.edge.preview.lock().unwrap();
+    if preview
+        .as_ref()
+        .is_some_and(|candidate| candidate.drag_id == drag_id)
+    {
+        *preview = None;
+        desktop.edge_marker.hide(&window);
+    }
 }
 
 #[tauri::command]
@@ -555,7 +630,7 @@ pub(super) async fn attach_overlay_edge(
     let Some(preview) = preview else {
         return Ok(None);
     };
-    let Some(target) = sample(&window, preview.target, preview.contact, envelope) else {
+    let Some(target) = sample(&window, preview.target, preview.contact, envelope).clear() else {
         return Ok(None);
     };
     let contact = Point {
@@ -619,7 +694,7 @@ pub(super) async fn present_overlay_edge(
             .clone();
         if candidate.last_frame.is_none() {
             let contact = candidate.contact();
-            let target = sample(&window, candidate.target, contact, candidate.envelope)?;
+            let target = sample(&window, candidate.target, contact, candidate.envelope).clear()?;
             if !candidate.follow(target) {
                 return None;
             }
@@ -633,8 +708,9 @@ pub(super) async fn present_overlay_edge(
             return None;
         }
         let stamp = candidate.stamp;
+        let destination = if candidate.obscured { position } else { origin };
         state.edge = Some(candidate);
-        Some((position, origin, stamp))
+        Some((position, destination, stamp))
     });
     let Some((position, origin, stamp)) = placement else {
         revoke(&window, &id, true, true).await;
@@ -671,7 +747,14 @@ pub(super) async fn run(app: AppHandle) {
     let desktop = app.state::<Desktop>();
     loop {
         let changed = desktop.edge.changed.notified();
-        let active = desktop.window.lock().unwrap().edge.is_some();
+        let previewing = desktop
+            .edge
+            .preview
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|candidate| !candidate.confirmed);
+        let active = previewing || desktop.window.lock().unwrap().edge.is_some();
         tokio::select! {
             _ = desktop.shutdown.cancelled() => break,
             _ = changed => continue,
@@ -685,6 +768,21 @@ pub(super) async fn run(app: AppHandle) {
             && !desktop.capture.is_running()
             && window.is_visible().unwrap_or(false)
             && walk::edge_window(&window).is_ok();
+        if previewing {
+            let mut preview = desktop.edge.preview.lock().unwrap();
+            if preview.as_ref().is_some_and(|candidate| {
+                if candidate.confirmed {
+                    return false;
+                }
+                let state = desktop.window.lock().unwrap();
+                !eligible
+                    || !can_attach(&state, candidate.stamp)
+                    || state.walk.edge_drag_origin(&candidate.drag_id).is_none()
+            }) {
+                *preview = None;
+                desktop.edge_marker.hide(&window);
+            }
+        }
         let target = desktop
             .window
             .lock()
@@ -694,7 +792,9 @@ pub(super) async fn run(app: AppHandle) {
             .map(|lease| (lease.target, lease.contact(), lease.envelope));
         let next = target
             .filter(|_| eligible)
-            .and_then(|(target, contact, envelope)| sample(&window, target, contact, envelope));
+            .map_or(SupportSample::Lost, |(target, contact, envelope)| {
+                sample(&window, target, contact, envelope)
+            });
         let (id, stamp, goal, lost) = {
             let mut state = desktop.window.lock().unwrap();
             let Some(lease) = state.edge.as_ref() else {
@@ -704,12 +804,16 @@ pub(super) async fn run(app: AppHandle) {
             let stamp = lease.stamp;
             if !lease.waiting_for_first_frame()
                 && current(&state, lease.stamp)
-                && next.is_some_and(|sample| state.edge.as_mut().unwrap().follow(sample))
+                && state.edge.as_mut().unwrap().observe(next)
             {
                 (
                     id,
                     stamp,
-                    state.edge.as_ref().and_then(Lease::settled_origin),
+                    state
+                        .edge
+                        .as_ref()
+                        .filter(|lease| !lease.obscured)
+                        .and_then(Lease::settled_origin),
                     false,
                 )
             } else {
@@ -806,6 +910,53 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn a_single_obscured_probe_holds_the_same_support_without_moving() {
+        let (mut lease, _) = Lease::begin(
+            "first".into(),
+            STAMP,
+            TARGET,
+            CONTACT,
+            POINT.add(GRIP),
+            RETURN,
+            Envelope::default(),
+        )
+        .unwrap();
+        assert!(
+            !lease.observe(SupportSample::Obscured),
+            "An unseated handoff must stay clear."
+        );
+        lease.present(1, Support::Seat, SEAT).unwrap();
+        let original = lease.contact();
+        assert!(lease.observe(SupportSample::Obscured));
+        assert_eq!(lease.contact(), original);
+        assert!(lease.obscured);
+        assert!(lease.observe(SupportSample::Clear(TARGET)));
+        assert!(!lease.obscured);
+        assert!(lease.observe(SupportSample::Obscured));
+        assert!(!lease.observe(SupportSample::Obscured));
+    }
+
+    #[test]
+    fn a_lost_or_replaced_window_is_rejected_without_grace() {
+        let (mut lease, _) = Lease::begin(
+            "first".into(),
+            STAMP,
+            TARGET,
+            CONTACT,
+            POINT.add(GRIP),
+            RETURN,
+            Envelope::default(),
+        )
+        .unwrap();
+        lease.present(1, Support::Seat, SEAT).unwrap();
+        assert!(!lease.observe(SupportSample::Lost));
+        assert!(!lease.observe(SupportSample::Clear(FixtureEdge {
+            token: TARGET.token + 1,
+            ..TARGET
+        })));
     }
 
     #[test]

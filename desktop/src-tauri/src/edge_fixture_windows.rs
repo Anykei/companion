@@ -1,4 +1,4 @@
-use super::{Envelope, FixtureEdge, Point, WindowIdentity};
+use super::{Envelope, FixtureEdge, Point, SupportSample, WindowIdentity};
 use std::mem::size_of;
 use tauri::WebviewWindow;
 use windows::{
@@ -299,7 +299,11 @@ impl Probe<'_> {
         };
         let mut available = vec![(left.max(work.left), right.min(work.right))];
         for &(hwnd, window) in self.above {
-            if hwnd == display.overlay || window.bottom <= top || window.top >= bottom {
+            if hwnd == display.overlay
+                || super::super::edge_marker::is_marker(hwnd)
+                || window.bottom <= top
+                || window.top >= bottom
+            {
                 continue;
             }
             available = subtract_occupied(available, (window.left, window.right));
@@ -339,10 +343,25 @@ fn nearest(edges: &[FixtureEdge], position: Point, distance: f64) -> Option<(Fix
     })
 }
 
+fn stabilize_contact(
+    pointer: Option<(FixtureEdge, Point)>,
+    seat: Option<(FixtureEdge, Point)>,
+    previous: Option<Point>,
+) -> Option<(FixtureEdge, Point)> {
+    match (pointer, seat, previous) {
+        (Some(pointer), Some(seat), Some(previous))
+            if previous.distance(seat.1) < previous.distance(pointer.1) =>
+        {
+            Some(seat)
+        }
+        (pointer, seat, _) => pointer.or(seat),
+    }
+}
+
 pub(super) fn select(
     window: &WebviewWindow,
     seat: Point,
-    previous: Option<FixtureEdge>,
+    previous: Option<(FixtureEdge, Point)>,
     envelope: Envelope,
     remembered: Option<Point>,
 ) -> Option<(FixtureEdge, Point)> {
@@ -368,6 +387,7 @@ pub(super) fn select(
     }
 
     let (pointer, cursor_x) = display.pointer(remembered)?;
+    let mut next = None;
     for (index, &(target, area)) in windows.iter().enumerate() {
         let top = display.logical(area.left, area.top).y;
         if (top - pointer.y).abs() > super::RELEASE && (top - seat.y).abs() > super::RELEASE {
@@ -385,7 +405,10 @@ pub(super) fn select(
             token: owner.handle,
         }
         .segments(envelope);
-        let radius = if previous.is_some_and(|edge| edge.identity == Some(owner)) {
+        let prior_contact = previous
+            .filter(|(edge, _)| edge.identity == Some(owner))
+            .map(|(_, contact)| contact);
+        let radius = if prior_contact.is_some() {
             super::RELEASE
         } else {
             super::SNAP
@@ -394,18 +417,23 @@ pub(super) fn select(
             && (area.left..area.right).contains(&cursor_x)
             && (cursor_x <= area.left.saturating_add(display.pixels(44.0))
                 || cursor_x >= caption_start(target, area, display.pixels(164.0)));
-        let result = nearest(&edges, pointer, radius).or_else(|| {
+        let result = stabilize_contact(
+            nearest(&edges, pointer, radius),
             if over_caption_control {
                 None
             } else {
                 nearest(&edges, seat, radius)
-            }
-        });
+            },
+            prior_contact,
+        );
         if let Some(result) = result {
-            return Some(result);
+            if prior_contact.is_some() || previous.is_none() {
+                return Some(result);
+            }
+            next.get_or_insert(result);
         }
     }
-    None
+    next
 }
 
 pub(super) fn near(
@@ -428,45 +456,88 @@ pub(super) fn follow(
     previous: FixtureEdge,
     contact: Point,
     envelope: Envelope,
-) -> Option<FixtureEdge> {
-    let display = Display::new(window)?;
+) -> SupportSample {
+    let Some(display) = Display::new(window) else {
+        return SupportSample::Lost;
+    };
     let (target, owner) = if let Some(owner) = previous.identity {
         let target = HWND(owner.handle as *mut _);
         if ordinary(target) != Some(owner) {
-            return None;
+            return SupportSample::Lost;
         }
         (target, Some(owner))
     } else {
         #[cfg(debug_assertions)]
         {
-            let (pid, target, token) = fixture()?;
+            let Some((pid, target, token)) = fixture() else {
+                return SupportSample::Lost;
+            };
             if token != previous.token || !marked(target, pid, token) {
-                return None;
+                return SupportSample::Lost;
             }
             (target, None)
         }
         #[cfg(not(debug_assertions))]
-        return None;
+        return SupportSample::Lost;
     };
     let windows = visible_windows();
-    let index = windows.iter().position(|(hwnd, _)| *hwnd == target)?;
+    let Some(index) = windows.iter().position(|(hwnd, _)| *hwnd == target) else {
+        return if bounds(target).is_some() {
+            SupportSample::Obscured
+        } else {
+            SupportSample::Lost
+        };
+    };
     let offset = contact.x - previous.frame_left;
-    Probe {
+    let probe = Probe {
         display: &display,
         above: &windows[..index],
         target,
         area: windows[index].1,
         owner,
         token: previous.token,
+    };
+    let supported = |edge: &FixtureEdge| edge.safe_at(edge.frame_left + offset);
+    if let Some(edge) = probe.segments(envelope).into_iter().find(supported) {
+        return SupportSample::Clear(edge);
     }
+    if (Probe {
+        above: &[],
+        ..probe
+    })
     .segments(envelope)
-    .into_iter()
-    .find(|edge| edge.safe_at(edge.frame_left + offset))
+    .iter()
+    .any(supported)
+    {
+        SupportSample::Obscured
+    } else {
+        SupportSample::Lost
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_existing_preview_prefers_the_nearer_contact_when_both_routes_are_safe() {
+        let edge = FixtureEdge {
+            token: 1,
+            identity: None,
+            frame_left: 0.0,
+            left: 100.0,
+            right: 700.0,
+            top: 350.0,
+        };
+        let pointer = Some((edge, Point { x: 301.0, y: 350.0 }));
+        let seat = Some((edge, Point { x: 201.0, y: 350.0 }));
+        assert_eq!(stabilize_contact(pointer, seat, None), pointer);
+        assert_eq!(
+            stabilize_contact(pointer, seat, Some(Point { x: 210.0, y: 350.0 })),
+            seat
+        );
+        assert_eq!(stabilize_contact(None, seat, None), seat);
+    }
 
     #[test]
     fn occlusion_preserves_each_visible_portion_of_a_window_edge() {

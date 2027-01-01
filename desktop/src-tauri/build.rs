@@ -47,6 +47,7 @@ fn main() {
         "set_cursor_attention",
         "edge_fixture_available",
         "preview_overlay_edge",
+        "dismiss_overlay_edge_preview",
         "attach_overlay_edge",
         "present_overlay_edge",
         "detach_overlay_edge",

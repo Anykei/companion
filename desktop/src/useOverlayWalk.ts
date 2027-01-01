@@ -809,6 +809,16 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
       y: motion.origin.y + pressed.pointer.y - pressed.start.y + dy }, motion.space);
   }
 
+  function desktopPointer(pressed: Grip, motion: DragLease) {
+    return { x: motion.origin.x + pressed.startClient.x + pressed.pointer.x - pressed.start.x,
+      y: motion.origin.y + pressed.startClient.y + pressed.pointer.y - pressed.start.y };
+  }
+
+  function previewDrag(pressed: Grip, motion: DragLease, shown: Silhouette, origin: ScreenPoint) {
+    const target = edgeTarget(shown, motion);
+    if (target) edge.preview({ ...target, shown, dragId: motion.routeId, origin, pointer: desktopPointer(pressed, motion) });
+  }
+
   function moveStill(pressed: Grip) {
     const motion = pressed.motion;
     const shown = silhouette;
@@ -881,8 +891,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     if (!inDesktop() || !context.interactive) return;
     const moves = shown.frame.motion;
     if (moves && grip?.motion && !grip.released && grip.motion.routeId === moves.routeId) {
-      const target = edgeTarget(shown, grip.motion);
-      if (target) void edge.preview(target.view, target.look, shown, target.stamp, moves.routeId, moves.origin);
+      previewDrag(grip, grip.motion, shown, moves.origin);
     }
     const baseOffset = windowPoint(shown.layout, shown.placementBase ?? shown.base);
     if (!moves && !edge.changedPosition(shown) && shown.mask === lastSentMask && context.epoch === lastSentEpoch
@@ -1015,11 +1024,8 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     trackPointer(pressed, event, hit);
     moveStill(pressed);
     if (pressed.motion && silhouette) {
-      const target = edgeTarget(silhouette, pressed.motion);
-      if (target) {
-        const origin = dragOrigin(pressed, pressed.motion, silhouette.frame);
-        void edge.preview(target.view, target.look, silhouette, target.stamp, pressed.motion.routeId, origin);
-      }
+      const origin = dragOrigin(pressed, pressed.motion, silhouette.frame);
+      previewDrag(pressed, pressed.motion, silhouette, origin);
     }
   }
 
@@ -1031,8 +1037,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     const origin = dragOrigin(pressed, motion, shown.frame);
     const baseOffset = windowPoint(shown.layout, shown.placementBase ?? shown.base);
     const target = edgeTarget(shown, motion);
-    const pointer = { x: motion.origin.x + pressed.startClient.x + pressed.pointer.x - pressed.start.x,
-      y: motion.origin.y + pressed.startClient.y + pressed.pointer.y - pressed.start.y };
+    const pointer = desktopPointer(pressed, motion);
     const selection = target && edge.confirm(target.view, target.look, shown, target.stamp, motion.routeId, origin, pointer);
     const settle = (origin: ScreenPoint) => new Promise<boolean>((settled) => {
       queued = { frame: { epoch: motion.epoch, sceneEpoch: motion.sceneEpoch, frame: ++number,

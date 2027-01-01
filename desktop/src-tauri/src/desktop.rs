@@ -29,6 +29,8 @@ mod capture;
 mod cursor_attention;
 #[path = "edge_attachment.rs"]
 mod edge_attachment;
+#[path = "edge_marker.rs"]
+mod edge_marker;
 #[path = "game_detector.rs"]
 mod game_detector;
 #[path = "game_session.rs"]
@@ -121,6 +123,7 @@ struct Desktop {
     capture: capture::CaptureState,
     attention: cursor_attention::Attention,
     edge: edge_attachment::Transport,
+    edge_marker: edge_marker::Marker,
     game: game_session::GameState,
     shutdown: CancellationToken,
     geometry_ready: AtomicBool,
@@ -1282,6 +1285,7 @@ pub fn run() {
             cursor_attention::set_cursor_attention,
             edge_attachment::edge_fixture_available,
             edge_attachment::preview_overlay_edge,
+            edge_attachment::dismiss_overlay_edge_preview,
             edge_attachment::attach_overlay_edge,
             edge_attachment::present_overlay_edge,
             edge_attachment::detach_overlay_edge,
