@@ -1,0 +1,154 @@
+[
+  {
+    "label": "unknown",
+    "state": "ПОБЕДА!",
+    "viewport": 1170,
+    "y": 0,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "unknown",
+    "state": "ПОБЕДО",
+    "viewport": 1170,
+    "y": 121,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "unknown",
+    "state": "ПОБЕДУ",
+    "viewport": 1170,
+    "y": 242,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "unknown",
+    "state": "ПОБЕД",
+    "viewport": 1170,
+    "y": 363,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "unknown",
+    "state": "В БОЯ",
+    "viewport": 1170,
+    "y": 484,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "unknown",
+    "state": "В БОК",
+    "viewport": 1170,
+    "y": 605,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "unknown",
+    "state": "ПОРАЖЕНИЯ",
+    "viewport": 1170,
+    "y": 726,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "unknown",
+    "state": "ПОРАЖЕНИЕ?",
+    "viewport": 1170,
+    "y": 847,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "unknown",
+    "state": "ПОБЕДА ПОРАЖЕНИЕ",
+    "viewport": 1170,
+    "y": 968,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "clear",
+    "state": "blank",
+    "viewport": 612,
+    "y": 1089,
+    "width": 560,
+    "height": 104
+  },
+  {
+    "label": "win",
+    "state": "win",
+    "viewport": 612,
+    "y": 1193,
+    "width": 560,
+    "height": 104
+  },
+  {
+    "label": "loss",
+    "state": "loss",
+    "viewport": 612,
+    "y": 1297,
+    "width": 560,
+    "height": 104
+  },
+  {
+    "label": "unknown",
+    "state": "invalid",
+    "viewport": 612,
+    "y": 1401,
+    "width": 560,
+    "height": 104
+  },
+  {
+    "label": "unknown",
+    "state": "dim",
+    "viewport": 612,
+    "y": 1505,
+    "width": 560,
+    "height": 104
+  },
+  {
+    "label": "clear",
+    "state": "blank",
+    "viewport": 612,
+    "y": 1609,
+    "width": 672,
+    "height": 125
+  },
+  {
+    "label": "win",
+    "state": "win",
+    "viewport": 612,
+    "y": 1734,
+    "width": 672,
+    "height": 125
+  },
+  {
+    "label": "loss",
+    "state": "loss",
+    "viewport": 612,
+    "y": 1859,
+    "width": 672,
+    "height": 125
+  },
+  {
+    "label": "unknown",
+    "state": "invalid",
+    "viewport": 612,
+    "y": 1984,
+    "width": 672,
+    "height": 125
+  },
+  {
+    "label": "unknown",
+    "state": "dim",
+    "viewport": 612,
+    "y": 2109,
+    "width": 672,
+    "height": 125
+  }
+]

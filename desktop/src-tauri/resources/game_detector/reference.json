@@ -1,0 +1,50 @@
+[
+  {
+    "label": "clear",
+    "state": "blank",
+    "viewport": 545,
+    "y": 0,
+    "width": 399,
+    "height": 73
+  },
+  {
+    "label": "win",
+    "state": "win",
+    "viewport": 545,
+    "y": 73,
+    "width": 399,
+    "height": 73
+  },
+  {
+    "label": "loss",
+    "state": "loss",
+    "viewport": 545,
+    "y": 146,
+    "width": 399,
+    "height": 73
+  },
+  {
+    "label": "clear",
+    "state": "blank",
+    "viewport": 1170,
+    "y": 219,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "win",
+    "state": "win",
+    "viewport": 1170,
+    "y": 340,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "loss",
+    "state": "loss",
+    "viewport": 1170,
+    "y": 461,
+    "width": 660,
+    "height": 121
+  }
+]

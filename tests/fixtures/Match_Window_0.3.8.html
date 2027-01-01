@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'">
+<title>Companion Lab · Проверка результата</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#11171c;color:#ecf0f3;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;line-height:1.55}
+main{width:min(1060px,94%);margin:0 auto;padding:26px 0 42px}header,.row{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+small,.eyebrow{letter-spacing:.13em;text-transform:uppercase;font-size:11px;font-weight:650;color:#83dfca}
+h1{font-size:clamp(20px,3vw,30px);letter-spacing:-.032em;line-height:1.22;margin:5px 0 16px}
+.badge{font-size:13px;border:1px solid #405461;padding:5px 13px;border-radius:20px;color:#c5d6df}
+.stage{display:grid;place-items:center;min-height:clamp(200px,32vh,340px);background:#192731;border-radius:16px;border:1px solid #334956;position:relative;overflow:hidden}
+#roi{background:#0b141a;width:min(78%,660px);aspect-ratio:5.5;display:grid;place-items:center;border:1px solid #7e9aaa;outline-offset:6px;outline:1px dashed #7e9aaa;border-radius:1px}
+#caption{font-size:clamp(16px,5.1vw,54px);font-weight:780;letter-spacing:.035em;text-align:center;line-height:1.14;white-space:nowrap;color:#f5fbff}
+#caption[data-state=win]{color:#8bf4cf}#caption[data-state=loss]{color:#ffada4}#caption[data-state=dim]{color:#16232b}
+#caption[data-state=invalid],#caption[data-state=menu]{font-size:clamp(13px,3.8vw,40px)}
+#outside{position:absolute;bottom:9px;left:18px;color:#c3d6e0;font-size:14px}
+p{font-size:15px;color:#b1c2cf;margin:8px 0 14px}b{color:#e0e9ed}h2{font-size:17px;margin:17px 0 9px}
+.choices{display:flex;gap:8px;flex-wrap:wrap}button,select{background:#22303a;color:#eaf1f5;border:1px solid #435967;border-radius:9px;padding:10px 14px;font:inherit;font-size:14px;max-width:100%;cursor:pointer}
+button:hover,select:hover{border-color:#a9c5d4}button[aria-pressed=true]{color:#8bf4cf;background:#1a3b36;border-color:#76d8be}
+button:focus-visible,select:focus-visible{outline:2px solid #8bf4cf;outline-offset:3px}
+#play{background:#8bf4cf;color:#0c2821;font-weight:700;border-color:#8bf4cf}
+.box{background:#182229;border:1px solid #2e404c;border-radius:14px;margin-top:20px;padding:16px 18px}
+.box h2{margin:0 0 12px}.box p{margin:12px 0 2px}#progress{font-variant-numeric:tabular-nums;font-size:14px;color:#97e7ce}#now{font-size:13px;color:#b9c9d2}
+.note{font-size:13px;margin-top:16px;color:#95aab8}@media(max-width:600px){main{padding-top:12px}.badge{display:none}#outside{font-size:12px}.box{padding:12px}.choices{gap:5px}button{padding:8px 10px}}
+</style></head>
+<body><main>
+<header><div><div class="eyebrow">Companion Lab &nbsp; / &nbsp; 0.3.8</div><h1>Проверка игрового окна</h1></div><div class="badge">Локальный стенд · Без сети</div></header>
+<section class="stage" aria-label="Синтетическое окно матча"><div id="roi"><div id="caption" role="status">В БОЮ</div></div><div id="outside">Строка вне зоны</div></section>
+<p>Открой эту страницу в отдельном окне. В приложении выбери его как источник и выдели <b>только тёмный прямоугольник</b> внутри пунктира. Вернись сюда и оставь окно активным.</p>
+<div class="row"><h2>Один экран</h2><span id="now"></span></div>
+<div class="choices" id="manual"></div>
+<section class="box">
+<div class="row"><h2>Последовательность экранов</h2><span id="progress">Готово к запуску</span></div>
+<div class="choices"><select id="sequence" aria-label="Сценарий"></select><button id="play">Запустить</button><button id="stop">Сбросить</button></div>
+<p id="expect"></p>
+</section>
+<p class="note">Стенд только меняет изображение в этом окне. Он не захватывает экран и не передаёт результаты приложению. Наблюдай за диагностикой в Companion Lab. Для нового матча используй команду «Следующий матч» в приложении.</p>
+</main>
+<script>
+'use strict';
+const byId=id=>document.getElementById(id);
+const states={
+ blank:['В бою','В БОЮ'],win:['Победа','ПОБЕДА'],loss:['Поражение','ПОРАЖЕНИЕ'],
+ outside:['Вне зоны','В БОЮ'],invalid:['Отрицание','НЕ ПОБЕДА'],menu:['Меню','ИСТОРИЯ ПОБЕД'],
+ dim:['Неясно','ПОБЕДА'],black:['Чёрный кадр','']
+};
+const tests={
+ win:['01   Долгая победа','Один кандидат на победу. Повторных реакций за 10 секунд быть не должно.',[['blank',4000],['win',10000]]],
+ loss:['02   Поражение','Один кандидат на поражение. Используй новый пустой матч.',[['blank',4000],['loss',8000]]],
+ stale:['03   Итог уже на экране','Включи сеанс, пока виден результат. Начальный экран пропускается. После нейтрального экрана допустим один кандидат на поражение.',[['win',12000],['blank',5000],['loss',6000]]],
+ blink:['04   Вспышка и помехи','Ноль кандидатов. Короткая вспышка не даёт двух чтений. Проверять в активном окне.',[['blank',4000],['win',180],['blank',1800],['invalid',2300],['menu',2700],['dim',2300],['outside',3300],['black',3000],['blank',2500]]],
+ repeat:['05   Повтор после пропадания','При неизменном матче один результат. Даже четыре секунды нейтрального экрана сами по себе не открывают следующий матч.',[['blank',4000],['win',3500],['blank',1200],['win',3500],['blank',4000],['win',3500]]],
+ mix:['06   Противоречие','В одном матче учитывается только исходная победа. Поражение не должно дать новый импульс.',[['blank',4000],['win',4500],['blank',4500],['loss',4500]]],
+ halt:['07   Остановка наблюдения','Во время первых 10 секунд останови наблюдение в Companion Lab. Последующее поражение игнорируется.',[['blank',10000],['loss',7000]]]
+};
+let timer=null,started=0;
+function show(code){
+ let cap=byId('caption'); cap.textContent=states[code][1];cap.dataset.state=code;
+ byId('roi').style.background=code==='black'?'black':'';
+ byId('outside').textContent=code==='outside'?'Сообщение чата · ПОБЕДА':'Строка вне зоны';
+ byId('now').textContent='Экран · '+states[code][0];
+ for(const b of byId('manual').children)b.setAttribute('aria-pressed',String(b.dataset.code===code));
+}
+function reset(code='blank'){
+ clearInterval(timer);timer=null;show(code);byId('progress').textContent='Ручной режим';
+}
+for(const [code,[name]] of Object.entries(states)){
+ const b=document.createElement('button');b.textContent=name;b.dataset.code=code;
+ b.onclick=()=>reset(code);byId('manual').appendChild(b);
+}
+for(const [code,[name]] of Object.entries(tests))byId('sequence').add(new Option(name,code));
+function choose(){
+ reset();byId('expect').textContent='Ожидается · '+tests[byId('sequence').value][1];
+}
+function launch(){
+ choose();
+ const steps=tests[byId('sequence').value][2];
+ let previous=-1;
+ started=performance.now();
+ function tick(){
+  const elapsed=performance.now()-started;
+  let end=0;
+  for(let i=0;i<steps.length;i++){
+   const [key,duration]=steps[i];end+=duration;
+   if(elapsed<end){
+    if(previous!==i){show(key);previous=i}
+    byId('progress').textContent='Шаг '+(i+1)+' из '+steps.length+' · '+((end-elapsed)/1000).toFixed(1)+' с';
+    return;
+   }
+  }
+  reset();byId('progress').textContent='Завершено';
+ }
+ tick();timer=setInterval(tick,40);
+}
+byId('play').onclick=launch;byId('sequence').onchange=choose;byId('stop').onclick=()=>reset();choose();
+</script></body></html>

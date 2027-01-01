@@ -1,0 +1,258 @@
+[
+  {
+    "label": "clear",
+    "state": "blank",
+    "viewport": 1440,
+    "y": 0,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "win",
+    "state": "win",
+    "viewport": 1440,
+    "y": 121,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "loss",
+    "state": "loss",
+    "viewport": 1440,
+    "y": 242,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "clear",
+    "state": "outside",
+    "viewport": 1440,
+    "y": 363,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "unknown",
+    "state": "invalid",
+    "viewport": 1440,
+    "y": 484,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "unknown",
+    "state": "menu",
+    "viewport": 1440,
+    "y": 605,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "unknown",
+    "state": "dim",
+    "viewport": 1440,
+    "y": 726,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "unknown",
+    "state": "black",
+    "viewport": 1440,
+    "y": 847,
+    "width": 660,
+    "height": 121
+  },
+  {
+    "label": "clear",
+    "state": "blank",
+    "viewport": 1024,
+    "y": 968,
+    "width": 661,
+    "height": 121
+  },
+  {
+    "label": "win",
+    "state": "win",
+    "viewport": 1024,
+    "y": 1089,
+    "width": 661,
+    "height": 121
+  },
+  {
+    "label": "loss",
+    "state": "loss",
+    "viewport": 1024,
+    "y": 1210,
+    "width": 661,
+    "height": 121
+  },
+  {
+    "label": "clear",
+    "state": "outside",
+    "viewport": 1024,
+    "y": 1331,
+    "width": 661,
+    "height": 121
+  },
+  {
+    "label": "unknown",
+    "state": "invalid",
+    "viewport": 1024,
+    "y": 1452,
+    "width": 661,
+    "height": 121
+  },
+  {
+    "label": "unknown",
+    "state": "menu",
+    "viewport": 1024,
+    "y": 1573,
+    "width": 661,
+    "height": 121
+  },
+  {
+    "label": "unknown",
+    "state": "dim",
+    "viewport": 1024,
+    "y": 1694,
+    "width": 661,
+    "height": 121
+  },
+  {
+    "label": "unknown",
+    "state": "black",
+    "viewport": 1024,
+    "y": 1815,
+    "width": 661,
+    "height": 121
+  },
+  {
+    "label": "clear",
+    "state": "blank",
+    "viewport": 760,
+    "y": 1936,
+    "width": 556,
+    "height": 102
+  },
+  {
+    "label": "win",
+    "state": "win",
+    "viewport": 760,
+    "y": 2038,
+    "width": 556,
+    "height": 102
+  },
+  {
+    "label": "loss",
+    "state": "loss",
+    "viewport": 760,
+    "y": 2140,
+    "width": 556,
+    "height": 102
+  },
+  {
+    "label": "clear",
+    "state": "outside",
+    "viewport": 760,
+    "y": 2242,
+    "width": 556,
+    "height": 102
+  },
+  {
+    "label": "unknown",
+    "state": "invalid",
+    "viewport": 760,
+    "y": 2344,
+    "width": 556,
+    "height": 102
+  },
+  {
+    "label": "unknown",
+    "state": "menu",
+    "viewport": 760,
+    "y": 2446,
+    "width": 556,
+    "height": 102
+  },
+  {
+    "label": "unknown",
+    "state": "dim",
+    "viewport": 760,
+    "y": 2548,
+    "width": 556,
+    "height": 102
+  },
+  {
+    "label": "unknown",
+    "state": "black",
+    "viewport": 760,
+    "y": 2650,
+    "width": 556,
+    "height": 102
+  },
+  {
+    "label": "clear",
+    "state": "blank",
+    "viewport": 390,
+    "y": 2752,
+    "width": 286,
+    "height": 53
+  },
+  {
+    "label": "win",
+    "state": "win",
+    "viewport": 390,
+    "y": 2805,
+    "width": 286,
+    "height": 53
+  },
+  {
+    "label": "loss",
+    "state": "loss",
+    "viewport": 390,
+    "y": 2858,
+    "width": 286,
+    "height": 53
+  },
+  {
+    "label": "clear",
+    "state": "outside",
+    "viewport": 390,
+    "y": 2911,
+    "width": 286,
+    "height": 53
+  },
+  {
+    "label": "unknown",
+    "state": "invalid",
+    "viewport": 390,
+    "y": 2964,
+    "width": 286,
+    "height": 53
+  },
+  {
+    "label": "unknown",
+    "state": "menu",
+    "viewport": 390,
+    "y": 3017,
+    "width": 286,
+    "height": 53
+  },
+  {
+    "label": "unknown",
+    "state": "dim",
+    "viewport": 390,
+    "y": 3070,
+    "width": 286,
+    "height": 53
+  },
+  {
+    "label": "unknown",
+    "state": "black",
+    "viewport": 390,
+    "y": 3123,
+    "width": 286,
+    "height": 53
+  }
+]

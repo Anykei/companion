@@ -1,0 +1,22 @@
+[
+  {"case": "win", "events": [[0, "clear"], [500, "clear"], [1000, "win"], [1500, "win"]], "expected_candidates": [[1500, "win"]]},
+  {"case": "loss", "events": [[0, "clear"], [500, "clear"], [1000, "loss"], [1500, "loss"]], "expected_candidates": [[1500, "loss"]]},
+  {"case": "old_banner_on_open", "events": [[0, "win"], [500, "win"], [1000, "win"], [1500, "win"], [2000, "clear"], [2500, "clear"], [3000, "loss"], [3500, "loss"]], "expected_candidates": [[3500, "loss"]]},
+  {"case": "one_clear", "events": [[0, "clear"], [500, "win"], [1000, "win"]], "expected_candidates": []},
+  {"case": "single_flash", "events": [[0, "clear"], [500, "clear"], [1000, "win"], [1500, "clear"], [2000, "clear"]], "expected_candidates": []},
+  {"case": "different_labels", "events": [[0, "clear"], [500, "clear"], [1000, "win"], [1500, "loss"], [2000, "win"], [2500, "loss"]], "expected_candidates": []},
+  {"case": "unknown_breaks_pair", "events": [[0, "clear"], [500, "clear"], [1000, "win"], [1500, "unknown"], [2000, "win"]], "expected_candidates": []},
+  {"case": "duplicate_frame", "events": [[0, "clear"], [500, "clear"], [1000, "win", 2], [1500, "win", 2]], "expected_candidates": []},
+  {"case": "lost_frame", "events": [[0, "clear"], [500, "clear"], [1000, "win"], [2000, "win"], [2500, "win"]], "expected_candidates": []},
+  {"case": "stop_between_frames", "events": [[0, "clear"], [500, "clear"], [1000, "win"], [1500, "stop"], [2000, "win"], [2500, "clear"], [3000, "clear"], [3500, "loss"], [4000, "loss"]], "expected_candidates": []},
+  {"case": "pause_old_banner", "events": [[0, "clear"], [500, "clear"], [1000, "loss"], [1500, "pause"], [2000, "loss"], [2500, "resume"], [3000, "loss"], [3500, "loss"]], "expected_candidates": []},
+  {"case": "geometry_change", "events": [[0, "clear"], [500, "clear"], [1000, "loss"], [1500, "reset"], [2000, "loss"], [2500, "loss"], [3000, "clear"], [3500, "clear"], [4000, "win"], [4500, "win"]], "expected_candidates": [[4500, "win"]]},
+  {"case": "one_for_ten_seconds", "events": [[0, "clear"], [500, "clear"], [1000, "win"], [1500, "win"], [2000, "win"], [2500, "win"], [3000, "win"], [3500, "win"], [4000, "win"], [4500, "win"], [5000, "win"], [5500, "win"], [6000, "win"], [6500, "win"], [7000, "win"], [7500, "win"], [8000, "win"], [8500, "win"], [9000, "win"], [9500, "win"], [10000, "win"], [10500, "win"]], "expected_candidates": [[1500, "win"]]},
+  {"case": "unknown_is_not_clear", "events": [[0, "clear"], [500, "clear"], [1000, "win"], [1500, "win"], [2000, "unknown"], [2500, "unknown"], [3000, "unknown"], [3500, "unknown"], [4000, "unknown"], [4500, "unknown"], [5000, "unknown"], [5500, "unknown"], [6000, "unknown"], [6500, "unknown"], [7000, "loss"], [7500, "loss"]], "expected_candidates": [[1500, "win"]]},
+  {"case": "short_clear_does_not_rearm", "events": [[0, "clear"], [500, "clear"], [1000, "win"], [1500, "win"], [2000, "clear"], [2500, "clear"], [3000, "clear"], [3500, "clear"], [4000, "clear"], [4500, "clear"], [5000, "loss"], [5500, "loss"]], "expected_candidates": [[1500, "win"]]},
+  {"case": "explicit_next_does_not_replay", "events": [[0, "clear"], [500, "clear"], [1000, "win"], [1500, "win"], [2000, "next"], [2500, "win"], [3000, "win"], [3500, "clear"], [4000, "clear"], [4500, "loss"], [5000, "loss"]], "expected_candidates": [[1500, "win"]]},
+  {"case": "second_candidate_same_match", "events": [[0, "clear"], [500, "clear"], [1000, "win"], [1500, "win"], [2000, "clear"], [2500, "clear"], [3000, "clear"], [3500, "clear"], [4000, "clear"], [4500, "clear"], [5000, "clear"], [5500, "loss"], [6000, "loss"]], "expected_candidates": [[1500, "win"], [6000, "loss"]]},
+  {"case": "next_match", "events": [[0, "clear"], [500, "clear"], [1000, "win"], [1500, "win"], [2000, "next"], [2500, "clear"], [3000, "clear"], [3500, "clear"], [4000, "clear"], [4500, "clear"], [5000, "clear"], [5500, "clear"], [6000, "win"], [6500, "win"]], "expected_candidates": [[1500, "win"], [6500, "win"]]},
+  {"case": "pause_restart_between_clear_samples", "events": [[0, "clear"], [500, "clear"], [1000, "win"], [1500, "win"], [2000, "clear"], [2500, "clear"], [3000, "clear"], [3500, "pause"], [4000, "resume"], [4500, "clear"], [5000, "clear"], [5500, "loss"], [6000, "loss"]], "expected_candidates": [[1500, "win"]]},
+  {"case": "two_callbacks_10ms_apart", "events": [[0, "clear"], [500, "clear"], [1000, "win"], [1010, "win"]], "expected_candidates": []}
+]
