@@ -20,6 +20,54 @@ const lookIndex = new Map();
 const loaded = new Map();
 const clipIndices = new WeakMap();
 let discovery;
+const sha256 = /^[\da-f]{64}$/;
+const life041Path = "storm/life041.json";
+
+function lifeClips(resources, prefix, clip) {
+  const key = prefix + clipKey(clip.action, clip.variant, clip.phase);
+  const entry = resources.get(key);
+  if (!entry || !sha256.test(entry.clipSha256) || clip.source?.type !== "frames") return false;
+  const frames = clip.source.frames;
+  if (!Array.isArray(frames) || !frames.every(frame => Array.isArray(frame)
+      && typeof frame[0] === "string" && Number.isInteger(frame[1]) && frame[1] > 0)) return false;
+  const paths = new Set(frames.map(([path]) => path));
+  if (!entry.images || Object.keys(entry.images).length !== paths.size
+      || [...paths].some(path => !Object.hasOwn(entry.images, path) || !sha256.test(entry.images[path]))) return false;
+  const starts = new Set();
+  let end = 0;
+  for (const [, duration] of frames) {
+    starts.add(end);
+    end += duration;
+  }
+  const { firstMs, apexMs, releaseMs } = entry.cue ?? {};
+  return firstMs > 0 && firstMs <= 130 && firstMs <= apexMs && apexMs < releaseMs
+    && [firstMs, apexMs, releaseMs].every(time => starts.has(time));
+}
+
+function admittedLife(raw, lookId, resources) {
+  if (raw?.characterId !== "yoruichi") return raw;
+  return { ...raw, views: Object.fromEntries(Object.entries(raw.views ?? {}).map(([framing, view]) =>
+    [framing, { ...view, clips: Array.isArray(view.clips) ? view.clips.filter(clip =>
+      clip?.action !== "life" || lifeClips(resources, `${lookId}/${framing}/`, clip)) : view.clips }])) };
+}
+
+async function loadLifeCues(path) {
+  if (path !== life041Path) return new Map();
+  try {
+    const data = await json(path);
+    requirePack(data?.version === 1 && data.contract === "CL-041.1", "Неподдерживаемая версия меток анимации.");
+    const clips = new Map();
+    for (const batch of ["L1", "L2", "L3"]) {
+      for (const [key, entry] of Object.entries(data.batches?.[batch] ?? {})) {
+        if (entry && typeof entry === "object") clips.set(key, entry);
+      }
+    }
+    return clips;
+  } catch (error) {
+    problem(path, error);
+    return new Map();
+  }
+}
 
 function requirePack(condition, message) {
   if (!condition) throw new Error(message);
@@ -226,22 +274,25 @@ async function discover() {
       }
     } catch (error) { problem(String(path), error); }
   }
-  return inventory.assets;
+  return { assets: inventory.assets, life: loadLifeCues(inventory.life041) };
 }
 
 export async function loadPack(lookId, characterId) {
-  discovery ??= discover().catch((error) => { problem("catalogs", error); return {}; });
-  const inventory = await discovery;
+  discovery ??= discover().catch((error) => {
+    problem("catalogs", error);
+    return { assets: {}, life: new Map() };
+  });
+  const { assets, life } = await discovery;
   const owner = lookIndex.get(lookId);
   if (!owner || (characterId !== undefined && owner.characterId !== characterId)) return null;
   if (!loaded.has(lookId)) {
     const base = owner.manifest.slice(0, owner.manifest.lastIndexOf("/") + 1);
     const assetSize = (path) => {
       if (!localPath(path) || (bundled && !Object.hasOwn(bundled, "./packs/" + base + path))) return null;
-      return inventory[base + path];
+      return assets[base + path];
     };
-    loaded.set(lookId, json(owner.manifest).then((raw) => ({
-      ...validateManifest(raw, owner, assetSize, (reason) => problem(lookId, reason)),
+    loaded.set(lookId, Promise.all([json(owner.manifest), life]).then(([raw, cues]) => ({
+      ...validateManifest(admittedLife(raw, lookId, cues), owner, assetSize, (reason) => problem(lookId, reason)),
       placeholder: owner.placeholder === true,
       url(path) {
         requirePack(dimensions(assetSize(path)), "Ресурс отсутствует в каталоге облика.");

@@ -21,10 +21,12 @@ if __package__:
     from .atelier_archive import ARCHIVE, LFS_POINTER_PREFIX, archive_members, asset_parts
     from .index_atelier_packs import relative_path, source_images, tree_files, unique_fields, invalid_number
     from .atelier_contract.checks import units as contract
+    from .atelier_contract.life041 import resources as life041
 else:
     from atelier_archive import ARCHIVE, LFS_POINTER_PREFIX, archive_members, asset_parts
     from index_atelier_packs import relative_path, source_images, tree_files, unique_fields, invalid_number
     from atelier_contract.checks import units as contract
+    from atelier_contract.life041 import resources as life041
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -412,22 +414,14 @@ def expected_keys(repo):
         if not known or values['keys'] != known:
             raise ValueError(f'Invalid accepted unit {unit}')
         expected.update(known)
+    expected.update(life041.life_keys(read_file(repo, PACK_ROOT + life041.RESOURCE)))
     actual = {key for look in LOOKS for key in manifest_clips(look, decode(read_file(repo, manifest_path(look))))}
     if expected != actual:
         raise ValueError(f'Clip contract mismatch: missing {sorted(expected - actual)}, extra {sorted(actual - expected)}')
     return len(actual)
 
 
-def validate_candidate(repo, selected, report):
-    python = sys.executable
-    npm = shutil.which('npm.cmd' if os.name == 'nt' else 'npm')
-    if npm is None:
-        raise ValueError('npm is needed to verify the candidate build')
-    index = [python, '-B', 'scripts/index_atelier_packs.py']
-    checked_run([*index, '--write'], repo)
-    checked_run(index, repo)
-    report['clipCount'] = expected_keys(repo)
-
+def validate_handoffs(repo):
     handoffs = decode(read_file(repo, HANDOFFS) or b'{"clips":{}}')['clips']
     for full_key, meta in handoffs.items():
         owner, key = full_key.split('/', 1)
@@ -440,6 +434,20 @@ def validate_candidate(repo, selected, report):
         images = {name: sha(read_file(repo, prefix + name)) for name in clip_images(key, clip)}
         if images != meta['images'] or None in images.values():
             raise ValueError(f'Stale handoff images: {full_key}')
+    return handoffs
+
+
+def validate_candidate(repo, selected, report):
+    python = sys.executable
+    npm = shutil.which('npm.cmd' if os.name == 'nt' else 'npm')
+    if npm is None:
+        raise ValueError('npm is needed to verify the candidate build')
+    index = [python, '-B', 'scripts/index_atelier_packs.py']
+    checked_run([*index, '--write'], repo)
+    checked_run(index, repo)
+    report['clipCount'] = expected_keys(repo)
+
+    handoffs = validate_handoffs(repo)
     worklist = repo / 'scripts/atelier_contract/contract/worklist.csv'
     with worklist.open(encoding='utf-8-sig', newline='') as stream:
         reader = csv.DictReader(stream, delimiter=';')

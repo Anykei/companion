@@ -7,6 +7,11 @@ from pathlib import Path, PurePosixPath
 
 from PIL import Image, ImageSequence
 
+if __package__:
+    from .atelier_contract.life041 import resources as life041
+else:
+    from atelier_contract.life041 import resources as life041
+
 
 ROOT = Path(__file__).resolve().parents[1] / "web" / "atelier" / "packs"
 INDEX = "catalogs.json"
@@ -127,7 +132,14 @@ def build_index(root):
                         raise ValueError(f"image path not found with exact case: {asset}")
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise ValueError(f"{catalog}: {error}") from error
-    return {"schemaVersion": 1, "catalogs": catalogs, "assets": assets}
+    index = {"schemaVersion": 1, "catalogs": catalogs, "assets": assets}
+    if life041.RESOURCE in files:
+        try:
+            life041.inspect_resource(root, documents)
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            raise ValueError(f"{life041.RESOURCE}: {error}") from error
+        index["life041"] = life041.RESOURCE
+    return index
 
 
 def main():

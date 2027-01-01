@@ -18,6 +18,9 @@ try {
 } catch (error) {
   if (error.code !== 'ENOENT') throw error;
 }
+const registry = JSON.parse(readFileSync(new URL(
+  '../../scripts/atelier_contract/life041/contract/registry.json', import.meta.url), 'utf8'));
+const life041 = inventory.life041 ? JSON.parse(readFileSync(new URL(inventory.life041, root), 'utf8')) : null;
 
 function exactKeys(pack) {
   for (const [framing, view] of Object.entries(pack.views)) {
@@ -27,6 +30,17 @@ function exactKeys(pack) {
       assert.deepEqual([...receipt.keys].sort(), contract.units[unit].map(({ key }) => key).sort());
       for (const key of receipt.keys) {
         if (key.startsWith(`${viewKey}/`)) expected.add(key.slice(viewKey.length + 1));
+      }
+    }
+    if (life041) {
+      assert.equal(life041.version, 1);
+      assert.equal(life041.contract, registry.contract);
+      for (const [batch, clips] of Object.entries(life041.batches)) {
+        assert.deepEqual(Object.keys(clips).sort(), registry.rows.filter(row => row.batch === batch)
+          .map(({ key }) => key).sort());
+        for (const key of Object.keys(clips)) {
+          if (key.startsWith(`${viewKey}/`)) expected.add(key.slice(viewKey.length + 1));
+        }
       }
     }
     const actual = view.clips.map(({ action, variant, phase }) => `${action}/${variant}/${phase}`).sort();
