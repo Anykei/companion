@@ -203,8 +203,8 @@ def merge_value(key, base, current, incoming, report):
     return current
 
 
-def tables():
-    return {path: decode(read_file(ROOT, path) or encode({'version': 1, field: {}}))[field]
+def tables(live):
+    return {path: decode(live(path) or encode({'version': 1, field: {}}))[field]
             for path, field in ((DELIVERIES, 'units'), (HANDOFFS, 'clips'), (NATIVE_WALKS, 'looks'))}
 
 
@@ -222,18 +222,14 @@ def table_changes(records, updates):
     return changes
 
 
-def plan_delivery(source, selected, report):
+def plan_delivery(source, selected, report, live):
     base, signed, rows = read_delivery(source)
     report['artistBase'] = base
-    records = tables()
+    records = tables(live)
     table_edits = {path: {} for path in records}
-    documents = {look: decode(read_file(ROOT, manifest_path(look))) for look in LOOKS}
+    documents = {look: decode(live(manifest_path(look))) for look in LOOKS}
     current = {key: clip for look, doc in documents.items() for key, clip in manifest_clips(look, doc).items()}
     changes, desired, accepted, before, active = {}, {}, set(), {}, {}
-
-    @lru_cache(maxsize=None)
-    def ours(path):
-        return read_file(ROOT, path)
 
     for unit in selected:
         lot, look, *_ = unit.split('/')
@@ -261,7 +257,9 @@ def plan_delivery(source, selected, report):
             def footprint(clip, loader):
                 return clip, {name: sha(loader(prefix + name)) for name in clip_images(key, clip)}
 
-            was, is_now, offered = footprint(old.get(key), lambda p: base_file(base, p)), footprint(current.get(key), ours), footprint(fresh, artist)
+            was = footprint(old.get(key), lambda p: base_file(base, p))
+            is_now = footprint(current.get(key), live)
+            offered = footprint(fresh, artist)
             if None in offered[1].values():
                 report['missing'].append(f'{key}: PNG absent from signed delivery and artist base')
                 continue
@@ -302,11 +300,11 @@ def plan_delivery(source, selected, report):
                 table_edits[NATIVE_WALKS][look] = None
 
     for path, owner in (entry for look, doc in documents.items() for entry in bindings(look, doc)):
-        if path not in desired or desired[path] == ours(path):
+        if path not in desired or desired[path] == live(path):
             continue
         if owner not in accepted:
             report['conflicts'].append(f'{owner}: shared image would change {path}')
-    changes.update({path: data for path, data in desired.items() if data != ours(path)})
+    changes.update({path: data for path, data in desired.items() if data != live(path)})
     table_pairs = {path: {key: [records[path].get(key), value] for key, value in edits.items()}
                    for path, edits in table_edits.items()}
     changes.update(table_changes(table_edits, records))
@@ -436,11 +434,11 @@ def import_lock(directory):
         lock.unlink(missing_ok=True)
 
 
-def plan_rollback(receipt, report):
+def plan_rollback(receipt, report, live):
     data = decode(receipt.read_bytes())
     if data['version'] != 1:
         raise ValueError('Unsupported Atelier receipt')
-    records = tables()
+    records = tables(live)
     table_edits = {path: {} for path in records}
     for path, entries in data['tables'].items():
         for key, (before, after) in entries.items():
@@ -448,7 +446,7 @@ def plan_rollback(receipt, report):
                 report['conflicts'].append(f'{path}: {key}')
             table_edits[path][key] = before
 
-    documents = {look: decode(read_file(ROOT, manifest_path(look))) for look in LOOKS}
+    documents = {look: decode(live(manifest_path(look))) for look in LOOKS}
     affected = set()
     for key, (before, after) in data['clips'].items():
         look, *_ = split_key(key)
@@ -472,13 +470,13 @@ def plan_rollback(receipt, report):
 
     for name in changes:
         before, after = data['beforeAfter'][name]
-        if sha(read_file(ROOT, name)) == after:
+        if sha(live(name)) == after:
             changes[name] = restore(before, name)
 
     for name, (before, after) in data['images'].items():
         if not name.endswith('.png') or not any(name.startswith(f'{PACK}looks/{look}/') for look in LOOKS):
             raise ValueError(f'Invalid image path in receipt: {name}')
-        if sha(read_file(ROOT, name)) != after or before is None and name in referenced:
+        if sha(live(name)) != after or before is None and name in referenced:
             report['conflicts'].append(name)
         for look, document in documents.items():
             if any(path == name and owner not in data['clips'] for path, owner in bindings(look, document)):
@@ -503,18 +501,24 @@ def main():
     args = parser.parse_args()
     directory = ROOT / 'artifacts/atelier-import'
     report = dict(command=args.command, accepted=[], matched=[], retained=[], missing=[], conflicts=[])
+
+    @lru_cache(maxsize=None)
+    def live(name):
+        return read_file(ROOT, name)
+
     try:
         with import_lock(directory):
+            original_index = live(INDEX)
             if args.command == 'rollback':
-                changes = plan_rollback(args.receipt.resolve(), report)
+                changes = plan_rollback(args.receipt.resolve(), report, live)
                 selected = None
             else:
                 selected = unit_names(args.units)
-                changes, clips, table_pairs = plan_delivery(args.source.absolute(), selected, report)
+                changes, clips, table_pairs = plan_delivery(args.source.absolute(), selected, report, live)
             if report['missing'] or report['conflicts']:
                 raise ValueError('Resolve missing assets or merge conflicts before proceeding')
-            snapshot = {name: read_file(ROOT, name) for name in changes}
-            snapshot[INDEX] = read_file(ROOT, INDEX)
+            snapshot = {name: live(name) for name in changes}
+            snapshot[INDEX] = original_index
             with tempfile.TemporaryDirectory(prefix='candidate-', dir=directory) as work:
                 repo = new_candidate(Path(work))
                 for name, data in changes.items():

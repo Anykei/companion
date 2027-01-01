@@ -86,12 +86,15 @@ class AtelierIntegrationTests(TestCase):
             receipt.write_bytes(atelier.encode({'version': 1, 'images': {}, 'clips': {key: [None, clip]},
                 'tables': {atelier.DELIVERIES: {imported: [None, old_entry]}},
                 'beforeAfter': {manifest: [None, 'older'], atelier.DELIVERIES: [None, 'older']}}))
+            def live(name):
+                return atelier.read_file(root, name)
+
             result = report()
-            changed = atelier.plan_rollback(receipt, result)
+            changed = atelier.plan_rollback(receipt, result, live)
             self.assertEqual(result['conflicts'], [])
             self.assertEqual(json.loads(changed[atelier.DELIVERIES])['units'], {later: later_entry})
             self.assertEqual(atelier.manifest_clips('storm', json.loads(changed[manifest])), {later_key: later_clip})
             atelier.write_file(root, atelier.DELIVERIES, atelier.encode({'version': 1, 'units': {imported: {'keys': []}}}))
             result = report()
-            atelier.plan_rollback(receipt, result)
+            atelier.plan_rollback(receipt, result, live)
             self.assertEqual(result['conflicts'], [f'{atelier.DELIVERIES}: {imported}'])
