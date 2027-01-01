@@ -259,9 +259,15 @@ def exercise(overlay_process, *, baseline_only=False):
         root.update()
         clicks = scrolls = 0
         for point in (center, tail) * 10:
-            check(user32.IsWindowVisible(caption) and below_overlay(caption)
-                  and user32.GetForegroundWindow() == window and hit_window(point) == window,
-                  "The caption or another window intercepted the guarded test point.")
+            visible = bool(user32.IsWindowVisible(caption))
+            ordered = below_overlay(caption)
+            foreground = user32.GetForegroundWindow() == window
+            hit = hit_window(point)
+            check(visible and ordered and foreground and hit == window,
+                  f"Caption input rejected at {'center' if point is center else 'tail'} "
+                  f"(visible={visible}, above_target={ordered}, target_focused={foreground}, "
+                  f"hit_target={hit == window}, hit_caption={hit == caption}, hit_avatar={hit == overlay}, "
+                  f"focus_losses={losses}).")
             check(user32.SetCursorPos(point.x, point.y), "Could not position the synthetic pointer.")
             moved = True
             cursor = wintypes.POINT()

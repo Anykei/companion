@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { availableParallelism, cpus, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -14,10 +14,12 @@ import { promisify } from 'node:util';
 const fixtures = dirname(fileURLToPath(import.meta.url));
 const root = resolve(fixtures, '..', '..');
 const [exe, option, python = join(root, '.venv', 'Scripts', 'python.exe')] = process.argv.slice(2);
+const sourceMode = exe && resolve(exe).toLowerCase() === join(root, 'start-debug.cmd').toLowerCase();
+const demoDirectory = option === '--chat' && process.env.COMPANION_TEST_DEMO_DIR;
 const checkAtelier = process.env.COMPANION_TEST_ATELIER === '1';
 const captureKind = option === '--capture-window' ? 'window' : option === '--capture-display' ? 'display' : undefined;
 if (process.platform !== 'win32' || !exe || (option && !captureKind && !['--chat', '--performance', '--focus', '--system-close', '--walk', '--utterance'].includes(option))) {
-  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs path/to/companion-lab.exe [--chat | --performance | --focus | --walk | --utterance | --system-close | --capture-window | --capture-display] [python.exe]');
+  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs start-debug.cmd|path/to/companion-lab.exe [--chat | --performance | --focus | --walk | --utterance | --system-close | --capture-window | --capture-display] [python.exe]');
 }
 
 async function until(label, sample, limit = 20_000) {
@@ -226,7 +228,7 @@ async function verifyWalking(panel) {
     return diagnostics.overlay.selective_input === 'configured';
   });
   const mask = await until('native desktop silhouette and transparent corners', async () => {
-    const result = await run(resolve(python), [join(fixtures, 'windows_native.py'), 'shape', String(launcher.pid)],
+    const result = await run(resolve(python), [join(fixtures, 'windows_native.py'), 'shape', String(appProcessId)],
       { windowsHide: true, timeout: 5000 });
     return JSON.parse(result.stdout.trim());
   });
@@ -402,7 +404,7 @@ function startFocusProbe(processId) {
 }
 
 async function verifyUtterance(panel) {
-  const probe = startFocusProbe(launcher.pid);
+  const probe = startFocusProbe(appProcessId);
   try {
     await probe.read('baseline');
     const mode = await invoke(panel, 'set_window_mode', { mode: 'observe' });
@@ -433,6 +435,87 @@ async function verifyUtterance(panel) {
     await probe.close();
     await invoke(panel, 'set_window_mode', { mode: 'panel' });
   }
+}
+
+const demoFrames = [];
+
+async function saveDemoFrame(label, panel, overlay, bubble, evidence) {
+  const { origin, size } = await invoke(panel, 'get_overlay_space');
+  const frame = await overlay.js(`(() => {
+    const canvas = document.querySelector('.avatar__portrait');
+    const box = canvas.getBoundingClientRect();
+    return {image: canvas.toDataURL(), window: [screenX, screenY], canvas: {
+      left: box.left, top: box.top, width: box.width, height: box.height,
+    }};
+  })()`);
+  const index = demoFrames.length + 1;
+  const avatar = `${index}-avatar.png`;
+  await writeFile(join(demoDirectory, avatar), Buffer.from(frame.image.split(',')[1], 'base64'));
+  const entry = { label, avatar, origin, size, canvas: frame.canvas, evidence };
+  if (bubble) {
+    const bounds = await bubble.js('({x:screenX, y:screenY, width:innerWidth, height:innerHeight})');
+    await bubble.send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } });
+    const { data } = await bubble.send('Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: false });
+    entry.caption = `${index}-caption.png`;
+    entry.captionBox = { x: bounds.x - frame.window[0], y: bounds.y - frame.window[1],
+      width: bounds.width, height: bounds.height };
+    await writeFile(join(demoDirectory, entry.caption), Buffer.from(data, 'base64'));
+  }
+  demoFrames.push(entry);
+  await writeFile(join(demoDirectory, 'frames.json'), JSON.stringify(demoFrames, null, 2));
+}
+
+async function prepareDemo(panel) {
+  await mkdir(demoDirectory, { recursive: true });
+  await chooseFraming(panel, 'full');
+  await until('native overlay ready', async () => (await invoke(panel, 'desktop_diagnostics')).overlay.readiness);
+  assert.equal((await invoke(panel, 'set_window_mode', { mode: 'desktop' })).mode, 'desktop');
+  const overlay = await windowTarget('the native demo overlay', (target) => target.url.endsWith('/overlay.html'));
+  await setMotionPreference(overlay, 'no-preference');
+  await checkAtelierFrame(overlay, 'the pinned starting frame', [512, 960]);
+  await until('an accepted native pose for pinning', async () => (await invoke(panel, 'desktop_diagnostics')).overlay.can_pin);
+  await invoke(panel, 'walk_overlay_action', { action: 'pin' });
+  const profile = async () => (await invoke(panel, 'get_profiles')).find(({ id }) => id === 'yoruichi');
+  const pin = await until('the demo pin persisted', async () => (await profile()).pinned_anchor);
+  for (const [id, label, height] of [['storm', 'Бой', 960], ['yoruichi', 'Лето', 960], ['yoruichi_cat', 'Кошка', 736], ['storm', 'Бой', 960]]) {
+    if ((await profile()).look !== id) {
+      await invoke(panel, 'set_window_mode', { mode: 'panel' });
+      await button(panel, '.stage-controls button', 'Настроить');
+      assert.equal(await panel.js(`(() => {
+        const select = [...document.querySelectorAll('select')].find(x => [...x.options].some(option => option.value === 'yoruichi_cat'));
+        if (!select) return false;
+        select.value = ${JSON.stringify(id)};
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`), true);
+      await button(panel, 'button', 'Сохранить');
+      await until(`saved look ${id}`, async () => (await profile()).look === id);
+      assert.equal((await invoke(panel, 'set_window_mode', { mode: 'desktop' })).mode, 'desktop');
+    }
+    const catalog = join(root, 'web', 'atelier', 'packs', 'storm', 'looks', id, 'manifest.json');
+    const base = JSON.parse(await readFile(catalog, 'utf8')).views.full.anchors.base;
+    await checkAtelierFrame(overlay, `the visible frame for ${id}`, [512, height]);
+    const anchor = await until(`the pinned base in ${id}`, async () => {
+      const { origin } = await invoke(panel, 'get_overlay_space');
+      if ((await invoke(overlay, 'overlay_snapshot')).avatar.look !== id) return null;
+      const offset = await overlay.js(`(() => {
+        const canvas = document.querySelector('.avatar__portrait');
+        if (!(canvas instanceof HTMLCanvasElement) || canvas.width !== 512 || canvas.height !== ${height}) return null;
+        const box = canvas.getBoundingClientRect();
+        const scale = Math.min(box.width / 512, box.height / ${height});
+        return [box.left + box.width / 2 + (${base[0]} - 256) * scale, box.bottom - (${height} - ${base[1]}) * scale];
+      })()`);
+      if (!offset) return null;
+      const x = origin.x + offset[0];
+      const y = origin.y + offset[1];
+      const delta = Math.hypot(x - pin.x, y - pin.y);
+      return delta <= 2 ? { x, y, delta, base } : null;
+    });
+    await saveDemoFrame(`Закрепление · ${label}`, panel, overlay, null, anchor);
+  }
+  await invoke(panel, 'set_window_mode', { mode: 'panel' });
+  console.log('PASS four native pinned look changes held the saved support', JSON.stringify(pin));
+  return overlay;
 }
 
 async function verifyCapture(page, kind, appPid) {
@@ -578,7 +661,7 @@ async function processTree(pid) {
 }
 
 async function sidecars(pid) {
-  return (await processTree(pid)).filter(({ ProcessName }) => ProcessName === 'companion-service')
+  return (await processTree(pid)).filter(({ ProcessName }) => sourceMode ? /^python(?:3|w)?$/i.test(ProcessName) : ProcessName === 'companion-service')
     .map(({ Id }) => Id).sort((a, b) => a - b);
 }
 
@@ -620,6 +703,7 @@ const debugPort = await localPort();
 const clients = [];
 const generations = [];
 let launcher;
+let appProcessId;
 let stub;
 let panel;
 let focusProbe;
@@ -631,16 +715,21 @@ async function targets() {
 }
 
 async function windowTarget(label, match) {
-  const target = await until(`${label} CDP target`, async () => (await targets()).find(match), 25_000);
+  const target = await until(`${label} CDP target`, async () => (await targets()).find(match), sourceMode && !appProcessId ? 160_000 : 25_000);
   const page = await connect(target, debugPort);
   clients.push(page);
   return page;
 }
 
 async function openPanel(env) {
-  launcher = spawn(resolve(exe), [], { cwd: isolated, env, stdio: ['ignore', 'ignore', 'inherit'] });
+  appProcessId = undefined;
+  launcher = sourceMode
+    ? spawn('cmd.exe', ['/d', '/c', 'start-debug.cmd'], { cwd: root, env, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] })
+    : spawn(resolve(exe), [], { cwd: isolated, env, stdio: ['ignore', 'ignore', 'inherit'] });
   launcher.on('error', (error) => { console.error(String(error)); });
   panel = await windowTarget('main window', (target) => target.type === 'page' && target.title === 'Companion Lab');
+  appProcessId = sourceMode ? (await processTree(launcher.pid)).find(({ ProcessName }) => ProcessName === 'companion-lab')?.Id : launcher.pid;
+  assert.ok(appProcessId, 'The debug application must be owned by this test launcher.');
   await waitFor(panel, 'Yoruichi profile', has(yoruichiPortrait));
 }
 
@@ -736,9 +825,9 @@ try {
     await checkAtelierFrame(panel, 'Storm torso motion restored', [576, 512]);
     console.log(`PASS Storm head, torso and full, persisted framing, greeting and reduced motion (${product})`);
   }
-  const serviceIds = option === '--system-close' ? await sidecars(launcher.pid) : [];
+  const serviceIds = option === '--system-close' ? await sidecars(appProcessId) : [];
   if (option === '--system-close') assert.ok(serviceIds.length, 'Expected a running packaged service');
-  if (captureKind) await verifyCapture(panel, captureKind, launcher.pid);
+  if (captureKind) await verifyCapture(panel, captureKind, appProcessId);
 
   if (stub) {
     const snapshot = await invoke(panel, 'get_persona', { character: 'yoruichi' });
@@ -782,6 +871,7 @@ try {
       close.click();
       return true;
     })()`);
+    const demoOverlay = demoDirectory ? await prepareDemo(panel) : null;
     await attachCard(panel, 'card-a.png', 1);
     await attachCard(panel, 'card-b.png', 2);
     const bubble = await windowTarget('the native reply window', (target) => target.url.endsWith('/utterance.html'));
@@ -791,18 +881,55 @@ try {
       input.value = ${JSON.stringify(question)};
       input.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
+    if (demoOverlay) {
+      focusProbe = startFocusProbe(appProcessId);
+      await focusProbe.read('baseline');
+    }
     await button(panel, '.composer button', 'Спросить и вернуться к героине');
-    await waitFor(bubble, 'finished short native reply only', "document.querySelector('.bubble:not([hidden]) .caption')?.textContent === 'Защита выросла на 3 пункта, а вес — на 2 единицы.'");
-    assert.equal((await invoke(panel, 'desktop_diagnostics')).mode, 'observe');
+    const expectedCaption = "document.querySelector('.bubble:not([hidden]) .caption')?.textContent === 'Защита выросла на 3 пункта, а вес — на 2 единицы.'";
+    await waitFor(bubble, 'finished short native reply only', expectedCaption);
+    assert.equal((await invoke(panel, 'desktop_diagnostics')).mode, demoOverlay ? 'desktop' : 'observe');
     await until('two generations after two explicit questions', () => generations.length === 2);
     assert.deepEqual(generations[1].attachments, generations[0].attachments);
+    if (demoOverlay) {
+      const side = await bubble.js("document.querySelector('.bubble:not([hidden])').dataset.tail");
+      focusProbe.caption(side);
+      const input = await focusProbe.read('caption');
+      await focusProbe.close();
+      focusProbe = undefined;
+      await saveDemoFrame('Запрошенный совет', panel, demoOverlay, bubble, input);
+      const match = async () => (await invoke(panel, 'get_companion_state', { character: 'yoruichi' })).match;
+      await button(panel, '.topbar button', 'Настройки');
+      await button(panel, '.settings-group button', 'Победа');
+      const outcome = await until('one recorded outcome', async () => {
+        const current = await match();
+        return current?.outcome === 'win' && current.event_id && current;
+      });
+      assert.equal(await bubble.js(expectedCaption), true);
+      await saveDemoFrame('Победа отмечена', panel, demoOverlay, bubble, { event: outcome.event_id });
+      await button(panel, '.settings-group button', 'Победа');
+      await waitFor(panel, 'repeated result settled', `[...document.querySelectorAll('.settings-group button')]
+        .some(b => b.textContent.trim() === 'Победа' && !b.disabled)`);
+      assert.deepEqual(await match(), outcome);
+      assert.equal(await bubble.js(expectedCaption), true);
+      assert.equal(generations.length, 2);
+      await saveDemoFrame('Повтор результата не создал событие', panel, demoOverlay, bubble, { event: outcome.event_id });
+      console.log('PASS native requested reply retained through a win and its replay, guarded input:', JSON.stringify(input));
+      await waitFor(panel, 'settings dismissed before reopening the panel', `(() => {
+        const close = document.querySelector('[aria-label="Закрыть настройки приложения"]');
+        if (!close) return false;
+        close.click();
+        return true;
+      })()`);
+    }
     await invoke(panel, 'set_window_mode', { mode: 'panel' });
     await waitFor(panel, 'full answer stayed in the chat', "document.querySelector('.exchange:last-child .assistant-message p')?.textContent.includes('Полный разбор остаётся в диалоге.')");
-    console.log('PASS accepted two-image request returned to observation with only the short reply and no summary request');
+    if (demoOverlay) await chooseFraming(panel, 'torso');
+    console.log('PASS accepted two-image request returned to the overlay with only the short reply and no summary request');
   }
 
   if (option === '--performance') {
-    await measure(panel, launcher.pid, '2D');
+    await measure(panel, appProcessId, '2D');
   }
   if (option === '--walk') {
     const anchors = await verifyWalking(panel);
@@ -811,7 +938,7 @@ try {
   if (option === '--utterance') await verifyUtterance(panel);
   let baseline;
   if (option === '--focus') {
-    focusProbe = startFocusProbe(launcher.pid);
+    focusProbe = startFocusProbe(appProcessId);
     baseline = await focusProbe.read('baseline');
     console.log('PASS native overlay input baseline:', JSON.stringify(baseline));
   }
@@ -845,7 +972,7 @@ try {
       await invoke(panel, 'set_window_mode', { mode: 'hidden' });
       await waitFor(overlay, 'hidden overlay renderer stopped', `!${has('.avatar')}`);
       await waitFor(panel, 'hidden panel renderer stopped', `!${has('.avatar')}`);
-      if (option === '--performance') await measure(panel, launcher.pid, 'hidden');
+      if (option === '--performance') await measure(panel, appProcessId, 'hidden');
     }
     await invoke(panel, 'set_window_mode', { mode: 'panel' });
     await waitFor(panel, 'panel reopened', has(yoruichiPortrait));
@@ -855,8 +982,8 @@ try {
 
   const exited = once(launcher, 'exit');
   if (option === '--system-close') {
-    assert.deepEqual(await sidecars(launcher.pid), serviceIds, 'Sidecar processes changed during mode cycles');
-    await run(resolve(python), [join(fixtures, 'windows_native.py'), 'close', String(launcher.pid)], {
+    assert.deepEqual(await sidecars(appProcessId), serviceIds, 'Sidecar processes changed during mode cycles');
+    await run(resolve(python), [join(fixtures, 'windows_native.py'), 'close', String(appProcessId)], {
       windowsHide: true, timeout: 8_000,
     });
   } else {
@@ -879,7 +1006,10 @@ try {
     await Promise.race([exited, sleep(8_000, undefined, { ref: false })]);
   }
   for (const page of clients) page.close();
-  if (launcher && launcher.exitCode === null) launcher.kill();
+  if (launcher && launcher.exitCode === null) {
+    if (sourceMode) await run('taskkill.exe', ['/PID', String(launcher.pid), '/T', '/F'], { windowsHide: true }).catch(() => undefined);
+    else launcher.kill();
+  }
   if (stub && stub.exitCode === null) stub.kill();
   const child = relative(parent, isolated);
   if (child.startsWith('companion-native-') && !child.includes('\\') && !child.includes('/')) {
