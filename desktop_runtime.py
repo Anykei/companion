@@ -7,7 +7,10 @@ import re
 import socket
 import sys
 import threading
+from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from time import monotonic
 from uuid import UUID
 
 import anyio
@@ -18,6 +21,9 @@ from fastapi.responses import StreamingResponse
 from local_chat import line
 
 TOKEN_FORMAT = re.compile(r"[A-Za-z0-9_-]{32,128}")
+CHAT_HISTORY_LIMIT = 1024
+COMPLETED_CHAT_TTL = 30 * 60
+EARLY_STOP_TTL = 60
 
 
 class ChatResponse(StreamingResponse):
@@ -42,52 +48,84 @@ class ChatResponse(StreamingResponse):
                 tasks.cancel_scope.cancel()
         finally:
             with anyio.CancelScope(shield=True):
-                await self.body_iterator.aclose()
-                if self.on_close is not None:
-                    await self.on_close()
+                try:
+                    await self.body_iterator.aclose()
+                finally:
+                    if self.on_close is not None:
+                        await self.on_close()
 
 
 @dataclass
 class ChatSession:
+    request_id: UUID
     character: str
+    on_finish: Callable = field(repr=False)
     stop: asyncio.Event = field(default_factory=asyncio.Event)
     outcome: str | None = None
 
-    def close(self):
+    def finish(self, outcome):
         if self.outcome is None:
-            self.outcome = "cancelled"
+            self.outcome = outcome
+            self.on_finish(self)
+
+    def close(self):
+        self.finish("cancelled")
 
 
 class DesktopChats:
-    def __init__(self):
+    def __init__(self, *, clock=monotonic):
+        self._clock = clock
         self._sessions: dict[UUID, ChatSession] = {}
-        self._early_stops: set[UUID] = set()
+        self._completed: OrderedDict[UUID, tuple[float, str, str]] = OrderedDict()
+        self._early_stops: OrderedDict[UUID, float] = OrderedDict()
+
+    def _prune(self, now):
+        while self._completed and next(iter(self._completed.values()))[0] <= now:
+            self._completed.popitem(last=False)
+        while self._early_stops and next(iter(self._early_stops.values())) <= now:
+            self._early_stops.popitem(last=False)
+
+    def _remember_completed(self, session):
+        del self._sessions[session.request_id]
+        now = self._clock()
+        self._prune(now)
+        self._completed[session.request_id] = (
+            now + COMPLETED_CHAT_TTL, session.character, session.outcome,
+        )
+        if len(self._completed) > CHAT_HISTORY_LIMIT:
+            self._completed.popitem(last=False)
 
     def begin(self, request_id, character):
-        if request_id in self._sessions:
+        self._prune(self._clock())
+        if request_id in self._sessions or request_id in self._completed:
             raise HTTPException(409, "Этот запрос уже запускался. Для повтора создай новый запрос.")
-        session = ChatSession(character)
+        session = ChatSession(request_id, character, self._remember_completed)
         self._sessions[request_id] = session
-        if request_id in self._early_stops:
-            self._early_stops.remove(request_id)
+        if self._early_stops.pop(request_id, None) is not None:
             session.stop.set()
         return session
 
     def cancel(self, request_id):
+        now = self._clock()
+        self._prune(now)
         session = self._sessions.get(request_id)
-        if session is None:
-            self._early_stops.add(request_id)
-        elif session.outcome is None:
+        if session is not None:
             session.stop.set()
+        elif request_id not in self._completed:
+            self._early_stops.setdefault(request_id, now + EARLY_STOP_TTL)
+            if len(self._early_stops) > CHAT_HISTORY_LIMIT:
+                self._early_stops.popitem(last=False)
 
     def completed(self, request_id, character):
-        session = self._sessions.get(request_id)
-        return session is not None and session.character == character and session.outcome == "done"
+        self._prune(self._clock())
+        entry = self._completed.get(request_id)
+        return entry is not None and entry[1:] == (character, "done")
 
     async def relay(self, session, source):
         wait_for_stop = asyncio.create_task(session.stop.wait())
         next_event = None
         terminal = None
+        outcome = "cancelled"
         try:
             while not session.stop.is_set():
                 next_event = asyncio.create_task(anext(source, None))
@@ -98,12 +136,18 @@ class DesktopChats:
                 next_event = None
                 if event is None:
                     terminal = {"error": "Связь с моделью прервалась."}
-                    break
-                if event.get("done"):
-                    terminal = event
+                    outcome = "error"
                     break
                 if "error" in event:
                     terminal = {"error": event["error"]}
+                    outcome = "error"
+                    break
+                if event.get("cancelled"):
+                    terminal = {"cancelled": True}
+                    break
+                if event.get("done"):
+                    terminal = event
+                    outcome = "done"
                     break
                 if "delta" in event:
                     yield {"delta": event["delta"]}
@@ -113,8 +157,10 @@ class DesktopChats:
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
-                await source.aclose()
-                session.outcome = next(iter(terminal)) if terminal else "cancelled"
+                try:
+                    await source.aclose()
+                finally:
+                    session.finish(outcome)
         yield terminal or {"cancelled": True}
 
 

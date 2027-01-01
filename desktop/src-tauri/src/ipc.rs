@@ -51,12 +51,26 @@ struct Message {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct ModelRoute {
+    backend_id: String,
+    endpoint: String,
+    connection_revision: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChatRequest {
     request_id: String,
     character: Character,
     model: String,
     messages: Vec<Message>,
     images: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route: Option<ModelRoute>,
+    #[serde(default)]
+    images_confirmed: bool,
+    #[serde(default)]
+    compact_reply: bool,
     thread_id: Option<String>,
     related_answer_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -503,14 +517,21 @@ pub async fn get_models(service: State<'_, Service>) -> Result<Value, String> {
 pub async fn get_model_capability(
     service: State<'_, Service>,
     model: String,
+    route: Option<ModelRoute>,
 ) -> Result<Value, String> {
+    let encoded = route.map(|value| serde_json::to_string(&value))
+        .transpose().map_err(|_| "Некорректный адресат.".to_string())?;
+    let mut query = vec![("model", model.as_str())];
+    if let Some(value) = &encoded {
+        query.push(("route", value));
+    }
     service
         .connection()
         .await?
         .json(
             Method::GET,
             "/api/model-capabilities",
-            &[("model", &model)],
+            &query,
             None,
         )
         .await
@@ -520,6 +541,7 @@ pub async fn get_model_capability(
 pub async fn verify_model_capability(
     service: State<'_, Service>,
     model: String,
+    route: Option<ModelRoute>,
 ) -> Result<Value, String> {
     service
         .connection()
@@ -528,7 +550,7 @@ pub async fn verify_model_capability(
             Method::POST,
             "/api/model-capabilities/verify",
             &[],
-            Some(&json!({"model": model})),
+            Some(&json!({"model": model, "route": route})),
         )
         .await
 }

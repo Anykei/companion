@@ -17,7 +17,8 @@ const fixtures = dirname(fileURLToPath(import.meta.url));
 const root = resolve(fixtures, '..', '..');
 const [exe, option, python = join(root, '.venv', 'Scripts', 'python.exe')] = process.argv.slice(2);
 const sourceMode = exe && resolve(exe).toLowerCase() === join(root, 'start-debug.cmd').toLowerCase();
-const avatarChat = option === '--avatar-chat';
+const bmChat = option === '--bm-chat';
+const avatarChat = option === '--avatar-chat' || bmChat;
 const desktopEdge = option === '--desktop-edge';
 const demoDirectory = option === '--chat' && process.env.COMPANION_TEST_DEMO_DIR;
 const lifeDemoDirectory = option === '--desktop-life' && process.env.COMPANION_TEST_DEMO_DIR;
@@ -29,7 +30,7 @@ const stressGame = gameFixture && process.env.COMPANION_TEST_GAME_STRESS === '1'
 const checkAtelier = process.env.COMPANION_TEST_ATELIER === '1';
 const captureKind = option === '--capture-window' ? 'window' : option === '--capture-display' ? 'display' : undefined;
 if (process.platform !== 'win32' || !exe || (option && !avatarChat && !captureKind && !['--chat', '--auto-game', '--performance', '--focus', '--system-close', '--walk', '--walk-delivery', '--utterance', '--desktop-life', '--desktop-focus', '--desktop-edge'].includes(option))) {
-  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs start-debug.cmd|path/to/companion-lab.exe [--avatar-chat | --chat | --auto-game | --desktop-life | --desktop-focus | --desktop-edge | --performance | --focus | --walk | --walk-delivery | --utterance | --system-close | --capture-window | --capture-display] [python.exe]');
+  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs start-debug.cmd|path/to/companion-lab.exe [--avatar-chat | --bm-chat | --chat | --auto-game | --desktop-life | --desktop-focus | --desktop-edge | --performance | --focus | --walk | --walk-delivery | --utterance | --system-close | --capture-window | --capture-display] [python.exe]');
 }
 
 class LauncherExited extends Error {}
@@ -1465,6 +1466,61 @@ async function verifyAvatarChat() {
   console.log('PASS native Desktop startup, passive action strip, compact question, text-only request, answer, follow-up, and Escape draft recovery');
 }
 
+async function verifyBmChat() {
+  const overlay = await windowTarget('Desktop overlay', (target) => target.url.endsWith('/overlay.html'));
+  await waitForDesktop();
+  const { models, route } = await invoke(panel, 'get_models', undefined, 60_000);
+  assert.equal(route.backend_id, 'radxa_ssh');
+  assert.equal(route.endpoint, 'http://127.0.0.1:1235/v1');
+  assert.ok(models.includes('qwen3-vl-8b-instruct'));
+  const preferences = await invoke(panel, 'get_settings');
+  assert.equal(preferences.model_backend, 'radxa_ssh');
+  assert.equal(preferences.model, 'qwen3-vl-8b-instruct');
+  const { openActions, pickAction } = desktopActions(overlay);
+  const composer = '.near-avatar textarea';
+  const snapshot = () => invoke(overlay, 'overlay_snapshot');
+
+  async function ask(text) {
+    await waitFor(panel, 'focused BM editor', `document.hasFocus() && document.activeElement?.matches('${composer}')`);
+    await panel.send('Input.insertText', { text });
+    await waitFor(panel, 'BM question can be sent', "document.querySelector('.near-avatar button[type=submit]')?.disabled === false");
+    const start = performance.now();
+    const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+    await panel.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...enter });
+    await panel.send('Input.dispatchKeyEvent', { type: 'keyUp', ...enter });
+    await until('BM native request began', async () => (await snapshot()).question_busy === true);
+    return start;
+  }
+
+  async function readReply(start) {
+    await until('BM native request completed', async () => {
+      const state = await snapshot();
+      return state.question_busy === false && state.reply_ready === true && !state.question_retry;
+    }, 140_000);
+    const totalMs = Math.round(performance.now() - start);
+    await openActions();
+    await pickAction('Читать');
+    await waitFor(panel, 'readable Russian BM answer', "/[А-Яа-яЁё]/.test(document.querySelector('.near-avatar-answer')?.textContent ?? '')");
+    return { totalMs, chars: await panel.js("document.querySelector('.near-avatar-answer').textContent.length") };
+  }
+
+  await openActions();
+  await pickAction('Спросить');
+  const reply = await readReply(await ask('Зачем разведчику лёгкое снаряжение? Объясни коротко.'));
+  await button(panel, '.near-avatar button', 'Уточнить');
+  const followUp = await readReply(await ask('А если играю за танка? Ответь кратко.'));
+  await button(panel, '.near-avatar button', 'Уточнить');
+  await ask('Перечисли двенадцать общих советов о снаряжении для разведчика.');
+  await openActions();
+  await pickAction('Остановить');
+  await until('cancelled BM request retained as a draft', async () => {
+    const state = await snapshot();
+    return state.question_busy === false && state.question_retry === true;
+  });
+  assert.equal(await panel.js(has('.main-grid')), false);
+  console.log('PASS BM native text, follow-up and cancellation', JSON.stringify({ reply, followUp }));
+}
+
 async function verifyHomeRestart(env, { home, pinned }) {
   const exited = once(launcher, 'exit');
   await invoke(panel, 'quit_app').catch(() => undefined);
@@ -1512,8 +1568,8 @@ async function verifyHomeRestart(env, { home, pinned }) {
 
 try {
   if (captureKind || option === '--focus') await requireOwnCaptureSession();
-  let llmPort = await localPort();
-  if (option === '--chat' || avatarChat) {
+  let llmPort = bmChat ? 1235 : await localPort();
+  if (option === '--chat' || option === '--avatar-chat') {
     stub = spawn(resolve(python), [join(fixtures, 'mock_lm.py'), '--port', '0'], {
       cwd: root, stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true,
     });
@@ -1532,9 +1588,15 @@ try {
     LM_API_TOKEN: '', WEBVIEW2_USER_DATA_FOLDER: join(isolated, 'webview'),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${debugPort}` };
   if (autoGame) env.COMPANION_GAME_TEST_FIXTURE = '1';
+  if (bmChat) {
+    env.COMPANION_AFFINITY_MODE = 'off';
+    delete env.BM_API_TOKEN;
+  }
   delete env.WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER;
   await openPanel(env);
-  if (avatarChat) {
+  if (bmChat) {
+    await verifyBmChat();
+  } else if (avatarChat) {
     await verifyAvatarChat();
   } else if (desktopEdge) {
     const overlay = await windowTarget('Desktop overlay', (target) => target.url.endsWith('/overlay.html'));

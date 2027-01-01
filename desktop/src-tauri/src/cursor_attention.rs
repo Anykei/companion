@@ -1,5 +1,6 @@
 use super::{Desktop, Mode, game_session, overlay_window, walk};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     sync::Mutex,
     time::{Duration, Instant},
@@ -125,6 +126,14 @@ struct AttentionData {
     looks: u64,
 }
 
+impl AttentionData {
+    fn matches_request(&self, request: AttentionRequest) -> bool {
+        self.generation == request.generation
+            && self.revision == request.revision
+            && self.scene_epoch == request.scene_epoch
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Attention {
     data: Mutex<AttentionData>,
@@ -167,6 +176,16 @@ fn platform_support(app: &AppHandle) -> bool {
     crate::platform::selective_overlay_input(app)
 }
 
+fn profile_allows_attention(snapshot: &Value, scene_epoch: u64) -> bool {
+    let walk = &snapshot["walk"];
+    snapshot["animation"]["epoch"].as_u64().unwrap_or(0) == scene_epoch
+        && walk["attention"] == true
+        && matches!(walk["initiative"].as_str(), Some("rare" | "event"))
+        && walk["busy"] != true
+        && walk["reduced"] != true
+        && walk["quiet"] != true
+}
+
 fn authorized(app: &AppHandle, desktop: &Desktop, request: AttentionRequest) -> bool {
     if desktop.shutdown.is_cancelled() || desktop.capture.is_running()
         || game_session::blocks_desktop_initiative(app)
@@ -177,12 +196,7 @@ fn authorized(app: &AppHandle, desktop: &Desktop, request: AttentionRequest) -> 
     state.mode.mode == Mode::Desktop && state.mode.interactive && state.overlay_ready
         && !state.input_locked && !state.surface.kind.is_open()
         && state.mode.revision == request.revision && !state.walk.motion_active()
-        && state.overlay.as_ref().is_some_and(|snapshot| {
-            snapshot["animation"]["epoch"].as_u64().unwrap_or(0) == request.scene_epoch
-                && snapshot["walk"]["attention"] == true
-                && snapshot["walk"]["busy"] != true && snapshot["walk"]["reduced"] != true
-                && snapshot["walk"]["quiet"] != true
-        })
+        && state.overlay.as_ref().is_some_and(|snapshot| profile_allows_attention(snapshot, request.scene_epoch))
 }
 
 #[tauri::command]
@@ -211,7 +225,7 @@ pub(super) fn set_cursor_attention(window: WebviewWindow, request: AttentionRequ
     let attention = &desktop.attention;
     {
         let mut data = attention.data.lock().unwrap();
-        if request.generation < data.generation {
+        if request.generation <= data.generation {
             return Ok(());
         }
         if request.revision != data.revision || request.scene_epoch != data.scene_epoch || request.face.is_none() {
@@ -252,7 +266,9 @@ pub(super) async fn run(app: AppHandle) {
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(next)) => {}
         }
         let request = lease.request;
-        if !authorized(&app, &desktop, request) {
+        if !authorized(&app, &desktop, request)
+            || !attention.data.lock().unwrap().matches_request(request)
+        {
             next = Instant::now() + FAR;
             continue;
         }
@@ -266,13 +282,17 @@ pub(super) async fn run(app: AppHandle) {
         let Some(face) = request.face else { continue };
         let delta = lease.geometry.cursor_delta(&window, face.x, face.y);
         let now = Instant::now();
+        if !authorized(&app, &desktop, request) {
+            next = now + FAR;
+            continue;
+        }
         let (direction, sector) = {
             let mut data = attention.data.lock().unwrap();
-            data.polls += 1;
-            if data.generation != request.generation {
+            if !data.matches_request(request) {
                 next = now + NEAR;
                 continue;
             }
+            data.polls += 1;
             let direction = data.tracker.sample(now, delta, lease.scale);
             next = now + if data.tracker.near { NEAR } else { FAR };
             let sector = request.track_sector.then(|| data.tracker.stable.map(|(direction, _)| direction)).flatten();
@@ -280,7 +300,8 @@ pub(super) async fn run(app: AppHandle) {
             data.sector = sector;
             (direction, changed.filter(|_| request.track_sector))
         };
-        if let Some(sector) = sector.filter(|_| authorized(&app, &desktop, request)) {
+        if let Some(sector) = sector.filter(|_| authorized(&app, &desktop, request)
+            && attention.data.lock().unwrap().matches_request(request)) {
             let _ = app.emit_to("overlay", EVENT, Notice {
                 direction: sector,
                 sector: true,
@@ -291,7 +312,7 @@ pub(super) async fn run(app: AppHandle) {
         }
         if let Some(direction) = direction.filter(|_| authorized(&app, &desktop, request)) {
             let mut data = attention.data.lock().unwrap();
-            if data.generation != request.generation {
+            if !data.matches_request(request) {
                 continue;
             }
             data.looks += 1;
@@ -313,6 +334,40 @@ mod tests {
 
     fn at(start: Instant, ms: u64) -> Instant {
         start + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn disabled_initiative_overrules_a_previous_attention_setting() {
+        let mut snapshot = serde_json::json!({
+            "animation": { "epoch": 17 },
+            "walk": { "attention": true, "initiative": "rare" }
+        });
+        assert!(profile_allows_attention(&snapshot, 17));
+        snapshot["walk"]["initiative"] = serde_json::json!("off");
+        assert!(!profile_allows_attention(&snapshot, 17));
+        snapshot["walk"]["initiative"] = serde_json::json!("event");
+        assert!(profile_allows_attention(&snapshot, 17));
+        assert!(!profile_allows_attention(&snapshot, 18));
+        snapshot["walk"]["busy"] = serde_json::json!(true);
+        assert!(!profile_allows_attention(&snapshot, 17));
+    }
+
+    #[test]
+    fn a_revocation_or_scene_change_rejects_an_in_flight_poll() {
+        let request = AttentionRequest {
+            generation: 1, scene_epoch: 17, revision: 3, face: None, scale: None,
+            suspended: false, track_sector: false,
+        };
+        let mut data = AttentionData { generation: 1, scene_epoch: 17, revision: 3, ..Default::default() };
+        assert!(data.matches_request(request));
+        data.generation = 2;
+        assert!(!data.matches_request(request));
+        data.generation = 1;
+        data.scene_epoch = 18;
+        assert!(!data.matches_request(request));
+        data.scene_epoch = 17;
+        data.revision = 4;
+        assert!(!data.matches_request(request));
     }
 
     #[test]

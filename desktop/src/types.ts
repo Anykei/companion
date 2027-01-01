@@ -264,9 +264,17 @@ export interface OverlayFrame {
   mask?: SilhouetteRect[];
 }
 
+export type ModelBackend = 'lm_studio' | 'radxa_ssh';
+export interface ModelRoute {
+  backend_id: ModelBackend;
+  endpoint: string;
+  connection_revision: string;
+}
+
 export interface Settings {
   character: CharacterId;
   model: string;
+  model_backend?: ModelBackend;
   overlay_scale: number;
   shortcut: string;
   speech_mode?: 'gesture' | 'speech';
@@ -374,6 +382,9 @@ export interface ChatRequest {
   model: string;
   messages: Message[];
   images: string[];
+  route?: ModelRoute;
+  images_confirmed?: boolean;
+  compact_reply?: boolean;
   thread_id: string;
   mode: ChatMode;
   scenario?: Scenario;

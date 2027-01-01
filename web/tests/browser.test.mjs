@@ -25,8 +25,19 @@ import httpx
 import uvicorn
 
 class FixtureModel:
+    def __init__(self):
+        self.verified = set()
+
     async def models(self):
         return ["fixture-model"]
+
+    async def vision(self, model):
+        return "supported" if model in self.verified else "unknown"
+
+    async def verify_vision(self, model):
+        if model == "fixture-model":
+            self.verified.add(model)
+        return await self.vision(model)
 
     async def stream(self, *, model, messages, images):
         if messages[-1]["content"] == "Замер реакции":
@@ -120,6 +131,29 @@ async function send(page, text) {
   await page.getByRole('textbox', {name: 'Сообщение'}).fill(text);
   await page.getByRole('button', {name: 'Отправить', exact: true}).click();
 }
+
+test('browser preserves the question when the selected model disappears', {timeout: 30_000}, async t => {
+  const {page, posts, open} = await browserFixture(t);
+  let models = ['fixture-model'];
+  await page.route('**/api/models', route => route.fulfill({json: {models}}));
+  await open();
+  const selector = page.getByLabel('Локальная модель');
+  await selector.getByRole('option', {name: 'fixture-model'}).waitFor({state: 'attached'});
+  assert.equal(await selector.inputValue(), 'fixture-model');
+  const question = page.getByRole('textbox', {name: 'Сообщение'});
+  await question.fill('Черновик для прежней модели');
+  models = ['another-model'];
+  await page.getByRole('button', {name: 'Обновить список моделей'}).click();
+  await page.getByText('Выбранная модель недоступна.', {exact: false}).first().waitFor();
+  assert.equal(await selector.inputValue(), '');
+  await page.getByRole('button', {name: 'Отправить', exact: true}).click();
+  assert.equal(await question.inputValue(), 'Черновик для прежней модели');
+  assert.equal(posts.some(({path}) => path === '/api/chat'), false);
+  await selector.selectOption('another-model');
+  await page.getByRole('button', {name: 'Отправить', exact: true}).click();
+  await page.getByText('Ответ тестовой модели.').waitFor();
+  assert.equal(posts.find(({path}) => path === '/api/chat').body.model, 'another-model');
+});
 
 test('browser local replies preserve the draft and use confirmed advice IDs without leaking local turns', {timeout: 30_000}, async t => {
   const {page, base, errors, posts, open} = await browserFixture(t);

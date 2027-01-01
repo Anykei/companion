@@ -16,6 +16,11 @@ CONTROL_COLOR = (240, 32, 113)
 
 
 class ModelServer(ThreadingHTTPServer):
+    models = (
+        {"id": "fixture-vision", "capabilities": {"vision": True}},
+        {"id": "fixture-text", "capabilities": {"vision": False}},
+        {"id": "fixture-unknown"},
+    )
     daemon_threads = True
 
     def __init__(self, port=0, *, token=None, report=False):
@@ -60,11 +65,7 @@ class ModelHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.authorized():
             if self.path == "/v1/models":
-                self.fixed(200, {"data": [
-                    {"id": "fixture-vision", "capabilities": {"vision": True}},
-                    {"id": "fixture-text", "capabilities": {"vision": False}},
-                    {"id": "fixture-unknown"},
-                ]})
+                self.fixed(200, {"data": self.server.models})
             else:
                 self.fixed(404, {"error": "missing endpoint"})
 

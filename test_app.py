@@ -5,7 +5,7 @@ import json
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi.testclient import TestClient
@@ -17,7 +17,7 @@ IMAGE = (
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAKCAIAAAAy3EnLAAAAGklE"
     "QVR4nGM8sW8BAymAiSTVDKMaiAO0D1YALeICOpK3kFAAAAAASUVORK5CYII="
 )
-CHAT = {"character": "nika", "model": "demo", "images": [IMAGE],
+CHAT = {"character": "nika", "model": "demo", "images": [IMAGE], "images_confirmed": True,
         "messages": [{"role": "user", "content": "Привет"},
                      {"role": "assistant", "content": "Привет!"},
                      {"role": "user", "content": "Что видно?"}]}
@@ -60,14 +60,17 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(result.status_code, 502)
         self.assertIn("LM_API_TOKEN", result.json()["detail"])
         self.assertNotIn("НЕ ПОКАЗЫВАТЬ", result.text)
-        self.assertIn("error", self.client.post("/api/chat", json=CHAT).json())
+        self.assertIn("error", self.client.post("/api/chat", json=CHAT | {"images": []}).json())
 
     def test_chat(self):
         self.reply = httpx.Response(200, text=(
             'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'
             'data: {"choices":[{"delta":{"content":"Привет"}}]}\n\n'
             'data: [DONE]\n\n'))
-        response = self.client.post("/api/chat", headers={"Origin": BASE}, json=CHAT)
+        model = app.app.state.model_provider
+        with patch.object(model, "models", new=AsyncMock(return_value=["demo"])), \
+                patch.object(model, "vision", new=AsyncMock(return_value="supported")):
+            response = self.client.post("/api/chat", headers={"Origin": BASE}, json=CHAT)
         self.assertEqual([json.loads(s) for s in response.iter_lines()],
                          [{"delta": "Привет"}, {"done": True}])
         request = self.requests[0]
@@ -92,7 +95,12 @@ class BackendTests(unittest.TestCase):
 
     def test_truncated_stream(self):
         self.reply = httpx.Response(200, text='data: {"choices":[]}\n\n')
-        self.assertIn("error", self.client.post("/api/chat", json=CHAT).json())
+        self.assertIn("error", self.client.post("/api/chat", json=CHAT | {"images": []}).json())
+
+    def test_browser_images_without_consent_do_not_contact_model(self):
+        result = self.client.post("/api/chat", json=CHAT | {"images_confirmed": False})
+        self.assertEqual(result.status_code, 409)
+        self.assertFalse(self.requests)
 
     def test_cancel_closes_upstream(self):
         opened, closed = asyncio.Event(), asyncio.Event()

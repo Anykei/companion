@@ -142,7 +142,7 @@ class YoruichiRuntimeTests(IsolatedAsyncioTestCase):
         self.assertNotIn("Отклик на одобрение", later.instruction)
         await runtime.release(later, "cancelled", "")
 
-    async def test_paused_appraisal_resumes_without_consuming_cooler_turn(self):
+    async def test_appraisal_survives_new_dialogue_without_consuming_cooler_turn(self):
         runtime = self.runtime
         thread = self.thread
         await runtime.companion_memory(self.person, 0, "enable", None)
@@ -171,13 +171,12 @@ class YoruichiRuntimeTests(IsolatedAsyncioTestCase):
             gate.set()
             await runtime.release(another, "cancelled", "")
             await runtime.launch_analysis(another)
-            job = runtime.scene("yoruichi").job
-            self.assertIsNotNone(job)
-            await asyncio.wait_for(job, 2)
+            while job := runtime.scene("yoruichi").job:
+                await asyncio.wait_for(job, 2)
         state = await runtime.companion_state(self.person)
         self.assertEqual([(item["id"], item["topic"]) for item in state["episodes"]], [(original.id, "choose")])
         self.assertEqual((await runtime.persona(self.person))["cooler_left"], 5)
-        self.assertEqual(attempted, 2)
+        self.assertEqual(attempted, 1)
 
     async def test_choice_is_recorded_only_after_a_supported_action(self):
         async def classify(request):

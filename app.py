@@ -1,5 +1,6 @@
 """Loopback browser API and authenticated desktop service."""
 
+import asyncio
 import base64
 import io
 import json
@@ -19,12 +20,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 
 import desktop_runtime
 import local_chat as provider
+from model_routes import BackendId, ModelRoute, ModelRoutes, RouteError
 import profiles
 from persona.persona_core import parse_persona
 from persona_runtime import PersonaRuntime
@@ -131,6 +133,7 @@ class Chat(BaseModel):
     model: str = Field(default="", max_length=512)
     messages: list[Message] = Field(min_length=1, max_length=100)
     images: list[str] = Field(default_factory=list, max_length=2)
+    images_confirmed: bool = Field(default=False, strict=True)
     request_id: UUID | None = None
     thread_id: UUID | None = None
     match_id: UUID | None = None
@@ -153,6 +156,8 @@ class DesktopChat(Chat):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
     return_to_overlay: bool = False
+    compact_reply: bool = Field(default=False, strict=True)
+    route: ModelRoute | None = None
     messages: list[Message] = Field(min_length=1, max_length=13)
 
     @field_validator("messages")
@@ -167,6 +172,11 @@ class DesktopChat(Chat):
 class VisionProbe(BaseModel):
     model_config = ConfigDict(extra="forbid")
     model: profiles.ModelName
+    route: ModelRoute | None = None
+
+
+class DesktopSettingsPatch(profiles.AppSettings):
+    model_backend: BackendId | None = None
 
 
 class ClearConversation(BaseModel):
@@ -419,10 +429,16 @@ async def invalidate_appraisal(request: Request, key: str, data: RevokeAppraisal
 
 @common_routes.get("/api/models")
 async def models(request: Request):
+    state = request.app.state
     try:
-        return {"models": await request.app.state.model_provider.models()}
+        if state.routes is None:
+            return {"models": await state.model_provider.models()}
+        route = state.routes.current()
+        return {"models": await state.routes.models(route, refresh=True), "route": route}
     except provider.ModelError as error:
         raise HTTPException(502, str(error)) from None
+    except RouteError as error:
+        raise HTTPException(error.status, str(error)) from None
 
 
 async def _local_response(decision, presentation=None):
@@ -441,20 +457,33 @@ async def _chat_response(request, body, *, desktop=False):
     if not person or body.messages[-1].role != "user":
         raise HTTPException(422, "Выбери персонажа и заверши диалог вопросом.")
     state = request.app.state
-    model_provider = state.model_provider
-    if desktop and body.images and (not body.model.strip() or await _vision(body.model, model_provider) != "supported"):
-        raise HTTPException(409, "Подтверди поддержку изображений у модели или отправь только текст.")
+    routes = state.routes
+    route = None
+    try:
+        if desktop:
+            route = routes.resolve(body.route, explicit=bool(body.images) or routes.path.is_file())
+        model_provider = routes.provider(route) if route is not None else state.model_provider
+        if body.images:
+            if not body.images_confirmed or not body.model.strip():
+                raise RouteError("Подтверди отправку этих фрагментов выбранной модели или выбери только текст.")
+            if desktop and await _vision(body.model, model_provider, routes, route) != "supported":
+                raise RouteError("Сначала проверь поддержку изображений или отправь только текст.")
+    except RouteError as error:
+        raise HTTPException(error.status, str(error)) from None
     request_id = body.request_id or uuid4()
     session = state.chats.begin(request_id, body.character)
     try:
-        turn = await state.personas.prepare(person, request_id, body)
+        appraisal = provider.PORT != 1235 and (
+            route is None or (route.backend_id == "lm_studio" and routes.lm_port == provider.PORT)
+        )
+        turn = await state.personas.prepare(person, request_id, body, allow_appraisal=appraisal)
     except BaseException:
         session.close()
         raise
     meta = {"request_id": str(request_id)} if body.request_id is not None else {}
     if turn.decision.kind == "model":
         messages = [{"role": "system", "content": turn.instruction}, *(m.model_dump() for m in body.messages)]
-        source = model_provider.stream(model=body.model, messages=messages, images=body.images)
+        source = _model_events(state, body, route, model_provider, messages)
     else:
         source = _local_response(turn.decision, turn.presentation)
 
@@ -484,6 +513,31 @@ async def _chat_response(request, body, *, desktop=False):
     return desktop_runtime.ChatResponse(stream(), close)
 
 
+async def _model_events(state, body, route, model_provider, messages):
+    try:
+        async with state.personas.scheduler.foreground():
+            if route is not None:
+                await state.routes.admit(route, body.model)
+                if body.images:
+                    await state.routes.verify_listener(route, images=True)
+                    if await _vision(body.model, model_provider, state.routes, route) != "supported":
+                        raise RouteError("Проверка зрения устарела. Проверь модель или выбери только текст.")
+                    state.routes.resolve(route, explicit=True)
+            elif body.images:
+                if body.model not in await model_provider.models():
+                    raise RouteError("Выбранная модель исчезла. Обнови список моделей.")
+                if (await model_provider.vision(body.model) != "supported"
+                        and await model_provider.verify_vision(body.model) != "supported"):
+                    raise RouteError("Модель не прошла проверку зрения. Отправь только текст.")
+            async with aclosing(model_provider.stream(model=body.model, messages=messages, images=body.images)) as stream:
+                async for event in stream:
+                    if "error" in event and route is not None:
+                        state.routes.invalidate(route)
+                    yield event
+    except (RouteError, provider.ModelError) as error:
+        yield {"error": str(error)}
+
+
 @browser_routes.post("/api/chat")
 async def chat(request: Request, body: Chat):
     return await _chat_response(request, body)
@@ -495,32 +549,85 @@ def health():
 
 
 @desktop_routes.get("/api/settings")
-def app_settings():
-    return profiles.read_app_settings()
+async def app_settings(request: Request):
+    saved = await run_in_threadpool(profiles.read_app_settings)
+    routes = request.app.state.routes
+    return _desktop_settings(saved, routes, routes.settings(saved.model))
+
+
+def _desktop_settings(saved, routes, selection):
+    vision = routes.vision_overrides(selection["model_backend"], saved.vision_overrides)
+    return {**saved.model_dump(), **selection, "vision_overrides": vision}
 
 
 @desktop_routes.put("/api/settings")
-def change_app_settings(changes: profiles.AppSettings):
-    return profiles.update_app_settings(changes)
+async def change_app_settings(request: Request, changes: DesktopSettingsPatch):
+    routes = request.app.state.routes
+    before = routes.current()
+    legacy = await run_in_threadpool(profiles.read_app_settings)
+    patch = changes.model_dump(exclude_unset=True, exclude={"model_backend"})
+    model = patch.pop("model", None)
+    backend = changes.model_backend or before.backend_id
+    radxa_vision = patch.pop("vision_overrides", None) if backend == "radxa_ssh" else None
+    selection = routes.select(changes.model_backend, model, legacy.model, radxa_vision=radxa_vision)
+    if model is not None and selection["model_backend"] == "lm_studio":
+        patch["model"] = model
+    if before != routes.current():
+        await request.app.state.personas.discard_appraisals()
+    saved = await run_in_threadpool(profiles.update_app_settings, profiles.AppSettings(**patch)) if patch else legacy
+    return _desktop_settings(saved, routes, selection)
 
 
-async def _vision(model, model_provider):
+async def _vision(model, model_provider, routes, route):
     settings = await run_in_threadpool(profiles.read_app_settings)
-    return settings.vision_overrides.get(model) or await model_provider.vision(model)
+    if routes.vision_overrides(route.backend_id, settings.vision_overrides).get(model) == "unsupported":
+        return "unsupported"
+    return await model_provider.vision(model)
 
 
 @desktop_routes.get("/api/model-capabilities")
-async def model_capabilities(request: Request, model: profiles.ModelName):
-    return {"vision": await _vision(model, request.app.state.model_provider)}
+async def model_capabilities(request: Request, model: profiles.ModelName, route: str | None = None):
+    routes = request.app.state.routes
+    try:
+        chosen = routes.resolve(ModelRoute.model_validate_json(route) if route else None)
+        return await _capability(routes, chosen, model)
+    except ValidationError:
+        raise HTTPException(422, "Проверь адресат вопроса.") from None
+    except RouteError as error:
+        raise HTTPException(error.status, str(error)) from None
+
+
+async def _capability(routes, chosen, model):
+    current = routes.provider(chosen)
+    vision = await _vision(model, current, routes, chosen)
+    declared = await current.declared_vision(model) if hasattr(current, "declared_vision") else "unknown"
+    routes.resolve(chosen, explicit=True)
+    return {"vision": vision, "declared": declared, "route": chosen}
 
 
 @desktop_routes.post("/api/model-capabilities/verify")
 async def verify_model_capabilities(request: Request, body: VisionProbe):
+    state = request.app.state
+    routes = state.routes
+    chosen = None
     try:
-        vision = await request.app.state.model_provider.verify_vision(body.model)
-        return {"vision": vision}
+        chosen = routes.resolve(body.route)
+        async with asyncio.timeout(50):
+            async with state.personas.scheduler.foreground():
+                await routes.admit(chosen, body.model)
+                await routes.verify_listener(chosen, images=True)
+                await routes.provider(chosen).verify_vision(body.model)
+                return await _capability(routes, chosen, body.model)
     except provider.ModelError as error:
+        if chosen is not None:
+            routes.invalidate(chosen)
         raise HTTPException(502, str(error)) from None
+    except RouteError as error:
+        raise HTTPException(error.status, str(error)) from None
+    except TimeoutError:
+        if chosen is not None:
+            routes.invalidate(chosen)
+        raise HTTPException(504, "Проверка зрения не завершилась. Доступна отправка только текста.") from None
 
 
 @desktop_routes.post("/api/chat")
@@ -554,6 +661,7 @@ def create_app(*, port=8765, token=None, model_provider=None):
     service.state.personas = PersonaRuntime()
     service.state.chats = desktop_runtime.DesktopChats()
     service.state.model_provider = model_provider or provider.LMStudioProvider()
+    service.state.routes = ModelRoutes(provider_override=model_provider) if token is not None else None
     service.include_router(common_routes)
     if token is None:
         service.include_router(browser_routes)

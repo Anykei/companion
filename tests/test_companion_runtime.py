@@ -111,39 +111,30 @@ class CompanionRuntimeTests(unittest.TestCase):
 
 
 class CompanionConcurrencyTests(unittest.IsolatedAsyncioTestCase):
-    async def test_reply_finishing_during_priority_sweep_remains_queued(self):
+    async def test_reply_finishing_during_another_foreground_turn_remains_queued(self):
         data = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.dict("os.environ", {"COMPANION_DATA_DIR": data}))
+        self.enterContext(patch.dict("os.environ", {"COMPANION_DATA_DIR": data, "COMPANION_AFFINITY_MODE": "shadow"}))
+        self.enterContext(patch("local_chat.llm", side_effect=AssertionError("No appraisal is needed for a question.")))
         runtime = PersonaRuntime()
         self.addAsyncCleanup(runtime.shutdown)
         person = app.character("nika")
         previous = await runtime.prepare(person, uuid4(), app.Chat(
             character="nika", model="demo", thread_id=uuid4(), mode="game", scenario="compare",
             messages=[{"role": "user", "content": "Как проверить расчёт?"}]))
-        target, other = runtime.scene("nika"), runtime.scene("rin")
-        passed_target = asyncio.Event()
-        pause = runtime._pause_analysis
+        current = await runtime.prepare(app.character("mira"), uuid4(), app.Chat(
+            character="mira", model="demo", thread_id=uuid4(), mode="game", scenario="try",
+            messages=[{"role": "user", "content": "Как испытать сборку?"}]))
+        target = runtime.scene("nika")
 
-        def watch(scene):
-            pause(scene)
-            if scene is target:
-                passed_target.set()
+        async with runtime.scheduler.foreground():
+            await runtime.release(previous, "done", "Сверь два показателя.")
+            await runtime.launch_analysis(previous)
+            self.assertEqual([analysis.turn.id for analysis in target.pending], [previous.id])
+            self.assertIsNone(target.job)
+            self.assertFalse(profiles.relationship_seen(person, previous.snapshot, previous.id))
 
-        with patch.object(runtime, "_pause_analysis", watch):
-            async with other.lock:
-                switch = asyncio.create_task(runtime.prepare(app.character("mira"), uuid4(), app.Chat(
-                    character="mira", model="demo", thread_id=uuid4(), mode="game", scenario="try",
-                    messages=[{"role": "user", "content": "Как испытать сборку?"}])))
-                await asyncio.wait_for(passed_target.wait(), 2)
-                await runtime.release(previous, "done", "Сверь два показателя.")
-                self.assertIs(target.pending[0].turn, previous)
-            current = await switch
-        await runtime.launch_analysis(previous)
-        self.assertIsNone(target.job)
-        self.assertIs(runtime.scene("mira").active, current)
         await runtime.release(current, "cancelled", "")
-        job = target.job
-        if job is not None:
+        while job := target.job:
             await asyncio.wait_for(job, 2)
         self.assertFalse(target.pending)
         self.assertEqual(target.topic, "compare")

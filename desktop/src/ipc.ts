@@ -5,7 +5,7 @@ import type { Rectangle } from './image';
 import type {
   Character, CharacterId, ChatEvent, ChatMode, ChatRequest, CompanionPreferences, CompanionPreview,
   CompanionPreviewOptions, CompanionState, CurrentMatch, DesktopAction, DesktopSurface, Diagnostics, Feedback, GameAutoPreview, GameCatalogEntry, SurfaceAction,
-  GameDiagnostic, GameId, GamePreview, GameProfile, GameSessionStatus, GameZone, MatchOutcome, MemoryAction, Mode,
+  GameDiagnostic, GameId, GamePreview, GameProfile, GameSessionStatus, GameZone, MatchOutcome, MemoryAction, Mode, ModelRoute,
   ModeEvent, OverlayFrame, OverlaySpace, OverlayState, PersonaPreview, PersonaRecord, Profile, ProfilePatch, ScreenPoint, Settings, Vision,
   Utterance, UtteranceAnchor, UtteranceDisposition, WalkAction, WalkProfilePatch,
 } from './types';
@@ -76,9 +76,11 @@ export const ipc = {
     invoke<void>('clear_conversation', { character, threadId }),
   feedback: (character: CharacterId, message_id: string, feedback: Feedback, thread_id: string) =>
     invoke<Profile>('react_profile', { character, reaction: { message_id, feedback, thread_id } }),
-  models: () => invoke<{ models: string[] }>('get_models'),
-  capability: (model: string) => invoke<{ vision: Vision }>('get_model_capability', { model }),
-  verifyCapability: (model: string) => invoke<{ vision: Vision }>('verify_model_capability', { model }),
+  models: () => invoke<{ models: string[]; route?: ModelRoute }>('get_models'),
+  capability: (model: string, route?: ModelRoute) =>
+    invoke<{ vision: Vision; declared?: Vision; route?: ModelRoute }>('get_model_capability', { model, route }),
+  verifyCapability: (model: string, route?: ModelRoute) =>
+    invoke<{ vision: Vision; declared?: Vision; route?: ModelRoute }>('verify_model_capability', { model, route }),
   settings: () => invoke<Settings>('get_settings'),
   updateSettings: (changes: Partial<Settings>) => invoke<Settings>('update_settings', { changes }),
   startChat: (request: ChatRequest, receive: (event: ChatEvent) => void) => {

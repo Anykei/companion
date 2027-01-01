@@ -110,6 +110,16 @@ class DesktopServiceTests(unittest.TestCase):
         response.raise_for_status()
         return [json.loads(line) for line in response.iter_lines()]
 
+    def verified_images(self, api, model, expected="supported"):
+        route = api.get("/api/models").json()["route"]
+        response = api.post("/api/model-capabilities/verify", json={"model": model, "route": route})
+        response.raise_for_status()
+        self.assertEqual(response.json()["vision"], expected)
+        for _ in range(2):
+            probe = self.mock.generations.get(timeout=2)
+            self.assertFalse(probe["stream"])
+        return route
+
     def assert_terminal(self, events, request, field):
         self.assertTrue(events)
         self.assertTrue(all(event["request_id"] == request["request_id"] for event in events), events)
@@ -325,7 +335,9 @@ class DesktopServiceTests(unittest.TestCase):
                 images.append(encoded_image(original.crop((60, 54, 460, 246)), image_format))
         report = [{"width": 400, "height": 192, "control_frame": False}] * 2
         self.assertTrue(self.mock.generations.empty())
-        chat = self.chat("Сравни защиту и вес", images=images)
+        route = self.verified_images(api, "fixture-vision")
+        consent = {"route": route, "images_confirmed": True}
+        chat = self.chat("Сравни защиту и вес", images=images) | consent
         chat["return_to_overlay"] = True
         events = self.events(api.post("/api/chat", json=chat))
         self.assert_terminal(events, chat, "done")
@@ -337,27 +349,32 @@ class DesktopServiceTests(unittest.TestCase):
         self.assertEqual([describe_image(uri) for uri in delivered], report)
         self.assertTrue(self.mock.generations.empty())
         jpeg = encoded_image(Image.new("RGB", (6, 8)), "JPEG")
-        chat = self.chat(images=[jpeg])
+        chat = self.chat(images=[jpeg]) | consent
         self.assert_terminal(self.events(api.post("/api/chat", json=chat)), chat, "done")
 
     def test_model_capabilities_and_image_rejection(self):
+        self.mock.models = (*self.mock.models, {"id": "fixture-unknown-no-vision",
+                                             "capabilities": {"vision": True}})
         api = self.start_service()
-        for model, vision in (("fixture-vision", "supported"), ("fixture-text", "unsupported"),
-                              ("fixture-unknown", "unknown")):
-            self.assertEqual(api.get("/api/model-capabilities", params={"model": model}).json(),
-                             {"vision": vision})
+        route = api.get("/api/models").json()["route"]
+        for model, declared in (("fixture-vision", "supported"), ("fixture-text", "unsupported"),
+                                ("fixture-unknown", "unknown")):
+            capability = api.get("/api/model-capabilities", params={"model": model, "route": json.dumps(route)}).json()
+            self.assertEqual(capability, {"vision": "unknown", "declared": declared, "route": route})
         image = encoded_image(Image.new("RGB", (6, 8)))
-        for model in ("fixture-text", "fixture-unknown"):
-            response = api.post("/api/chat", json=self.chat(model=model, images=[image]))
+        for model in ("fixture-vision", "fixture-text", "fixture-unknown"):
+            request = self.chat(model=model, images=[image]) | {"route": route, "images_confirmed": True}
+            response = api.post("/api/chat", json=request)
             self.assertGreaterEqual(response.status_code, 400)
+        api.put("/api/settings", json={"vision_overrides": {"fixture-vision": "supported"}}).raise_for_status()
+        self.assertEqual(api.get("/api/model-capabilities", params={"model": "fixture-vision"}).json()["vision"], "unknown")
         self.assertTrue(self.mock.generations.empty())
-        negative = api.post("/api/model-capabilities/verify", json={"model": "fixture-unknown-no-vision"})
-        self.assertEqual(negative.json(), {"vision": "unknown"})
-        self.mock.generations.get(timeout=2)
-        self.assertEqual(api.post("/api/model-capabilities/verify", json={"model": "fixture-unknown"}).json(),
-                         {"vision": "supported"})
-        self.mock.generations.get(timeout=2)
-        chat = self.chat(model="fixture-unknown", images=[image])
+        self.verified_images(api, "fixture-unknown-no-vision", expected="unsupported")
+        route = self.verified_images(api, "fixture-unknown")
+        unconfirmed = self.chat(model="fixture-unknown", images=[image]) | {"route": route}
+        self.assertEqual(api.post("/api/chat", json=unconfirmed).status_code, 409)
+        self.assertTrue(self.mock.generations.empty())
+        chat = self.chat(model="fixture-unknown", images=[image]) | {"route": route, "images_confirmed": True}
         self.assert_terminal(self.events(api.post("/api/chat", json=chat)), chat, "done")
 
     def test_image_byte_dimension_and_request_limits(self):

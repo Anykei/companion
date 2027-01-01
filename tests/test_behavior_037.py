@@ -14,7 +14,7 @@ import app
 import local_chat
 import profile_storage
 import profiles
-from persona_runtime import ANALYSIS_LIMIT, PersonaRuntime
+from persona_runtime import ANALYSIS_LIMIT, COMPACT_COMPARE_INSTRUCTION, COMPACT_INSTRUCTION, PersonaRuntime
 from tests.test_yoruichi_036 import DECISION, OPTIONS, appraisal_client, verdict
 
 
@@ -193,12 +193,13 @@ class Behavior037Tests(IsolatedAsyncioTestCase):
                                                                                      "COMPANION_AFFINITY_MODE": mode}):
                     runtime = self.create_runtime()
                     blocked = asyncio.Event()
+                    resume = asyncio.Event()
 
                     async def classify(request):
                         text = json.loads(request.content)["messages"][-1]["content"]
                         if queued and not blocked.is_set():
                             blocked.set()
-                            await asyncio.Future()
+                            await resume.wait()
                         return verdict(text)
 
                     with patch.object(local_chat, "llm", lambda _: appraisal_client(classify)):
@@ -210,38 +211,103 @@ class Behavior037Tests(IsolatedAsyncioTestCase):
                         if queued:
                             await asyncio.wait_for(blocked.wait(), 2)
                         self.time += timedelta(seconds=2)
-                        await self.deliver(second, runtime=runtime, related_answer_id=choice.id)
+                        await self.deliver(second, runtime=runtime, related_answer_id=choice.id, wait=not queued)
+                        if queued:
+                            resume.set()
+                            while job := runtime.scene("yoruichi").job:
+                                await asyncio.wait_for(job, 2)
                     applied = (2, 1) if mode == "active" else (0, 0)
                     self.assertEqual(self.entries(home), [("independence", 2, applied[0], str(choice.id)),
                                                           ("independence", 1, applied[1], None)])
                     self.assertEqual(profiles.relationship_snapshot(self.person).score, expected_score)
 
-    async def test_three_dialogue_interruptions_do_not_exhaust_appraisal(self):
-        interruptions, attempts = asyncio.Queue(), []
+    async def test_two_appraisals_share_one_executor(self):
+        started = []
+        first = asyncio.Event()
+        release = asyncio.Event()
+
+        async def classify(request):
+            started.append(json.loads(request.content)["messages"][-1]["content"])
+            first.set()
+            await release.wait()
+            return verdict(started[-1])
+
+        with patch.object(local_chat, "llm", lambda _: appraisal_client(classify)):
+            for character in ("yoruichi", "nika"):
+                message = app.Chat(character=character, thread_id=uuid4(), model="test",
+                                   messages=[app.Message(role="user", content=DECISION)])
+                turn = await self.runtime.prepare(app.character(character), uuid4(), message)
+                await self.runtime.release(turn, "done", "Понятно.")
+            await self.runtime.launch_analysis(turn)
+            await asyncio.wait_for(first.wait(), 2)
+            await asyncio.sleep(0)
+            self.assertEqual(started, [DECISION])
+            release.set()
+            while self.runtime.analysis_tasks:
+                await asyncio.wait_for(asyncio.gather(*self.runtime.analysis_tasks, return_exceptions=True), 2)
+        self.assertEqual(started, [DECISION, DECISION])
+
+    async def test_dialogue_preparation_does_not_retry_in_flight_appraisal(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+        attempts = []
 
         async def classify(request):
             text = json.loads(request.content)["messages"][-1]["content"]
             attempts.append(text)
-            if len(attempts) <= 3:
-                await interruptions.put(len(attempts))
-                await asyncio.Future()
+            started.set()
+            await release.wait()
             return verdict(text)
 
         other = app.character("nika")
-        other_thread = uuid4()
-        request = app.Chat(character="nika", thread_id=other_thread, model="test",
+        request = app.Chat(character="nika", thread_id=uuid4(), model="test",
                            messages=[app.Message(role="user", content="Назови три маршрута.")])
         with patch.object(local_chat, "llm", lambda _: appraisal_client(classify)):
             await self.deliver(DECISION, wait=False)
-            for expected in range(1, 4):
-                self.assertEqual(await asyncio.wait_for(interruptions.get(), 2), expected)
+            await asyncio.wait_for(started.wait(), 2)
+            for _ in range(3):
                 turn = await self.runtime.prepare(other, uuid4(), request)
                 await self.runtime.release(turn, "done", "Вот три маршрута.")
                 await self.runtime.launch_analysis(turn)
+                await asyncio.sleep(0)
+            release.set()
             while self.runtime.analysis_tasks:
                 await asyncio.wait_for(asyncio.gather(*self.runtime.analysis_tasks, return_exceptions=True), 2)
-        self.assertEqual(attempts, [DECISION] * 4)
+        self.assertEqual(attempts, [DECISION])
         self.assertEqual(self.entries(), [("independence", 1, 1, None)])
+
+    async def test_backend_change_drops_old_turns_and_alternate_route_never_appraises(self):
+        body = self.body(DECISION, scenario="choose")
+        runtime = self.runtime
+        with patch.object(local_chat, "llm") as appraisal:
+            old = await runtime.prepare(self.person, uuid4(), body)
+            await runtime.discard_appraisals()
+            await runtime.release(old, "done", "Понятно.")
+            await runtime.launch_analysis(old)
+
+            other = await runtime.prepare(self.person, uuid4(), body, allow_appraisal=False)
+            await runtime.release(other, "done", "Понятно.")
+            await runtime.launch_analysis(other)
+            appraisal.assert_not_called()
+        self.assertEqual(len(runtime.scene("yoruichi").pending), 0)
+        self.assertEqual(self.entries(), [])
+
+    async def test_compact_format_does_not_change_interaction_policy_or_require_returning_to_the_overlay(self):
+        body = self.body("Сравни защиту и вес").model_copy(update={"images": ["fixture"], "return_to_overlay": False})
+        baseline = await self.runtime.prepare(self.person, uuid4(), body)
+        await self.runtime.release(baseline, "cancelled", "")
+        self.assertNotIn(COMPACT_COMPARE_INSTRUCTION, baseline.instruction)
+
+        requested = body.model_copy(update={"compact_reply": True})
+        compact = await self.runtime.prepare(self.person, uuid4(), requested)
+        await self.runtime.release(compact, "cancelled", "")
+        self.assertIn(COMPACT_COMPARE_INSTRUCTION, compact.instruction)
+        self.assertEqual(compact.presentation["policy"], baseline.presentation["policy"])
+
+        text_only = self.body("Объясни, пригодится ли лёгкая сборка?").model_copy(update={"compact_reply": True})
+        text = await self.runtime.prepare(self.person, uuid4(), text_only)
+        await self.runtime.release(text, "cancelled", "")
+        self.assertIn(COMPACT_INSTRUCTION, text.instruction)
 
     async def test_queue_limit_deadline_and_memory_revocation_never_leave_late_results(self):
         runtime = self.runtime

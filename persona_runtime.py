@@ -21,6 +21,7 @@ from starlette.concurrency import run_in_threadpool
 import local_chat
 import profiles
 from live_mood import LiveMood
+from model_scheduler import ModelScheduler
 from persona.affinity import Affinity, Appraisal, Event, _entry
 from persona.appraisal import assessment_request, parse_assessment, potential_behavior
 from persona.arc import Moment, action_weights
@@ -34,6 +35,11 @@ TRY_BUILD = "Как испытать новую сборку в трениров
 GUIDED = {VERIFY: "precision", TRY_BUILD: "creativity"}
 CHOICE_INSTRUCTION = ("Помоги обсудить выбор. Дай два разных варианта отдельными строками с номерами «1.» и «2.». "
                       "Назови цену или риск каждого там, где он известен. Оставь собеседнику выбор допустимого риска.")
+COMPACT_INSTRUCTION = ("Начни с вывода или важных чисел. Ответь кратко. "
+                       "Оставь подробности для уточнения.")
+COMPACT_COMPARE_INSTRUCTION = ("Начни с вывода и укажи все известные различия. Сохрани знаки, единицы, "
+                               "неизвестные величины и существенные условия. Используй только подтверждённые "
+                               "фрагменты. Оставь подробности для уточнения.")
 OVERLAY_COMPARE_INSTRUCTION = ("Начни ответ с одного законченного самостоятельного предложения до 80 символов. "
                                "Сохрани в нём ключевой компромисс, знаки чисел, единицы измерения, неизвестные "
                                "значения и существенные условия. Не утверждай ничего о том, чего нет в подтверждённых "
@@ -152,6 +158,7 @@ class Turn:
     style_hint: tuple[UUID, str] | None = None
     approved_choice: Moment | None = None
     cooler_revision: int = 0
+    appraisal_revision: int | None = None
 
 
 @dataclass(frozen=True)
@@ -171,6 +178,7 @@ class Analysis:
     completed: datetime
     payload: dict | None = field(repr=False)
     deadline: float
+    result: Appraisal | None = None
 
 
 @dataclass
@@ -197,11 +205,13 @@ class Scene:
 
 
 class PersonaRuntime:
-    def __init__(self):
+    def __init__(self, *, scheduler: ModelScheduler | None = None):
         self.scenes = {}
         self.generating = set()
         self.analysis_tasks = set()
         self.closing = False
+        self.scheduler = scheduler if scheduler is not None else ModelScheduler()
+        self.appraisal_revision = 0
         # Calibration is neutral in the real profile. The server operator can
         # enable writing only after validating the chosen local model.
         self.apply_affinity = os.getenv("COMPANION_AFFINITY_MODE") == "active"
@@ -419,12 +429,8 @@ class PersonaRuntime:
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
 
-    async def _interrupt_analyses(self):
-        for scene in tuple(self.scenes.values()):
-            async with scene.lock:
-                self._pause_analysis(scene)
-
-    async def prepare(self, person, request_id, body):
+    async def prepare(self, person, request_id, body, *, allow_appraisal=True):
+        appraisal_revision = self.appraisal_revision if allow_appraisal else None
         key = person["id"]
         scene = self.scene(key)
         async with scene.lock:
@@ -499,18 +505,14 @@ class PersonaRuntime:
             instruction = view["system"]
             if advice_task:
                 instruction += "\n" + CHOICE_INSTRUCTION
+            elif getattr(body, "compact_reply", False):
+                instruction += "\n" + (COMPACT_COMPARE_INSTRUCTION if body.images else COMPACT_INSTRUCTION)
             elif getattr(body, "return_to_overlay", False) and body.images:
                 instruction += "\n" + OVERLAY_COMPARE_INSTRUCTION
             turn = Turn(request_id, thread, theme, person, body.model, body.mode, text, related, snapshot,
                         instruction, decision, response_topic, action_author(text), presentation,
-                        advice_task, style, approval, scene.cooler_revision)
+                        advice_task, style, approval, scene.cooler_revision, appraisal_revision)
             scene.active = turn
-        if decision.kind == "model":
-            try:
-                await self._interrupt_analyses()
-            except asyncio.CancelledError:
-                await self.release(turn, "cancelled", "")
-                raise
         return turn
 
     @staticmethod
@@ -569,8 +571,10 @@ class PersonaRuntime:
         if turn.cooler_revision != scene.cooler_revision or not turn.presentation["cooler_left"]:
             scene.arc.state.cooler_left = remaining
         turn.presentation["cooler_left"] = scene.arc.state.cooler_left
+        if not self.affinity_enabled or turn.appraisal_revision != self.appraisal_revision:
+            return advice
         if len(scene.pending) < ANALYSIS_LIMIT:
-            payload = None if not self.affinity_enabled or not turn.snapshot.auto or turn.author != "user" else assessment_request(
+            payload = None if not turn.snapshot.auto or turn.author != "user" else assessment_request(
                 scene.arc.p, turn.text, self.appraisal_model or turn.model, score=turn.snapshot.score)
             scene.pending.append(Analysis(turn, event, scene.arc.mood()[0], now, payload,
                                           monotonic() + ANALYSIS_TTL))
@@ -586,7 +590,11 @@ class PersonaRuntime:
                 self._start_analysis(scene)
 
     def _start_analysis(self, scene):
-        if not self.closing and not self.generating and scene.job is None and scene.pending:
+        if self.closing or self.generating or scene.job is not None:
+            return
+        while scene.pending and scene.pending[0].deadline <= monotonic():
+            scene.pending.popleft()
+        if scene.pending:
             analysis = scene.pending[0]
             task = asyncio.create_task(self._analyse(scene, analysis))
             self.analysis_tasks.add(task)
@@ -594,31 +602,40 @@ class PersonaRuntime:
             scene.job = task
 
     async def _analyse(self, scene, analysis):
-        result = None
-        remaining = analysis.deadline - monotonic()
         if analysis.payload is not None:
-            if remaining > 0:
-                try:
-                    timeout = min(8, remaining)
-                    async with asyncio.timeout(timeout):
-                        async with local_chat.llm(timeout) as client:
-                            response = await client.post("chat/completions", json=analysis.payload)
-                            raw = response.raise_for_status().json()["choices"][0]["message"]["content"]
-                            result = parse_assessment(raw, analysis.turn.text)
-                except (httpx.HTTPError, TimeoutError, ValueError, IndexError, KeyError, TypeError, RecursionError):
-                    LOG.info("Companion appraisal skipped: unavailable result")
-            else:
+            try:
+                async with self.scheduler.background(deadline=analysis.deadline):
+                    if not self.generating:
+                        analysis.result = await self._request_appraisal(analysis)
+                        analysis.payload = None
+            except TimeoutError:
                 LOG.info("Companion appraisal skipped: queue deadline expired")
+
         async with scene.lock:
             if scene.job is asyncio.current_task():
                 try:
                     if self.generating:
                         return
-                    scene.pending.popleft()
-                    await self._settle(scene, analysis, result)
+                    if analysis.payload is None or analysis.deadline <= monotonic():
+                        scene.pending.popleft()
+                    if analysis.payload is None and analysis.deadline > monotonic():
+                        await self._settle(scene, analysis, analysis.result)
                 finally:
                     scene.job = None
                 self._start_analysis(scene)
+
+    @staticmethod
+    async def _request_appraisal(analysis):
+        timeout = min(8, analysis.deadline - monotonic())
+        try:
+            async with asyncio.timeout(timeout):
+                async with local_chat.llm(timeout) as client:
+                    response = await client.post("chat/completions", json=analysis.payload)
+                    raw = response.raise_for_status().json()["choices"][0]["message"]["content"]
+                    return parse_assessment(raw, analysis.turn.text)
+        except (httpx.HTTPError, TimeoutError, ValueError, IndexError, KeyError, TypeError, RecursionError):
+            LOG.info("Companion appraisal skipped: unavailable result")
+        return None
 
     @staticmethod
     def _episode_topic(turn, appraisal):
@@ -721,11 +738,15 @@ class PersonaRuntime:
         await self.launch_analysis(active)
         return active.id if active is not None else None
 
-    async def shutdown(self):
-        self.closing = True
+    async def discard_appraisals(self):
+        self.appraisal_revision += 1
         for scene in tuple(self.scenes.values()):
             async with scene.lock:
                 self._discard_analyses(scene)
         tasks = tuple(self.analysis_tasks)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def shutdown(self):
+        self.closing = True
+        await self.discard_appraisals()

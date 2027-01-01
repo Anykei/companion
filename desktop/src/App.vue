@@ -17,7 +17,7 @@ import type { Exchange } from './domain';
 import { hasGestureZones } from './gesture-zones';
 import type { Contact } from './director';
 import { useDesktop } from './useDesktop';
-import type { CharacterId, ChatMode, DesktopSurface, Framing, Profile, ProfilePatch, Scenario, SpeechCorner } from './types';
+import type { CharacterId, ChatMode, DesktopSurface, Framing, ModelBackend, Profile, ProfilePatch, Scenario, SpeechCorner } from './types';
 
 const state = reactive(useDesktop());
 const stageAvatar = ref<InstanceType<typeof Avatar>>();
@@ -56,10 +56,10 @@ const nativeSurface = computed<DesktopSurface | undefined>(() => {
   if (kind === 'compose' && (state.prompt || state.captureSources || state.captureBusy && lastKind === 'confirm')) return 'confirm';
   return kind;
 });
-const compactStatus = computed(() => clipboardStatus.value || state.chat.notice || state.actionError || state.serviceError
-  || state.streamStatus || state.modelError);
+const compactStatus = computed(() => state.preparing ? 'Подготовка запроса…'
+  : clipboardStatus.value || state.chat.notice || state.actionError || state.serviceError || state.streamStatus || state.modelNotice);
 const canSendCompact = computed(() => Boolean(state.profile && state.chat.draft.trim() && !state.active && !attachmentBusy.value
-  && !state.profileBusy && !state.serviceError));
+  && !state.profileBusy && !state.serviceError && !state.modelBlocked));
 const canAttachCompact = computed(() => Boolean(state.profile && !attachmentBusy.value && state.chat.attachments.length < 2));
 const replacement = ref<number>();
 const busyHere = computed(() => state.active?.character === state.character?.id && state.active !== undefined);
@@ -174,6 +174,7 @@ function shortcut(event: KeyboardEvent) {
     return;
   }
   event.preventDefault();
+  if (state.preparing) void state.stop();
   if (page.value === 'persona') page.value = 'profile';
   else if (page.value !== 'chat') closePage();
   else if (state.profile) void state.setMode('observe');
@@ -322,13 +323,14 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
 
 <template>
   <div v-if="state.surface?.kind === 'actions'" class="compact-host compact-host--actions">
-    <AvatarActions :ready="Boolean(state.currentAnswer)" :busy="busyHere" :retry="Boolean(state.chat.draft.trim() && state.chat.notice)" :loading="!state.profile && state.loading"
+    <AvatarActions :ready="Boolean(state.currentAnswer)" :busy="busyHere || state.preparing" :retry="Boolean(state.chat.draft.trim() && state.chat.notice)" :loading="!state.profile && state.loading"
       @ask="state.showSurface('compose')" @read="state.openAnswer" @settings="system" @stop="state.stop"
       @enter="state.hoverActions(true)" @leave="state.hoverActions(false)" />
   </div>
   <div v-else-if="compactKind" class="compact-host" ref="compactHost">
     <AvatarConversation ref="compact" :kind="compactKind" :name="state.profile?.name ?? state.character?.name ?? 'Companion Lab'"
       :draft="state.chat.draft" :text="state.readItem?.answer" :status="compactStatus" :busy="Boolean(state.active)"
+      :preparing="state.preparing" :destination="state.modelDestination" :connection-blocked="state.modelBlocked" :other-history="state.otherModelHistory"
       :can-send="canSendCompact" :can-attach="canAttachCompact" :ready="Boolean(state.currentAnswer)"
       :retry="Boolean(state.chat.draft.trim() && state.chat.notice)" :loading="!state.profile && state.loading"
       :attachments="state.chat.attachments" :can-capture-window="Boolean(state.diagnostics?.capture_window)"
@@ -433,7 +435,7 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
         @close="closePage" @status="state.acceptGameSessionStatus"
         @allowed-games="(games) => state.updateSettings({ game_allowed: games })"
         @auto-start="(enabled) => state.updateSettings({ game_auto_start: enabled })" />
-      <SystemSettings v-else-if="page === 'system'" :settings="state.settings" :diagnostics="state.diagnostics" :has-model="Boolean(state.model)"
+      <SystemSettings v-else-if="page === 'system'" :settings="state.settings" :diagnostics="state.diagnostics" :has-model="Boolean(state.model && !state.modelBlocked)"
         :vision="state.vision" @close="closePage" @scale="state.updateSettings({ overlay_scale: $event })"
         @shortcut="state.configureShortcut" @refresh="state.getDiagnostics" @quit="state.quit" @verify="state.verifyVision" @vision="state.markCapability">
         <section v-if="state.surface?.kind === 'settings'" class="settings-group" aria-labelledby="appearance-and-model">
@@ -448,15 +450,22 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
               <option v-for="framing in state.availableFramings" :key="framing" :value="framing">{{ framingLabels[framing] }}</option>
             </select>
           </label>
+          <label class="field">Подключение модели
+            <select :value="state.modelBackend" :disabled="Boolean(state.active) || state.preparing || state.backendChanging"
+              @change="state.chooseBackend(($event.target as HTMLSelectElement).value as ModelBackend)">
+              <option v-for="(label, name) in state.backendLabels" :key="name" :value="name">{{ label }}</option>
+            </select>
+          </label>
           <label class="field">Локальная модель
-            <select aria-label="Локальная модель" :value="state.model" :disabled="Boolean(state.active) || state.preparing || !state.models.length"
+            <select aria-label="Локальная модель" :value="state.model" :disabled="Boolean(state.active) || state.preparing || state.backendChanging || !state.models.length"
               @change="state.updateSettings({ model: ($event.target as HTMLSelectElement).value })">
-              <option v-if="!state.models.length" value="">{{ state.modelBusy ? 'Поиск моделей…' : 'Нет модели' }}</option>
+              <option v-if="state.model && !state.models.includes(state.model)" :value="state.model" disabled>{{ state.model }} · недоступна</option>
+              <option v-else-if="!state.models.length" value="">{{ state.modelBusy ? 'Поиск моделей…' : 'Нет модели' }}</option>
               <option v-for="item in state.models" :key="item" :value="item">{{ item }}</option>
             </select>
           </label>
-          <button class="quiet" type="button" :disabled="state.modelBusy" @click="state.loadModels">Обновить модели</button>
-          <p v-if="state.modelError" role="status">{{ state.modelError }}</p>
+          <button class="quiet" type="button" :disabled="state.modelBusy || state.backendChanging" @click="state.loadModels">Обновить модели</button>
+          <p v-if="state.modelNotice" role="status">{{ state.modelNotice }}</p>
         </section>
         <section v-if="state.surface?.kind === 'settings'" class="settings-group" aria-labelledby="question-shortcut-heading">
           <h3 id="question-shortcut-heading">Быстрый вопрос</h3>
@@ -512,11 +521,12 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
 
       <section v-else class="workspace chat" aria-labelledby="chat-heading">
         <header class="workspace-head chat-head">
-          <div><h2 id="chat-heading">Диалог</h2><p class="provider"><span :class="{ connected: state.model }"></span>LM Studio</p></div>
+          <div><h2 id="chat-heading">Диалог</h2><p class="provider"><span :class="{ connected: state.model && !state.modelBlocked }"></span>{{ state.backendLabels[state.modelBackend] }}</p></div>
           <div class="model-controls">
             <select aria-label="Локальная модель" :value="state.model" :disabled="!state.models.length || state.preparing || Boolean(state.active)"
               @change="state.updateSettings({ model: ($event.target as HTMLSelectElement).value })">
-              <option v-if="!state.models.length" value="">{{ state.modelBusy ? 'Поиск моделей…' : 'Нет модели' }}</option>
+              <option v-if="state.model && !state.models.includes(state.model)" :value="state.model" disabled>{{ state.model }} · недоступна</option>
+              <option v-else-if="!state.models.length" value="">{{ state.modelBusy ? 'Поиск моделей…' : 'Нет модели' }}</option>
               <option v-for="item in state.models" :key="item" :value="item">{{ item }}</option>
             </select>
             <button class="quiet icon-button" type="button" aria-label="Обновить список моделей" title="Обновить список моделей" :disabled="state.modelBusy" @click="state.loadModels">↻</button>
@@ -580,7 +590,7 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
                   @click="state.giveFeedback(item, item.liked ? 'undo' : 'like')">Мне приятно</button>
                 <button class="quiet" type="button" :disabled="state.profileBusy || Boolean(state.active)"
                   @click="state.giveFeedback(item, 'cooler')">Чуть сдержаннее</button>
-                <button v-if="item.canReplyToAdvice" class="quiet" type="button" :disabled="Boolean(state.active)"
+                <button v-if="state.canReplyTo(item)" class="quiet" type="button" :disabled="Boolean(state.active)"
                   @click="reply(item)">Ответить на совет</button>
               </div>
               <small v-if="item.state === 'complete' && state.character?.id === 'yoruichi' && state.companion?.affinity_mode" class="subtle">
@@ -591,7 +601,7 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
           </article>
         </div>
 
-        <p v-if="state.chat.notice || state.streamStatus || state.modelError" class="notice chat-notice" role="status">{{ state.chat.notice || state.streamStatus || state.modelError }}</p>
+        <p v-if="state.preparing || state.chat.notice || state.streamStatus || state.modelNotice" class="notice chat-notice" role="status">{{ state.preparing ? 'Подготовка запроса…' : state.chat.notice || state.streamStatus || state.modelNotice }}</p>
         <form v-if="!state.surface" class="composer" @submit.prevent="state.submit()">
           <div v-if="state.chat.relatedAnswerId" class="chat-link">
             <span>Ответ на совет</span>
@@ -616,7 +626,7 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
             </div>
           </div>
           <textarea ref="questionInput" v-model="state.chat.draft" aria-label="Сообщение" rows="2" maxlength="4000"
-            :disabled="!state.profile || busyHere || state.preparing || state.clearing" placeholder="Задай вопрос героине…" @keydown="submitKey"></textarea>
+            :disabled="!state.profile || busyHere || state.clearing" placeholder="Задай вопрос героине…" @keydown="submitKey"></textarea>
           <div class="composer-actions">
             <button class="quiet" type="button" :disabled="!state.profile || attachmentBusy || state.chat.attachments.length >= 2" @click="openFiles()">Добавить файл</button>
             <button v-if="state.character?.id === 'yoruichi' && !state.chat.relatedAnswerId && !state.chat.discussChoice" class="quiet"
@@ -629,15 +639,15 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
                 :title="state.diagnostics?.capture_detail" @click="state.capture(kind)">{{ label }}</button>
             </template>
             <span class="capacity" :title="'Можно вставить снимок из буфера обмена'">{{ state.chat.attachments.length }} / 2</span>
-            <button v-if="state.active" class="primary stop" :disabled="state.active.stopping" type="button" @click="state.stop">{{ state.active.stopping ? 'Остановка…' : 'Остановить' }}</button>
-            <button v-if="!state.active && state.chat.bypass" class="quiet" type="button"
-              :disabled="!state.chat.draft.trim() || attachmentBusy || state.profileBusy || Boolean(state.serviceError)"
+            <button v-if="state.active || state.preparing" class="primary stop" :disabled="state.active?.stopping" type="button" @click="state.stop">{{ state.active?.stopping ? 'Остановка…' : 'Остановить' }}</button>
+            <button v-if="!state.active && !state.preparing && state.chat.bypass" class="quiet" type="button"
+              :disabled="!state.chat.draft.trim() || attachmentBusy || state.profileBusy || Boolean(state.serviceError) || state.modelBlocked"
               @click="state.submit(true)">Отправить как есть</button>
-            <button v-if="!state.active && state.chat.attachments.length" class="quiet" type="button"
-              :disabled="!state.chat.draft.trim() || attachmentBusy || state.profileBusy || Boolean(state.serviceError)"
+            <button v-if="!state.active && !state.preparing && state.chat.attachments.length" class="quiet" type="button"
+              :disabled="!state.chat.draft.trim() || attachmentBusy || state.profileBusy || Boolean(state.serviceError) || state.modelBlocked"
               :aria-describedby="state.replyHint ? 'reply-hint' : undefined"
               @click="state.submit(false, true)">Спросить и вернуться к героине</button>
-            <button v-if="!state.active" class="primary" type="submit" :disabled="!state.profile || !state.chat.draft.trim() || attachmentBusy || state.profileBusy || Boolean(state.serviceError)">
+            <button v-if="!state.active && !state.preparing" class="primary" type="submit" :disabled="!state.profile || !state.chat.draft.trim() || attachmentBusy || state.profileBusy || Boolean(state.serviceError) || state.modelBlocked">
               {{ target && (target.state === 'error' || target.state === 'cancelled') && target.question === state.chat.draft.trim() ? 'Повторить' : 'Отправить' }} <span aria-hidden="true">↑</span>
             </button>
           </div>

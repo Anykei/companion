@@ -1,4 +1,5 @@
 use super::{Desktop, Mode, WindowState, edge_attachment, game_session, overlay_window, set_mode, utterance};
+use super::surface::Kind as SurfaceKind;
 use crate::platform;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -432,8 +433,12 @@ fn permits(style: &Value, kind: MotionKind) -> bool {
                 && options["quiet"] != true
                 && options["walk_pinned"] == false
         }
-        MotionKind::Drag => options["overlay_drag"] == true,
+        MotionKind::Drag => options["overlay_drag"] == true && options["speech_busy"] != true,
     }
+}
+
+fn permits_surface(surface: SurfaceKind, kind: MotionKind) -> bool {
+    surface == SurfaceKind::Closed || kind == MotionKind::Drag && surface == SurfaceKind::Actions
 }
 
 fn admitted_walks() -> impl Iterator<Item = &'static str> {
@@ -557,6 +562,7 @@ fn presentation_current(
         (Some(id), Some(route)) => {
             route.id == id
                 && permits(style, route.kind)
+                && permits_surface(state.surface.kind, route.kind)
                 && route.last_frame.is_none_or(|previous| previous < frame)
         }
         (None, None) => state
@@ -636,6 +642,9 @@ pub(super) fn begin_overlay_motion(
     }
     let (display, origin) = display(&window)?;
     let desktop = window.state::<Desktop>();
+    if desktop.capture.is_running() {
+        return Err(STALE.into());
+    }
     let mut window_state = desktop.window.lock().unwrap();
     window_state.walk.refresh(&display);
     if window_state.mode.mode != Mode::Desktop || window_state.input_locked || !input_available() {
@@ -645,6 +654,7 @@ pub(super) fn begin_overlay_motion(
     if window_state.walk.epoch != epoch
         || style["animation"]["epoch"].as_u64() != Some(scene_epoch)
         || !permits(style, kind)
+        || !permits_surface(window_state.surface.kind, kind)
         || window_state.walk.active.is_some() || window_state.edge.is_some()
         || window_state
             .walk
@@ -655,7 +665,7 @@ pub(super) fn begin_overlay_motion(
         return Err(STALE.into());
     }
     if kind == MotionKind::Walk {
-        if guard_cursor != Some(true) || window_state.surface.kind.is_open() {
+        if guard_cursor != Some(true) {
             return Err(STALE.into());
         }
         let limits = limits.ok_or("Для прогулки нужны границы маршрута.")?;
@@ -725,9 +735,10 @@ pub(super) fn present_overlay_frame(
     desktop_window(&window)?;
     let (display, current) = display(&window)?;
     let desktop = window.state::<Desktop>();
+    let motion_blocked = route_id.is_some() && (!input_available() || desktop.capture.is_running());
     let mut state = desktop.window.lock().unwrap();
     state.walk.refresh(&display);
-    if state.input_locked || route_id.is_some() && !input_available() {
+    if state.input_locked || motion_blocked {
         state.walk.active = None;
         return Err(STALE.into());
     }
@@ -755,6 +766,7 @@ pub(super) fn present_overlay_frame(
         let route = state.walk.active.as_ref().ok_or(STALE)?;
         if route.id != id
             || !permits(style, route.kind)
+            || !permits_surface(state.surface.kind, route.kind)
             || route.display != display
             || route.last_frame.is_some_and(|previous| previous >= frame)
         {
@@ -914,6 +926,7 @@ pub(super) fn end_overlay_motion(
 ) -> Result<(), String> {
     desktop_window(&window)?;
     let desktop = window.state::<Desktop>();
+    let capturing = desktop.capture.is_running();
     let mut state = desktop.window.lock().unwrap();
     if epoch != state.walk.epoch
         || !state
@@ -926,7 +939,8 @@ pub(super) fn end_overlay_motion(
     }
     let motion = state.walk.active.take().unwrap();
     if commit == Some(true) && motion.kind == MotionKind::Drag && motion.last_frame.is_some()
-        && !state.input_locked && input_available() {
+        && !state.input_locked && !capturing && permits_surface(state.surface.kind, motion.kind)
+        && state.overlay.as_ref().is_some_and(|style| permits(style, motion.kind)) && input_available() {
         let character = state
             .overlay
             .as_ref()
@@ -1296,6 +1310,9 @@ mod tests {
         scene["walk"]["busy"] = json!(true);
         assert!(!permits(&scene, MotionKind::Walk));
         assert!(permits(&scene, MotionKind::Drag));
+        scene["walk"]["speech_busy"] = json!(true);
+        assert!(!permits(&scene, MotionKind::Drag));
+        scene["walk"]["speech_busy"] = json!(false);
         scene["walk"]["busy"] = json!(false);
         scene["walk"]["walk_pinned"] = json!(true);
         assert!(!permits(&scene, MotionKind::Walk));
@@ -1305,6 +1322,18 @@ mod tests {
         scene["walk"]["walk_pinned"] = json!(false);
         scene["avatar"]["framing"] = json!("torso");
         assert!(!permits(&scene, MotionKind::Walk));
+    }
+
+    #[test]
+    fn passive_surface_allows_drag_while_active_surfaces_block_motion() {
+        assert!(permits_surface(SurfaceKind::Closed, MotionKind::Walk));
+        assert!(permits_surface(SurfaceKind::Closed, MotionKind::Drag));
+        assert!(!permits_surface(SurfaceKind::Actions, MotionKind::Walk));
+        assert!(permits_surface(SurfaceKind::Actions, MotionKind::Drag));
+        for surface in [SurfaceKind::Compose, SurfaceKind::Confirm, SurfaceKind::Crop, SurfaceKind::Read] {
+            assert!(!permits_surface(surface, MotionKind::Walk));
+            assert!(!permits_surface(surface, MotionKind::Drag));
+        }
     }
 
     #[test]

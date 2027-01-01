@@ -27,7 +27,7 @@ const artworkPaths = (clips) => clips.flatMap(({ source }) => source.type === 'f
   ? source.frames.map(([file]) => file) : [source.file]);
 
 function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overlayWalk, overlayLook, overlayFraming,
-  admittedLooks, gameSupport, gameInstalled, idleRandom, desktopInitiative }) {
+  admittedLooks, gameSupport, gameInstalled, idleRandom, desktopInitiative, savedModel, speechQuiet, speechGame, routedModels }) {
   let serial = 0;
   let current;
   const callbacks = new Map();
@@ -54,6 +54,9 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
   let releaseCapture;
   let releaseFirst;
   let releaseLast;
+  let holdCapability = false;
+  let releaseCapability;
+  let capabilityBackend;
   const sampleImage = (width, height, type) => {
     const canvas = document.createElement('canvas');
     canvas.width = width;
@@ -63,10 +66,15 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
     paint.fillRect(0, 0, width, height);
     return canvas.toDataURL(type);
   };
-  const settings = { character: 'nika', model: 'fixture-vision', overlay_scale: 1, shortcut: '',
+  const settings = { character: 'nika', model: savedModel ?? (modelAvailable ? 'fixture-vision' : ''), overlay_scale: 1, shortcut: '',
+    model_backend: routedModels ? 'lm_studio' : undefined,
+    speech_quiet: speechQuiet, speech_game: speechGame,
     ...JSON.parse(sessionStorage.getItem('fixture-game-settings') ?? '{}') };
   const utterances = [];
   const dismissedUtterances = [];
+  const route = (backend = settings.model_backend) => routedModels ? { backend_id: backend,
+    endpoint: `http://127.0.0.1:${backend === 'radxa_ssh' ? 1235 : 1234}/v1`,
+    connection_revision: `fixture-${backend}` } : undefined;
   const currentMatches = new Map();
   const completedAdvances = new Set();
   let captionResult = 'painted';
@@ -181,6 +189,10 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
     releaseFirst: () => releaseFirst?.(),
     releaseLast: () => releaseLast?.(),
     enableModel: () => { modelAvailable = true; },
+    holdCapability: () => { holdCapability = true; },
+    capabilityFrom: (backend) => { capabilityBackend = backend; },
+    capabilityPending: () => Boolean(releaseCapability),
+    releaseCapability: () => { releaseCapability?.(); releaseCapability = undefined; },
     loseSceneResponse: () => { sceneResponseLost = true; },
     addFixtureEpisode: (character, episode) => companionRecords.get(character).episodes.push(episode),
     finishCapture: () => releaseCapture?.() };
@@ -275,8 +287,13 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
             sessionStorage.setItem('fixture-game-settings', JSON.stringify({ game_allowed, game_auto_start, game_count_results }));
           }
           return { ...settings };
-        case 'get_models': return { models: modelAvailable ? ['fixture-vision'] : [] };
-        case 'get_model_capability': return { vision: 'supported' };
+        case 'get_models': return { models: modelAvailable ? ['fixture-vision'] : [], route: route() };
+        case 'get_model_capability':
+          if (holdCapability) {
+            holdCapability = false;
+            await new Promise((resolve) => { releaseCapability = resolve; });
+          }
+          return { vision: 'supported', route: route(capabilityBackend) };
         case 'game_session_status': return gameStatus();
         case 'game_auto_catalog': return gameCatalog();
         case 'game_auto_authorize':
@@ -485,7 +502,7 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
 async function browserFixture(t, path = '/', { motion = false, reducedMotion = 'no-preference', capture,
   modelAvailable = true, stormFocus = false, overlayWalk = false, controlledClock = false, gameSupport = false,
   overlayLook = 'storm', overlayFraming = 'full', admittedLooks = ['storm'], gameInstalled = true, idleRandom = false,
-  desktopInitiative = true } = {}) {
+  desktopInitiative = true, savedModel, speechQuiet, speechGame, routedModels = true } = {}) {
   const server = createServer(async (req, res) => {
     const path = resolve(dist, `.${req.url === '/' ? '/index.html' : req.url}`);
     if (!path.startsWith(dist + sep)) { res.writeHead(404).end(); return; }
@@ -507,7 +524,7 @@ async function browserFixture(t, path = '/', { motion = false, reducedMotion = '
   page.on('pageerror', (error) => errors.push(error));
   const people = stormFocus ? characters : characters.map((person) => ({ ...person, selectable: true }));
   await page.addInitScript(tauriMock, { people, motion, capture, modelAvailable, stormFocus, overlayWalk, overlayLook,
-    overlayFraming, admittedLooks, gameSupport, gameInstalled, idleRandom, desktopInitiative });
+    overlayFraming, admittedLooks, gameSupport, gameInstalled, idleRandom, desktopInitiative, savedModel, speechQuiet, speechGame, routedModels });
   await page.goto(`http://127.0.0.1:${server.address().port}${path}`);
   if (path === '/') await page.getByRole('heading', { name: stormFocus ? 'Йоруичи' : 'Ника', exact: true }).waitFor();
   return { page, errors };
@@ -712,6 +729,11 @@ async function crop(page, path) {
   await dialog.getByRole('button', { name: 'Предпросмотр фрагмента' }).click();
   await dialog.getByRole('img', { name: 'Фрагмент, который будет приложен к сообщению' }).waitFor();
   await dialog.getByRole('button', { name: 'Подтвердить фрагмент' }).click();
+}
+
+async function sendFragments(page) {
+  await page.getByRole('dialog', { name: 'Отправить подтверждённые фрагменты?' })
+    .getByRole('button', { name: 'С фрагментами', exact: true }).click();
 }
 
 test('new topics, local notices and explicit retries preserve the thread boundary', { timeout: 20_000 }, async (t) => {
@@ -962,6 +984,7 @@ test('client sends two confirmed crops with zero control-frame pixels and restor
   await page.getByRole('button', { name: 'Мира', exact: true }).click();
   assert.equal(await question.inputValue(), 'Кому отдать и что мы потеряем при замене?');
   await page.getByRole('button', { name: 'Отправить' }).click();
+  await sendFragments(page);
   await page.getByText('Защита +3, вес +2.', { exact: true }).waitFor();
   const result = await page.evaluate(async () => {
     const requests = window.__companionTest.requests;
@@ -1042,6 +1065,7 @@ test('confirmed crops return on acceptance, show one quiet thought and publish o
   await crop(page, fixture('card-b.png'));
   await page.getByRole('textbox', { name: 'Сообщение' }).fill('Сравни подтверждённые фрагменты.');
   await page.getByRole('button', { name: 'Спросить и вернуться к героине' }).click();
+  await sendFragments(page);
   await page.waitForFunction(() => window.__companionTest.requests.length === 1);
   assert.equal(await page.evaluate(() => window.__companionTest.utterances.length), 0);
   await page.clock.fastForward(12_100);
@@ -1074,6 +1098,7 @@ async function completeProjectedReply(page, count) {
   await crop(page, fixture('card-b.png'));
   await page.getByRole('textbox', { name: 'Сообщение' }).fill('Сравни подтверждённые фрагменты.');
   await page.getByRole('button', { name: 'Спросить и вернуться к героине' }).click();
+  await sendFragments(page);
   await page.waitForFunction((expected) => window.__companionTest.requests.length === expected, count);
   await page.evaluate(() => window.__companionTest.releaseFirst());
   await page.evaluate(() => window.__companionTest.releaseLast());
@@ -1844,11 +1869,81 @@ test('native preview selects original pixels at fractional DPI and sends only th
   assert.equal(await page.evaluate(() => window.__companionTest.requests.length), 0);
   await page.getByRole('textbox', { name: 'Сообщение' }).fill('Опиши подтверждённую область');
   await page.getByRole('button', { name: 'Отправить' }).click();
+  await sendFragments(page);
   await page.getByText('Защита +3, вес +2.', { exact: true }).waitFor();
   const { captures, requests } = await page.evaluate(() => window.__companionTest);
   assert.equal(requests.length, 1);
   assert.deepEqual(requests[0].images, [cropUrl]);
   assert.deepEqual(captures.cancelled, [captures.started[0].captureId]);
+  assert.deepEqual(errors, []);
+});
+
+test('BM P2 allows an explicit tap through passive strip state and blocks it when the editor opens', { timeout: 25_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/overlay.html', { overlayWalk: true });
+  const head = await page.waitForFunction(() => window.__companionTest.walking.speech?.face, null, { timeout: 4000 })
+    .then(value => value.jsonValue());
+  const portrait = page.locator('.avatar__portrait');
+  await page.evaluate(() => {
+    const app = window.__companionTest;
+    const state = { ...app.overlay, actions_suppressed: false,
+      walk: { ...app.overlay.walk, busy: true, speech_busy: false, touch: 'reserved' } };
+    app.emit('companion://overlay', state);
+  });
+  await page.mouse.click(head.x, head.y);
+  await page.locator('.avatar__portrait[data-action="look"]').waitFor({ timeout: 4000 });
+  await page.evaluate(() => {
+    const app = window.__companionTest;
+    app.emit('companion://overlay', { ...app.overlay,
+      walk: { ...app.overlay.walk, busy: true, speech_busy: true, touch: 'reserved' } });
+  });
+  await page.locator('.avatar__portrait[data-action="idle"]').waitFor({ timeout: 4000 });
+  await page.mouse.click(head.x, head.y);
+  await page.mouse.move(head.x, head.y);
+  await page.mouse.down();
+  await page.mouse.move(head.x + 26, head.y + 21, { steps: 4 });
+  await page.mouse.up();
+  await page.waitForTimeout(100);
+  assert.equal(await portrait.getAttribute('data-action'), 'idle');
+  assert.equal(await page.evaluate(() => window.__companionTest.walking.begun.length), 0);
+
+  await page.evaluate(() => {
+    const app = window.__companionTest;
+    app.emit('companion://overlay', { ...app.overlay, actions_suppressed: false,
+      walk: { ...app.overlay.walk, busy: true, speech_busy: false, touch: 'reserved' } });
+  });
+  await page.mouse.move(head.x, head.y);
+  await page.mouse.down();
+  await page.mouse.move(head.x + 26, head.y + 21);
+  await page.mouse.up();
+  await page.waitForFunction(() => window.__companionTest.walking.begun.some(({ kind }) => kind === 'drag'),
+    null, { timeout: 4000 });
+  assert.deepEqual(errors, []);
+});
+
+test('BM P2 turning initiative off revokes cursor attention and discards a late look', { timeout: 20_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/overlay.html', { overlayWalk: true });
+  await page.waitForFunction(() => window.__companionTest.walking.speech);
+  await page.evaluate(() => {
+    const app = window.__companionTest;
+    app.emit('companion://overlay', { ...app.overlay, revision: 6,
+      walk: { ...app.overlay.walk, attention: true, initiative: 'rare' } });
+  });
+  const lease = await page.waitForFunction(() => {
+    const lease = window.__companionTest.attention.at(-1);
+    return lease?.face && !lease.suspended && lease;
+  }).then(value => value.jsonValue());
+  await page.evaluate((stale) => {
+    const app = window.__companionTest;
+    app.emit('companion://overlay', { ...app.overlay, revision: 6,
+      walk: { ...app.overlay.walk, attention: true, initiative: 'off' } });
+    app.emit('companion://cursor-attention', { ...stale, direction: 'right' });
+  }, lease);
+  await page.waitForFunction((previous) => {
+    const current = window.__companionTest.attention.at(-1);
+    return current.generation > previous && !current.face;
+  }, lease.generation, { timeout: 4000 });
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator('.avatar__portrait[data-action="look"]').count(), 0);
   assert.deepEqual(errors, []);
 });
 
@@ -2096,4 +2191,152 @@ test('R3 a local answer without an acceptance message remains readable without a
   assert.equal(await page.evaluate(() => window.__companionTest.requests[0].model), '');
   assert.equal(await page.locator('.main-grid').count(), 0);
   assert.deepEqual(errors, []);
+});
+
+test('BM keeps a missing selected model and sends neither the draft nor its crop to the other model', { timeout: 25_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { stormFocus: true, savedModel: 'BM-Expected' });
+  page.setDefaultTimeout(4500);
+  const field = await openCompact(page);
+  await field.fill('Что видно на карточке?');
+  await crop(page, fixture('card-a.png'));
+  await field.press('Enter');
+  await page.getByText('Выбранная модель «BM-Expected» недоступна. Выбери модель в настройках.', { exact: true }).waitFor();
+  assert.equal(await field.inputValue(), 'Что видно на карточке?');
+  assert.equal(await page.getByRole('list', { name: 'Подтверждённые фрагменты' }).locator('img').count(), 1);
+  assert.equal(await page.getByRole('button', { name: 'Отправить', exact: true }).count(), 0);
+  assert.equal(await page.evaluate(() => window.__companionTest.savedSettings().model), 'BM-Expected');
+  assert.equal(await page.evaluate(() => window.__companionTest.requests.length), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('BM sends one immutable Enter snapshot after consent and preserves a newer draft', { timeout: 25_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { stormFocus: true });
+  page.setDefaultTimeout(4500);
+  const field = await openCompact(page);
+  await crop(page, fixture('card-a.png'));
+  await field.fill('Первый вопрос');
+  await page.evaluate(() => window.__companionTest.holdCapability());
+  await field.press('Enter');
+  await page.waitForFunction(() => window.__companionTest.capabilityPending());
+  await field.fill('Новый черновик');
+  await field.press('Enter');
+  await page.evaluate(() => window.__companionTest.releaseCapability());
+  const consent = page.getByRole('dialog', { name: 'Отправить подтверждённые фрагменты?' });
+  await consent.getByText('Первый вопрос', { exact: true }).waitFor();
+  assert.equal(await consent.getByRole('list', { name: 'Фрагменты к запросу' }).locator('img').count(), 1);
+  assert.equal(await page.evaluate(() => window.__companionTest.requests.length), 0);
+  await sendFragments(page);
+  await field.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => window.__companionTest.overlay.reply_ready);
+  const requests = await page.evaluate(() => window.__companionTest.requests);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].messages.at(-1).content, 'Первый вопрос');
+  assert.equal(requests[0].images.length, 1);
+  assert.equal(requests[0].images_confirmed, true);
+  assert.equal(requests[0].compact_reply, true);
+  assert.equal(await (await openCompact(page)).inputValue(), 'Новый черновик');
+  assert.equal(await page.getByRole('list', { name: 'Подтверждённые фрагменты' }).locator('img').count(), 1);
+  assert.deepEqual(errors, []);
+});
+
+test('BM stops preparing or collapses the editor before late capability can send the draft', { timeout: 25_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { stormFocus: true });
+  page.setDefaultTimeout(4500);
+  const field = await openCompact(page);
+  await crop(page, fixture('card-a.png'));
+  await field.fill('Вопрос, который я отменю');
+  await page.evaluate(() => window.__companionTest.holdCapability());
+  await field.press('Enter');
+  await page.waitForFunction(() => window.__companionTest.capabilityPending());
+  await page.evaluate(() => {
+    const app = window.__companionTest;
+    app.emit('companion://surface', { kind: 'stop' });
+    app.releaseCapability();
+  });
+  await page.getByText('Подготовка запроса остановлена.', { exact: true }).waitFor();
+  assert.equal(await field.inputValue(), 'Вопрос, который я отменю');
+  assert.equal(await page.getByRole('list', { name: 'Подтверждённые фрагменты' }).locator('img').count(), 1);
+  assert.equal(await page.evaluate(() => window.__companionTest.requests.length), 0);
+  await page.evaluate(() => window.__companionTest.holdCapability());
+  await field.press('Enter');
+  await page.waitForFunction(() => window.__companionTest.capabilityPending());
+  await field.fill('Новая редакция');
+  await field.press('Escape');
+  await field.waitFor({ state: 'detached' });
+  await page.evaluate(() => window.__companionTest.releaseCapability());
+  assert.equal(await (await openCompact(page)).inputValue(), 'Новая редакция');
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  assert.equal(await page.evaluate(() => window.__companionTest.requests.length), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('BM leaves prior history and advice local when the same model ID is selected at another endpoint', { timeout: 25_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { stormFocus: true, routedModels: true });
+  page.setDefaultTimeout(4500);
+  const field = await openCompact(page);
+  await page.getByText(/http:\/\/127\.0\.0\.1:1234\/v1/).waitFor();
+  await field.fill('Как самостоятельно перепроверить цифры?');
+  await field.press('Enter');
+  await page.waitForFunction(() => window.__companionTest.overlay.reply_ready);
+  await page.evaluate(() => window.__companionTest.emit('companion://surface', { kind: 'settings' }));
+  await page.getByRole('combobox', { name: 'Подключение модели' }).selectOption('radxa_ssh');
+  await page.waitForFunction(() => window.__companionTest.savedSettings().model_backend === 'radxa_ssh');
+  await openCompact(page);
+  await page.getByText(/http:\/\/127\.0\.0\.1:1235\/v1/).waitFor();
+  await page.getByText('История другого подключения не будет отправлена.', { exact: true }).waitFor();
+  await crop(page, fixture('card-a.png'));
+  await field.fill('Новый независимый вопрос');
+  await field.press('Enter');
+  const consent = page.getByRole('dialog', { name: 'Отправить подтверждённые фрагменты?' });
+  await consent.getByText(/Radxa · SSH · http:\/\/127\.0\.0\.1:1235\/v1 · fixture-vision/).waitFor();
+  await consent.getByRole('button', { name: 'Только текст', exact: true }).click();
+  await page.waitForFunction(() => window.__companionTest.overlay.reply_ready);
+  const [first, second] = await page.evaluate(() => window.__companionTest.requests);
+  assert.equal(first.model, second.model);
+  assert.equal(first.route.backend_id, 'lm_studio');
+  assert.equal(second.route.backend_id, 'radxa_ssh');
+  assert.notEqual(first.thread_id, second.thread_id);
+  assert.equal(second.related_answer_id, undefined);
+  assert.deepEqual(second.messages, [{ role: 'user', content: 'Новый независимый вопрос' }]);
+  assert.deepEqual(second.images, []);
+  assert.equal(second.images_confirmed, false);
+  await openCompact(page);
+  assert.equal(await page.getByRole('list', { name: 'Подтверждённые фрагменты' }).locator('img').count(), 1);
+  assert.deepEqual(errors, []);
+});
+
+test('BM rejects a vision status from the wrong endpoint even when the displayed model ID matches', { timeout: 25_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { stormFocus: true, routedModels: true });
+  page.setDefaultTimeout(4500);
+  const field = await openCompact(page);
+  await page.getByText(/http:\/\/127\.0\.0\.1:1234\/v1/).waitFor();
+  await crop(page, fixture('card-a.png'));
+  await field.fill('Опиши подтверждённый фрагмент');
+  await page.evaluate(() => window.__companionTest.capabilityFrom('radxa_ssh'));
+  await field.press('Enter');
+  await page.getByText('Подключение изменилось. Проверь получателя и повтори отправку.', { exact: true }).waitFor();
+  assert.equal(await field.inputValue(), 'Опиши подтверждённый фрагмент');
+  assert.equal(await page.getByRole('list', { name: 'Подтверждённые фрагменты' }).locator('img').count(), 1);
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  assert.equal(await page.evaluate(() => window.__companionTest.requests.length), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('BM retains compact answers without an overlay caption in quiet mode or an active game with comments off', { timeout: 25_000 }, async (t) => {
+  for (const [options, startGame] of [[{ speechQuiet: true }, false], [{ speechGame: false, gameSupport: true }, true]]) {
+    await t.test(startGame ? 'active game' : 'quiet mode', async (t) => {
+      const { page, errors } = await browserFixture(t, '/', { stormFocus: true, ...options });
+      page.setDefaultTimeout(4500);
+      await enableCaptions(page);
+      if (startGame) await page.evaluate(() => window.__companionTest.gameFocus());
+      const field = await openCompact(page);
+      await field.fill('Какой вариант лучше?');
+      await field.press('Enter');
+      await page.waitForFunction(() => window.__companionTest.overlay.reply_ready);
+      await page.evaluate(() => window.__companionTest.emit('companion://surface', { kind: 'read' }));
+      await page.getByLabel('Полный ответ', { exact: true }).getByText('Защита +3, вес +2.').waitFor();
+      assert.equal(await page.evaluate(() => window.__companionTest.utterances.filter(({ source }) => source.kind === 'reply').length), 0);
+      assert.deepEqual(errors, []);
+    });
+  }
 });

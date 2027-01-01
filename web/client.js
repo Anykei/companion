@@ -21,6 +21,7 @@ const choicePrompt = "Помоги обсудить мой выбор и сра�
 const state = () => chats.get(person.id);
 let person, cast, busy = false, reading = false, running = null;
 const thread = $("thread"), question = $("question"), model = $("models");
+let selectedModel = "";
 const newThread = () => ({
   log: [], draft: "", files: [], threadId: crypto.randomUUID(), mode: "chat", scenario: "",
   relatedAnswerId: null, coolerAnswerId: null, coolerLeft: 0, sendAsIs: false, compare: false, discussChoice: false,
@@ -113,7 +114,7 @@ function toggle() {
   $("attach").disabled = locked || state().files.length >= 2;
   $("clear").disabled = locked || !(state().log.length || state().files.length || question.value);
   $("reload").disabled = busy || locked;
-  model.disabled = busy || locked || !model.value;
+  model.disabled = busy || locked || !Array.from(model.options).some(option => option.value && !option.disabled);
   question.disabled = locked;
   $("send").disabled = !running && (busy || locked || !question.value.trim());
   $("send").replaceChildren(icon(running ? "stop" : "arrow-up"));
@@ -214,7 +215,7 @@ function choose(next) {
 async function loadModels() {
   busy = true;
   toggle();
-  const old = model.value;
+  const old = selectedModel;
   $("status").classList.remove("ready");
   $("status").textContent = "LM Studio";
   model.replaceChildren(new Option("Поиск модели…", ""));
@@ -224,7 +225,13 @@ async function loadModels() {
     if (!r.ok) throw new Error(data.detail || "Сервер недоступен.");
     if (!data.models.length) throw new Error("Список моделей пуст. Загрузи модель в LM Studio и обнови список.");
     model.replaceChildren(...data.models.map(n => new Option(n,n)));
-    if (data.models.includes(old)) model.value = old;
+    if (old && !data.models.includes(old)) {
+      model.prepend(new Option("Выбранная модель недоступна", "", true, true));
+      notice("Выбранная модель недоступна. Выбери модель в списке или восстанови подключение.");
+      return;
+    }
+    selectedModel = old || data.models[0];
+    model.value = selectedModel;
     $("status").classList.add("ready");
     notice();
   } catch (e) {
@@ -232,6 +239,11 @@ async function loadModels() {
     notice(e.message + " Нажми «Обновить список моделей» вверху.");
   } finally {busy = false; toggle();}
 }
+model.addEventListener("change", () => {
+  if (!model.value) return;
+  selectedModel = model.value;
+  notice();
+});
 function previews() {
   const list = state().files;
   $("preview").replaceChildren();
@@ -392,13 +404,18 @@ $("form").onsubmit = e => {
 async function submitMessage(sendAsIs = false) {
   if (!question.value.trim() || busy || running || reading || draft || saving) return;
   const chat = state();
+  const destination = model.value;
+  if (!destination && (selectedModel || chat.files.length)) {
+    notice("Выбранная модель недоступна. Черновик и вложения сохранены.");
+    return;
+  }
   const who = person;
   const requestId = crypto.randomUUID();
-  const user = {role:"user", content:question.value.trim(), n:chat.files.length};
-  const messages = chat.log.filter(m => !m.stopped && !m.local).slice(-12)
+  const user = {role:"user", content:question.value.trim(), n:chat.files.length, model:destination};
+  const messages = chat.log.filter(m => !m.stopped && !m.local && m.model === destination).slice(-12)
     .concat(user).map(m => ({role:m.role, content:m.content.slice(0,32000)}));
-  const images = chat.files;
-  const answer = {role:"assistant", content:""};
+  const images = [...chat.files];
+  const answer = {role:"assistant", content:"", model:destination};
   const controller = new AbortController();
   const started = performance.now();
   let first = 0;
@@ -419,7 +436,7 @@ async function submitMessage(sendAsIs = false) {
     const res = await fetch("/api/chat", {
       method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({
-        character: who.id, model: model.value, messages, images, request_id: requestId,
+        character: who.id, model: destination, messages, images, images_confirmed: images.length > 0, request_id: requestId,
         thread_id: chat.threadId, mode: chat.mode, scenario: chat.scenario || undefined, related_answer_id: chat.relatedAnswerId,
         match_id: chat.match?.id, discuss_choice: !sendAsIs && chat.discussChoice,
         send_as_is: sendAsIs, compare_shortcut: !sendAsIs && chat.compare && user.content === comparePrompt

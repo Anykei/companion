@@ -32,8 +32,11 @@ export function useOverlayAttention(state: Ref<OverlayState | undefined>, mode: 
   let listening: (() => void) | undefined;
   let requested = false;
   const sceneEpoch = () => state.value?.animation?.epoch ?? 0;
-  const enabled = () => mode.value === 'desktop' && visible.value && state.value?.walk?.attention === true
-    && revision.value !== undefined;
+  const enabled = () => {
+    const settings = state.value?.walk;
+    return mode.value === 'desktop' && visible.value && revision.value !== undefined
+      && settings?.attention === true && (settings.initiative === 'rare' || settings.initiative === 'event');
+  };
   const suspended = () => Boolean(blocked?.value || state.value?.walk?.busy || state.value?.walk?.quiet
     || state.value?.walk?.reduced);
 
@@ -56,7 +59,10 @@ export function useOverlayAttention(state: Ref<OverlayState | undefined>, mode: 
     face = undefined;
     update();
   }, { flush: 'sync' });
-  watch(enabled, update, { flush: 'sync' });
+  watch(enabled, (active) => {
+    if (!active) seat?.update();
+    update();
+  }, { flush: 'sync' });
   watch(suspended, () => { if (suspended()) seat?.update(); update(); }, { flush: 'sync' });
   if (seat) watch(seat.tracking, () => { seat.update(); update(); }, { flush: 'sync' });
 

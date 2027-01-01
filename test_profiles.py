@@ -10,7 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
@@ -229,11 +229,14 @@ class ProfileTests(unittest.TestCase):
             out.append(json.loads(req.content))
             return httpx.Response(200, text="data: [DONE]\n\n")
 
+        model = app.app.state.model_provider
         with patch.object(app.provider, "llm", lambda _: httpx.AsyncClient(
-                base_url="http://local.invalid/v1/", transport=httpx.MockTransport(intercept))):
+                base_url="http://local.invalid/v1/", transport=httpx.MockTransport(intercept))), \
+                patch.object(model, "models", new=AsyncMock(return_value=["demo"])), \
+                patch.object(model, "vision", new=AsyncMock(return_value="supported")):
             r = self.client.post("/api/chat", json={"model": "demo", "character": "nika",
                 "messages": [{"role": "user", "content": "private text"}],
-                "images": [IMAGE]})
+                "images": [IMAGE], "images_confirmed": True})
             self.assertEqual(r.status_code, 200)
         instruction = out[0]["messages"][0]["content"]
         for value in ("Алиса", "Андрей", "Люблю головоломки", "спокойно",

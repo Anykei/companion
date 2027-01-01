@@ -11,13 +11,13 @@ import { errorText, ipc } from './ipc';
 import type { CaptureKind, CaptureSourceChoice, NativeCapture } from './ipc';
 import { createUtterancePolicy, replyCaption } from './utterance';
 import type {
-  Character, CharacterId, ChatMode, CompanionState, DesktopAction, DesktopSurface, Diagnostics, Feedback, Framing, GameId, GameSessionStatus, MatchEvent, MatchOutcome, SurfaceAction,
-  Mode, ModeEvent, Mood, OverlaySpace, OverlayState, PersonaPolicy, Profile, ProfilePatch, Scenario, Settings, Utterance,
+  Character, CharacterId, ChatMode, ChatRequest, CompanionState, DesktopAction, DesktopSurface, Diagnostics, Feedback, Framing, GameId, GameSessionStatus, MatchEvent, MatchOutcome, SurfaceAction,
+  Mode, ModelBackend, ModelRoute, ModeEvent, Mood, OverlaySpace, OverlayState, PersonaPolicy, Profile, ProfilePatch, Scenario, Settings, Utterance,
   UtteranceDisposition, UtteranceSource, Vision,
 } from './types';
 
 type Choice = 'accept' | 'cancel' | 'alternative';
-interface Prompt { title: string; text: string; accept: string; alternative?: string }
+interface Prompt { title: string; text: string; accept: string; alternative?: string; attachments?: Attachment[]; question?: string }
 interface ImageSource {
   id: string;
   data: Blob;
@@ -32,6 +32,20 @@ interface MatchOperation { id: string; matchId?: string }
 interface AnswerTicket { profileId: CharacterId; threadId: string; requestId: string; sceneEpoch: number }
 type ConversationSurface = Exclude<DesktopSurface, 'confirm' | 'crop'>;
 interface Presentation { line: Utterance; deadline: number; native: boolean; painted: boolean; answer?: AnswerTicket }
+interface ModelThread { key: string; thread: string }
+interface Submission {
+  conversation: Conversation;
+  version: number;
+  question: string;
+  attachments: Attachment[];
+  compact: boolean;
+  scope: ModelThread;
+  request: Omit<ChatRequest, 'request_id' | 'images' | 'images_confirmed'>;
+}
+
+const backendLabels: Record<ModelBackend, string> = { lm_studio: 'LM Studio · этот ПК', radxa_ssh: 'Radxa · SSH' };
+const modelKey = (backend: ModelBackend, model: string, route?: ModelRoute) =>
+  model ? JSON.stringify([backend, route?.endpoint, route?.connection_revision, model]) : '';
 
 const defaultSettings = (): Settings => ({ character: 'nika', model: '', overlay_scale: 1, shortcut: '' });
 const intervalSeconds = (milliseconds: number) => `${(milliseconds / 1000).toFixed(2).replace('.', ',')} с`;
@@ -71,12 +85,31 @@ export function useDesktop() {
   const chat = computed(() => conversations[settings.value.character]);
   const diagnostics = ref<Diagnostics>();
   const models = ref<string[]>([]);
-  const model = computed(() => models.value.includes(settings.value.model) ? settings.value.model : models.value[0] ?? '');
+  const modelBackend = computed<ModelBackend>(() => settings.value.model_backend ?? 'lm_studio');
+  const modelRoute = shallowRef<ModelRoute>();
+  const model = computed(() => settings.value.model || models.value[0] || '');
+  const backendChanging = ref(false);
+  let modelLoad = 0;
+  const modelBlocked = computed(() => backendChanging.value
+    || Boolean(model.value && (!models.value.includes(model.value) || modelRoute.value?.backend_id !== modelBackend.value)));
+  const modelDestination = computed(() => [backendLabels[modelBackend.value], modelRoute.value?.endpoint, model.value].filter(Boolean).join(' · '));
+  const currentModelKey = computed(() => modelKey(modelBackend.value, model.value, modelRoute.value));
+  const modelThreads = new WeakMap<Conversation, ModelThread>();
+  const exchangeThreads = new WeakMap<Exchange, ModelThread>();
+  const otherModelHistory = computed(() => chat.value.exchanges.some(item => item.state === 'complete'
+    && exchangeThreads.get(item)?.key !== currentModelKey.value));
   const vision = ref<Vision>('unknown');
   const modelError = ref('');
+  const modelBusy = ref(false);
+  const modelNotice = computed(() => {
+    if (backendChanging.value || modelBusy.value) return 'Проверяю подключение…';
+    if (modelBlocked.value && model.value && !models.value.includes(model.value) && !modelError.value) {
+      return `Выбранная модель «${model.value}» недоступна. Выбери модель в настройках.`;
+    }
+    return modelError.value || (modelBlocked.value ? 'Подключение не подтверждено. Обнови список моделей.' : '');
+  });
   const serviceError = ref('');
   const actionError = ref('');
-  const modelBusy = ref(false);
   const loading = ref(false);
   const captureBusy = ref(false);
   const captureSources = shallowRef<{ kind: CaptureKind; items: CaptureSourceChoice[] }>();
@@ -89,7 +122,15 @@ export function useDesktop() {
     return (!status?.auto_enabled || Boolean(status.game_id)) && (status?.phase === 'watching' || status?.phase === 'paused');
   });
   const clearing = ref(false);
-  const preparing = ref(false);
+  const preparation = shallowRef<Submission>();
+  const preparing = computed(() => Boolean(preparation.value));
+  const composerVersions = new Map<CharacterId, number>();
+  for (const id of Object.keys(conversations) as CharacterId[]) {
+    watch(() => {
+      const { draft, attachments, relatedAnswerId, compareDraft, discussChoice } = conversations[id];
+      return [draft, ...attachments, relatedAnswerId, compareDraft, discussChoice];
+    }, () => composerVersions.set(id, (composerVersions.get(id) ?? 0) + 1), { flush: 'sync' });
+  }
   const inputBusy = ref(false);
   const active = ref<Run>();
   const greetingText = ref('');
@@ -181,8 +222,8 @@ export function useDesktop() {
   });
   const readingReply = computed(() => Boolean(pendingReply.value || utterance.value?.source.kind === 'reply'));
   const replyHint = computed(() => {
-    if (settings.value.speech_mode !== 'speech') return 'Реплики выключены. Ответ будет в диалоге.';
-    if (gameChat() && !settings.value.speech_game) return 'Комментарии в игре выключены. Ответ будет в диалоге.';
+    if (settings.value.speech_quiet || settings.value.speech_mode !== 'speech') return 'Реплики выключены. Ответ будет в диалоге.';
+    if (playingGame() && !settings.value.speech_game) return 'Комментарии в игре выключены. Ответ будет в диалоге.';
     if (diagnostics.value?.utterance_available === false) return 'Облачко в этом сеансе недоступно. Ответ будет в диалоге.';
     return '';
   });
@@ -201,6 +242,7 @@ export function useDesktop() {
   let actionsHovered = false;
 
   function showSurface(kind: ConversationSurface, activate = true) {
+    if (surface.value?.kind === 'compose' && kind !== 'compose') cancelPreparation();
     keepActions();
     actionsHovered = false;
     if (kind !== 'read') selectedAnswer.value = undefined;
@@ -298,7 +340,7 @@ export function useDesktop() {
 
   function caption(source: UtteranceSource, text: string, ttlMs: number, kind: Utterance['kind'] = 'speech', answer?: AnswerTicket) {
     const native = mode.value === 'observe' || mode.value === 'desktop';
-    if (mode.value === 'hidden' || (!native && !panelVisible.value) || (answer && !native)) {
+    if (mode.value === 'hidden' || (!native && !panelVisible.value) || (answer && (!native || replyHint.value))) {
       markAnswerReady(answer);
       return;
     }
@@ -516,15 +558,33 @@ export function useDesktop() {
   }
 
   async function loadModels() {
-    if (modelBusy.value) return;
+    const backend = modelBackend.value;
+    const load = ++modelLoad;
     modelBusy.value = true;
     try {
-      models.value = (await ipc.models()).models;
-      modelError.value = models.value.length ? '' : 'Загрузи модель в LM Studio и обнови список.';
+      const result = await ipc.models();
+      if (load !== modelLoad || backend !== modelBackend.value) return;
+      if (result.route && result.route.backend_id !== backend) throw new Error('Провайдер изменился. Обнови список моделей.');
+      modelRoute.value = result.route;
+      models.value = result.models;
+      modelError.value = !models.value.length && !settings.value.model ? 'Подключи модель и обнови список.' : '';
     } catch (error) {
+      if (load !== modelLoad || backend !== modelBackend.value) return;
+      modelRoute.value = undefined;
       models.value = [];
       modelError.value = errorText(error);
-    } finally { modelBusy.value = false; }
+    } finally { if (load === modelLoad) modelBusy.value = false; }
+  }
+
+  async function chooseBackend(backend: ModelBackend) {
+    if (backend === modelBackend.value || backendChanging.value || preparation.value || active.value) return;
+    backendChanging.value = true;
+    ++modelLoad;
+    modelRoute.value = undefined;
+    models.value = [];
+    try { await updateSettings({ model_backend: backend }); }
+    finally { backendChanging.value = false; }
+    await loadModels();
   }
 
   async function refreshPolicy(characterId = settings.value.character) {
@@ -600,7 +660,14 @@ export function useDesktop() {
     loading.value = true;
     serviceError.value = '';
     try {
-      if (restart) await ipc.restart();
+      if (restart) {
+        cancelPreparation();
+        ++modelLoad;
+        modelRoute.value = undefined;
+        models.value = [];
+        modelBusy.value = false;
+        await ipc.restart();
+      }
       const [people, existing, prefs] = await Promise.all([ipc.characters(), ipc.profiles(), ipc.settings()]);
       cast.value = people.filter((person) => person.selectable !== false);
       for (const item of existing) applyProfile(item);
@@ -665,7 +732,7 @@ export function useDesktop() {
   function choose(characterId: CharacterId) {
     if (characterId === settings.value.character || !cast.value.some((person) => person.id === characterId)) return;
     clearGreeting();
-    if (active.value) void stop();
+    if (active.value || preparation.value) void stop();
     void updateSettings({ character: characterId });
   }
 
@@ -712,7 +779,7 @@ export function useDesktop() {
         || profileBusy.value || active.value || clearing.value) return;
     profileBusy.value = true;
     try {
-      const result = await ipc.feedback(characterId, item.id, feedback, conversation.id);
+      const result = await ipc.feedback(characterId, item.id, feedback, exchangeThreads.get(item)?.thread ?? conversation.id);
       if (feedback === 'like' || feedback === 'undo') item.liked = feedback === 'like';
       if (feedback === 'cooler') conversation.coolerSource = item.id;
       if (feedback === 'resume_tone') conversation.coolerSource = undefined;
@@ -722,12 +789,24 @@ export function useDesktop() {
     finally { profileBusy.value = false; }
   }
 
-  async function refreshCapability(id: string) {
+  function capabilityMatches(modelId: string, expected?: ModelRoute, reported?: ModelRoute) {
+    const key = modelKey(modelBackend.value, modelId, expected);
+    if (expected && reported && modelKey(reported.backend_id, modelId, reported) === key) return true;
+    if (key === currentModelKey.value) {
+      modelRoute.value = undefined;
+      vision.value = 'unknown';
+      modelError.value = 'Подключение изменилось. Обнови список моделей.';
+    }
+    return false;
+  }
+
+  async function refreshCapability(id: string, route?: ModelRoute) {
     vision.value = 'unknown';
-    if (!id) return;
+    const key = currentModelKey.value;
+    if (!id || modelBlocked.value) return;
     try {
-      const result = await ipc.capability(id);
-      if (id === model.value) vision.value = result.vision;
+      const result = await ipc.capability(id, route);
+      if (key === currentModelKey.value && !modelBlocked.value && capabilityMatches(id, route, result.route)) vision.value = result.vision;
     } catch { /* a failed capability lookup remains unknown */ }
   }
 
@@ -735,39 +814,54 @@ export function useDesktop() {
     const id = model.value;
     if (!id) return;
     await updateSettings({ vision_overrides: { ...settings.value.vision_overrides, [id]: value } });
-    await refreshCapability(id);
+    await refreshCapability(id, modelRoute.value);
   }
 
-  async function probeCapability(id = model.value): Promise<Vision> {
-    if (!id) return 'unknown';
+  async function probeCapability(id = model.value, route = modelRoute.value): Promise<Vision> {
+    const key = modelKey(modelBackend.value, id, route);
+    if (!id || modelBlocked.value) return 'unknown';
     try {
-      const result = await ipc.verifyCapability(id);
-      if (id === model.value) vision.value = result.vision;
-      return result.vision;
+      const result = await ipc.verifyCapability(id, route);
+      if (key !== currentModelKey.value || modelBlocked.value || !capabilityMatches(id, route, result.route)) return 'unknown';
+      vision.value = result.vision;
+      return vision.value;
     } catch (error) { announce(errorText(error)); return 'unknown'; }
   }
 
   async function verifyVision() {
-    if (await ask({ title: 'Проверить поддержку изображений?', text: 'В LM Studio будет отправлена встроенная тестовая картинка.',
-      accept: 'Проверить' }) === 'accept') await probeCapability();
+    const key = currentModelKey.value;
+    if (await ask({ title: 'Проверить поддержку изображений?', text: `Проверочные картинки будут отправлены по адресу ${modelDestination.value}.`,
+      accept: 'Проверить' }) === 'accept' && key === currentModelKey.value) await probeCapability();
   }
 
-  async function approveImages(modelId: string): Promise<'images' | 'text' | 'cancel'> {
+  async function approveImages(pending: Submission): Promise<'images' | 'text' | 'cancel'> {
+    const { request: { model: modelId, route }, attachments } = pending;
     let known: Vision = 'unknown';
-    try { known = (await ipc.capability(modelId)).vision; }
+    try {
+      const result = await ipc.capability(modelId, route);
+      if (!stillPreparing(pending) || !capabilityMatches(modelId, route, result.route)) return 'cancel';
+      known = result.vision;
+    }
     catch { /* unknown models still support an explicit text-only path */ }
-    if (known === 'supported') return 'images';
+    if (!stillPreparing(pending)) return 'cancel';
     if (known === 'unknown') {
       const choice = await ask({ title: 'Модель умеет читать изображения?',
-        text: 'Пока это неизвестно. Для проверки в LM Studio отправится встроенная тестовая картинка.',
+        text: `Пока это неизвестно. Проверочные картинки будут отправлены по адресу ${modelDestination.value}.`,
         accept: 'Проверить модель', alternative: 'Только текст' });
+      if (!stillPreparing(pending)) return 'cancel';
       if (choice !== 'accept') return choice === 'alternative' ? 'text' : 'cancel';
-      known = await probeCapability(modelId);
-      if (known === 'supported') return 'images';
+      known = await probeCapability(modelId, route);
+      if (!stillPreparing(pending)) return 'cancel';
+    }
+    if (known === 'supported') {
+      const choice = await ask({ title: 'Отправить подтверждённые фрагменты?',
+        text: `Фрагменты получит ${modelDestination.value}.`, accept: 'С фрагментами', alternative: 'Только текст', attachments,
+        question: pending.question });
+      return choice === 'accept' ? 'images' : choice === 'alternative' ? 'text' : 'cancel';
     }
     const choice = await ask({ title: 'Отправить только текст?', text: known === 'unsupported'
       ? 'Выбранная модель принимает текст. Подтверждённые фрагменты останутся в черновике.'
-      : 'Поддержку изображений подтвердить не удалось. Фрагменты останутся в черновике.', accept: 'Отправить текст' });
+      : 'Поддержку изображений подтвердить не удалось. Фрагменты останутся в черновике.', accept: 'Только текст' });
     return choice === 'accept' ? 'text' : 'cancel';
   }
 
@@ -1056,12 +1150,16 @@ export function useDesktop() {
     chat.value.discussChoice = chat.value.missingAdvice = undefined;
   }
 
+  function canReplyTo(item: Exchange) {
+    return item.state === 'complete' && item.canReplyToAdvice && chat.value.exchanges.includes(item)
+      && exchangeThreads.get(item)?.key === currentModelKey.value;
+  }
+
   function replyTo(item: Exchange) {
-    if (item.state === 'complete' && item.canReplyToAdvice && chat.value.exchanges.includes(item)) {
-      chat.value.relatedAnswerId = item.id;
-      chat.value.compareDraft = undefined;
-      chat.value.discussChoice = chat.value.missingAdvice = undefined;
-    }
+    if (!canReplyTo(item)) return;
+    chat.value.relatedAnswerId = item.id;
+    chat.value.compareDraft = undefined;
+    chat.value.discussChoice = chat.value.missingAdvice = undefined;
   }
 
   function discussChoice() {
@@ -1076,36 +1174,90 @@ export function useDesktop() {
     void submit();
   }
 
+  function stillPreparing(pending: Submission) {
+    return !disposed && preparation.value === pending && pending.conversation === chat.value && !modelBlocked.value
+      && pending.scope.key === currentModelKey.value;
+  }
+
+  function cancelPreparation(notice = 'Подготовка запроса остановлена.') {
+    const pending = preparation.value;
+    if (!pending) return false;
+    preparation.value = undefined;
+    answerPrompt('cancel');
+    pending.conversation.notice = notice;
+    return true;
+  }
+
   async function submit(sendAsIs = false, returnToOverlay = false, compact = false) {
     const characterId = settings.value.character;
     const conversation = conversations[characterId];
     const question = conversation.draft.trim();
     const modelId = model.value;
     if (!question || !profiles[characterId] || serviceError.value || active.value || clearing.value || preparing.value || pendingCrop.value
-        || inputBusy.value || profileBusy.value || sceneBusy.value || captureBusy.value) return;
-    preparing.value = true;
+        || inputBusy.value || profileBusy.value || sceneBusy.value || captureBusy.value || prompt.value || modelBlocked.value) return;
+    const key = currentModelKey.value;
+    const previous = modelThreads.get(conversation);
+    const scope = {
+      key,
+      thread: previous?.key && key && previous.key !== key ? newId() : previous?.thread ?? conversation.id,
+    };
+    const sameScope = (item: Exchange) => {
+      const owner = exchangeThreads.get(item);
+      return owner?.key === scope.key && owner.thread === scope.thread;
+    };
+    const related = conversation.relatedAnswerId;
+    const pending: Submission = {
+      conversation, question, compact, scope, version: composerVersions.get(characterId) ?? 0,
+      attachments: conversation.attachments.map(item => ({ ...item })),
+      request: {
+        character: characterId, model: modelId, route: modelRoute.value ? { ...modelRoute.value } : undefined,
+        thread_id: scope.thread, messages: buildMessages(conversation.exchanges.filter(sameScope), question),
+        mode: conversation.mode, scenario: conversation.scenario,
+        related_answer_id: related && conversation.exchanges.some(item => item.id === related && sameScope(item)) ? related : undefined,
+        match_id: companionStates[characterId]?.match?.id, discuss_choice: conversation.discussChoice,
+        return_to_overlay: returnToOverlay || undefined, compact_reply: compact || returnToOverlay || undefined,
+        send_as_is: sendAsIs, compare_shortcut: !sendAsIs && conversation.compareDraft === question,
+      },
+    };
+    preparation.value = pending;
+    conversation.notice = '';
     try {
       let choice: 'images' | 'text' | 'cancel' = 'text';
-      if (conversation.attachments.length && modelId) choice = await approveImages(modelId);
-      else if (conversation.attachments.length) {
+      if (pending.attachments.length && modelId) choice = await approveImages(pending);
+      else if (pending.attachments.length) {
         const answer = await ask({ title: 'Отправить только текст?',
-          text: 'Чтобы разобрать фрагменты, выбери модель. Снимки останутся в черновике.', accept: 'Отправить текст' });
+          text: 'Чтобы разобрать фрагменты, выбери модель. Снимки останутся в черновике.', accept: 'Только текст' });
         if (answer !== 'accept') choice = 'cancel';
       }
-      if (choice !== 'cancel' && conversation === chat.value) {
-        void runChat(characterId, conversation, question, modelId, choice === 'images', sendAsIs, returnToOverlay, compact);
+      if (choice !== 'cancel' && stillPreparing(pending)) {
+        preparation.value = undefined;
+        void runChat(pending, choice === 'images');
       }
-    } finally { preparing.value = false; }
+    } finally {
+      if (preparation.value === pending) {
+        if (!stillPreparing(pending)) conversation.notice = 'Подключение изменилось. Проверь получателя и повтори отправку.';
+        preparation.value = undefined;
+      }
+    }
   }
 
-  async function runChat(characterId: CharacterId, conversation: Conversation, question: string, modelId: string,
-    withImages: boolean, sendAsIs: boolean, returnToOverlay: boolean, compact: boolean) {
+  async function runChat(pending: Submission, withImages: boolean) {
+    const { conversation, question, compact, request, scope } = pending;
+    const { character: characterId, return_to_overlay: returnToOverlay } = request;
     const id = newId();
-    const attachments = withImages ? conversation.attachments : [];
-    const messages = buildMessages(conversation.exchanges, question);
+    const attachments = withImages ? pending.attachments : [];
     const item = reactive<Exchange>({ id, question, answer: '', attachmentCount: attachments.length, state: 'thinking' });
     const start = sceneNow();
-    const kind = !sendAsIs && (conversation.scenario === 'compare' || conversation.compareDraft === question) ? 'compare' : 'reflect';
+    const kind = !request.send_as_is && (request.scenario === 'compare' || request.compare_shortcut) ? 'compare' : 'reflect';
+    const sameDraft = () => conversations[characterId] === conversation
+      && (composerVersions.get(characterId) ?? 0) === pending.version;
+    const clearSentDraft = () => {
+      if (!sameDraft()) return;
+      conversation.draft = '';
+      if (withImages) conversation.attachments = [];
+      conversation.relatedAnswerId = conversation.compareDraft = undefined;
+      conversation.discussChoice = undefined;
+    };
     let first: number | null = null;
     let terminal = false;
     let done = false;
@@ -1128,22 +1280,14 @@ export function useDesktop() {
     scheduleThought(active.value);
     conversation.notice = '';
     conversation.missingAdvice = undefined;
-    if (!compact) conversation.draft = '';
     conversation.bypass = false;
-    if (withImages && !compact) conversation.attachments = [];
+    modelThreads.set(conversation, scope);
+    exchangeThreads.set(item, scope);
     conversation.exchanges.push(item);
     if (compact) closeSurface();
     try {
       await ipc.startChat({
-        request_id: id, character: characterId, model: modelId, messages,
-        images: attachments.map(({ url }) => url), thread_id: conversation.id, mode: conversation.mode,
-        scenario: conversation.scenario,
-        related_answer_id: conversation.relatedAnswerId,
-        match_id: companionStates[characterId]?.match?.id,
-        discuss_choice: conversation.discussChoice,
-        return_to_overlay: returnToOverlay || undefined,
-        send_as_is: sendAsIs,
-        compare_shortcut: !sendAsIs && conversation.compareDraft === question,
+        ...request, request_id: id, images: attachments.map(({ url }) => url), images_confirmed: withImages,
       }, (event) => {
         const task = active.value;
         if (terminal || task?.id !== id || event.request_id !== id) return;
@@ -1157,7 +1301,7 @@ export function useDesktop() {
         }
         const current = profiles[characterId];
         if (current && (event.policy || event.cooler_left !== undefined)) {
-          applyProfile({ ...current, policy: conversation.mode === 'chat' ? event.policy : undefined,
+          applyProfile({ ...current, policy: request.mode === 'chat' ? event.policy : undefined,
             cooler_left: event.cooler_left ?? current.cooler_left });
         }
         const emotion = companionStates[characterId];
@@ -1208,28 +1352,19 @@ export function useDesktop() {
       else conversation.exchanges = conversation.exchanges.filter((entry) => entry !== item);
       conversation.notice = notice;
       conversation.bypass = !sceneResult;
-      if (!sceneResult) conversation.draft = question;
-      if (withImages) conversation.attachments = attachments;
+      if (sceneResult || compact && item.state === 'local') clearSentDraft();
     } else if (done && item.answer.trim()) {
       item.state = 'complete';
-      if (compact) {
-        conversation.draft = '';
-        if (withImages) conversation.attachments = [];
-      }
+      clearSentDraft();
       item.timing = `До первого фрагмента ${intervalSeconds((first ?? start) - start)} · Всего ${intervalSeconds(sceneNow() - start)}`;
-      conversation.relatedAnswerId = conversation.compareDraft = undefined;
-      conversation.discussChoice = undefined;
       void refreshProfile(characterId).then(() => {
         if (cooler.value && characterId === settings.value.character) return refreshPolicy(characterId);
       });
     } else {
       item.state = cancelled || stopping ? 'cancelled' : 'error';
       conversation.notice = item.state === 'cancelled' ? 'Ответ остановлен.' : failure || 'Поток оборвался. Повтори запрос.';
-      conversation.draft = question;
-      if (conversation.relatedAnswerId && /совет.{0,90}(?:разговор|новый вопрос)/iu.test(failure)) conversation.missingAdvice = true;
-      if (withImages) conversation.attachments = attachments;
+      if (sameDraft() && request.related_answer_id && /совет.{0,90}(?:разговор|новый вопрос)/iu.test(failure)) conversation.missingAdvice = true;
     }
-    if (compact && item.state === 'local') conversation.draft = '';
     const ticket = (returnToOverlay || compact) && done && (item.state === 'complete' || compact && item.state === 'local')
       ? { requestId: id, profileId: characterId, threadId: conversation.id, sceneEpoch: epoch } : undefined;
     if (ticket && answerBelongs(ticket)) {
@@ -1259,6 +1394,7 @@ export function useDesktop() {
   }
 
   async function stop() {
+    if (cancelPreparation()) return;
     const task = active.value;
     if (!task || task.stopping || task.finished) return;
     task.stopping = true;
@@ -1286,7 +1422,7 @@ export function useDesktop() {
     if (conversation !== chat.value) return false;
     clearing.value = true;
     try {
-      await ipc.clearConversation(id, conversation.id);
+      await ipc.clearConversation(id, modelThreads.get(conversation)?.thread ?? conversation.id);
       if (conversations[id] === conversation) conversations[id] = newConversation(conversation.mode, scenario);
       void refreshCompanion(id);
       return true;
@@ -1430,21 +1566,22 @@ export function useDesktop() {
     const current = profile.value;
     if (!current) return;
     const avatar = avatarSettings(current);
-    const compactBusy = Boolean(surface.value && surface.value.kind !== 'closed' && surface.value.kind !== 'home');
+    const surfaceKind = surface.value?.kind;
+    const compactBusy = Boolean(surfaceKind && surfaceKind !== 'closed' && surfaceKind !== 'home' && surfaceKind !== 'actions');
     const speechBusy = Boolean(active.value || readingReply.value || preparing.value || captureBusy.value || pendingCrop.value
       || prompt.value || compactBusy);
     const initiative = current.desktop_initiative === false ? 'off' : policy.value.initiative;
     return { avatar, name: current.name, view: '2d', mood: mood.value, animation: animation.value,
-      scale: settings.value.overlay_scale, reply_ready: Boolean(currentAnswer.value), question_busy: Boolean(active.value),
-      question_retry: Boolean(!active.value && chat.value.draft.trim() && chat.value.notice),
+      scale: settings.value.overlay_scale, reply_ready: Boolean(currentAnswer.value), question_busy: Boolean(active.value || preparing.value),
+      question_retry: Boolean(!active.value && !preparing.value && chat.value.draft.trim() && chat.value.notice),
       actions_suppressed: gameBlocksDesktop.value || playingGame(),
       walk: {
-        busy: speechBusy || mode.value === 'panel' && walkMenuOpen.value || gameBlocksDesktop.value,
+        busy: speechBusy || surfaceKind === 'actions' || mode.value === 'panel' && walkMenuOpen.value || gameBlocksDesktop.value,
         speech_busy: speechBusy,
         reduced: reducedMotion.value || !current.motion,
         quiet: cooler.value || restrainedMood.value || chat.value.mode === 'defeat',
         touch: current.overlay_touch ? touchPolicy.value : 'off',
-        attention: current.overlay_attention === true && policy.value.initiative !== 'off',
+        attention: current.overlay_attention === true && initiative !== 'off',
         initiative,
         tone: current.tone,
         mood: companion.value?.mood.state ?? 'steady',
@@ -1472,6 +1609,7 @@ export function useDesktop() {
     modeEventVersion++;
     if (event.mode !== mode.value) {
       if (event.mode === 'hidden') {
+        cancelPreparation();
         clearTimeout(thoughtTimer);
         markAnswerReady(pendingReply.value);
         pendingReply.value = undefined;
@@ -1519,7 +1657,14 @@ export function useDesktop() {
     catch (error) { announce(errorText(error)); }
   }
 
-  watch(model, (id) => void refreshCapability(id));
+  watch([model, modelRoute, modelBlocked], ([id, route, blocked]) => {
+    if (preparation.value && !stillPreparing(preparation.value)) {
+      cancelPreparation('Подключение изменилось. Проверь получателя и повтори отправку.');
+    }
+    const related = chat.value.exchanges.find(item => item.id === chat.value.relatedAnswerId);
+    if (!blocked && related && exchangeThreads.get(related)?.key !== currentModelKey.value) retryAsNew();
+    void refreshCapability(id, route);
+  });
   watch(() => settings.value.character, (id) => {
     if (id !== 'yoruichi' && gameActive.value) void ipc.gameSessionStop().then(acceptGameSessionStatus).catch(() => undefined);
     if (ready) {
@@ -1554,10 +1699,8 @@ export function useDesktop() {
   watch([() => settings.value.speech_quiet, () => settings.value.speech_mode, captureBusy, panelVisible,
     playingGame, () => settings.value.speech_game],
     ([quiet, display, capturing, panelShown, game, allowGame]) => {
-      if (quiet && utterance.value?.source.kind !== 'reply') stopUtterance();
       if (capturing) clearTimeout(thoughtTimer);
-      if (display !== 'speech' || capturing || mode.value === 'panel' && !panelShown
-          || game && !allowGame && (gameChat() || utterance.value?.source.kind !== 'reply')) {
+      if (quiet || display !== 'speech' || capturing || mode.value === 'panel' && !panelShown || game && !allowGame) {
         stopUtterance(undefined, true);
       }
     }, { flush: 'sync' });
@@ -1636,7 +1779,9 @@ export function useDesktop() {
   });
 
   return {
-    cast, profiles, profile, companion, match, matchResolutionRequired, character, chat, settings, diagnostics, mode, models, model, modelError, serviceError, actionError, vision,
+    cast, profiles, profile, companion, match, matchResolutionRequired, character, chat, settings, diagnostics, mode, models, model,
+    backendLabels, modelBackend, backendChanging, chooseBackend, modelNotice, modelBlocked, modelDestination, otherModelHistory,
+    serviceError, actionError, vision,
     surface, showSurface, syncSurface, closeSurface, readItem, currentAnswer,
     active, loading, modelBusy, captureBusy, profileBusy, sceneBusy, preparing, inputBusy, clearing, greetingText, mood, animation, pendingCrop, prompt,
     gameSession, gameMatchNotice, setGameCountResults, acceptGameSessionStatus,
@@ -1644,7 +1789,7 @@ export function useDesktop() {
     previewUtterance, stopUtterance, nextMatch, discussChoice, retryAsNew, answerReady, revealConversation, openAnswer, replyHint,
     scenePack, packageView, sceneAnimated, availableFramings, effectiveFraming, preferredFraming, setFraming,
     answerPrompt, ask, announce, initialize, getDiagnostics, loadModels, choose, greet, point, submit, stop, clearChat, saveProfile,
-    setChatMode, setScenario, reportOutcome, startCompare, replyTo, giveFeedback, resetRelationship, personaUpdated,
+    setChatMode, setScenario, reportOutcome, startCompare, canReplyTo, replyTo, giveFeedback, resetRelationship, personaUpdated,
     applyCompanion, refreshCompanion,
     addFiles, capture, captureSources, selectCaptureSource, cancelCapture, acceptCrop, cancelCrop, reorder, setMode,
     updateSettings, markCapability, verifyVision, configureShortcut, configureQuestionShortcut, quit,

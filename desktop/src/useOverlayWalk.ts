@@ -96,8 +96,17 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     state.value?.avatar.id, state.value?.avatar.look, state.value?.avatar.framing, state.value?.scale]);
   const inOverlay = () => visible.value && (mode.value === 'desktop' || mode.value === 'observe');
   const inDesktop = () => mode.value === 'desktop' && visible.value;
-  const busy = () => Boolean(conversationBusy?.value || state.value?.walk?.busy || state.value?.walk?.speech_busy);
+  const conversationActive = () => Boolean(conversationBusy?.value || state.value?.walk?.speech_busy);
+  const busy = () => Boolean(conversationActive() || state.value?.walk?.busy);
   const canAct = () => inDesktop() && !menuOpen && state.value?.walk && !busy() && !state.value.walk.reduced;
+  const canGrip = () => inDesktop() && !menuOpen && !conversationActive();
+  const canReactToGrip = () => {
+    const snapshot = state.value;
+    const walk = snapshot?.walk;
+    return Boolean(canGrip() && walk && !walk.reduced
+      && (!walk.busy || walk.speech_busy === false && snapshot?.actions_suppressed !== true));
+  };
+  const contactActive = () => Boolean(preparingContact || sceneNow() < contactUntil);
   const canWalkSettings = () => canAct() && !edge.active.value && !state.value?.walk?.walk_pinned && !state.value?.walk?.quiet
     && state.value?.avatar.id === 'yoruichi' && state.value.avatar.framing === 'full';
   const canWalk = () => Boolean(canInitiate() && canWalkSettings() && state.value?.walk?.walk_auto && state.value?.avatar.look
@@ -116,9 +125,13 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     && !activity && !localAnimation.value && !preparingContact;
   const readyForInterest = () => Boolean(canInitiate() && room?.interactive && neutral() && atRest()
     && state.value?.avatar.framing === 'full' && !edge.active.value);
-  const canAttend = () => Boolean(canAct() && state.value?.walk?.attention && !state.value.walk.quiet
+  const attentionEnabled = () => {
+    const walk = state.value?.walk;
+    return walk?.attention === true && (walk.initiative === 'rare' || walk.initiative === 'event') && !walk.quiet;
+  };
+  const canAttend = () => Boolean(canAct() && attentionEnabled()
     && room?.interactive && neutral() && atRest() && !edge.active.value);
-  const canAttendEdge = () => Boolean(canAct() && state.value?.walk?.attention && !state.value.walk.quiet
+  const canAttendEdge = () => Boolean(canAct() && attentionEnabled()
     && edge.seated.value && !edge.glancing.value && !grip);
   const idleAllowed = () => {
     const settings = state.value?.walk;
@@ -162,19 +175,19 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     if (held.motion) void ipc.endOverlayMotion(held.motion.epoch, held.motion.routeId).catch(() => undefined);
   }
 
-  function suspend() {
+  function suspend(preserveContact = true) {
     void edge.cancel();
     generation++;
     starting = false;
     clearTimeout(idleTimer);
     stopLease();
     activity = undefined;
-    cancelLocalContact();
+    if (!preserveContact || !contactActive()) cancelLocalContact();
     noticeAvailability();
   }
 
   function stop() {
-    suspend();
+    suspend(false);
     cancelGrip();
     noticeAvailability();
   }
@@ -220,14 +233,16 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   const sceneGeometry = [mode, visible, sceneEpoch, () => state.value?.avatar.id,
     () => state.value?.avatar.look, () => state.value?.avatar.framing, () => state.value?.scale];
   watch(revision ? [...sceneGeometry, revision] : sceneGeometry, resetTransport, { flush: 'sync' });
-  watch([busy, () => state.value?.walk?.reduced, () => state.value?.walk?.quiet,
+  watch([busy, conversationActive, () => state.value?.actions_suppressed,
+    () => state.value?.walk?.reduced, () => state.value?.walk?.quiet,
     () => state.value?.walk?.walk_pinned, () => state.value?.walk?.walk_auto, () => state.value?.walk?.overlay_drag,
     () => state.value?.walk?.idle_activities, () => state.value?.walk?.idle_sleep, () => state.value?.walk?.initiative,
     () => state.value?.walk?.tone, () => state.value?.walk?.mood, () => state.value?.walk?.attention,
     () => JSON.stringify(state.value?.walk?.walk_obstacles), () => JSON.stringify(state.value?.walk?.walk_weights)],
   () => {
-    if (!canAct() && !grip) stop();
-    else if (route || activity?.initiative || starting) suspend();
+    if (conversationActive() || !canReactToGrip() && !grip) stop();
+    else if (!canAct() || route || activity?.initiative || starting) suspend();
+    if (!attentionEnabled() && !contactActive() && localAnimation.value) cancelLocalContact();
     if (grip && !state.value?.walk?.overlay_drag && grip.trace.intent() === 'drag') cancelGrip();
     idle();
   }, { flush: 'sync' });
@@ -735,17 +750,17 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   }
 
   async function startDrag(pressed: Grip) {
-    if (pressed !== grip || !state.value?.walk?.overlay_drag) return;
+    if (pressed !== grip || !canGrip() || !state.value?.walk?.overlay_drag) return;
     cancelLocalContact();
     if (edge.active.value) await edge.cancel(false);
     const context = await getRoom();
     if (!context?.interactive || pressed !== grip || pressed.context !== pointerContext()
-        || !inDesktop() || !state.value?.walk?.overlay_drag) return;
+        || !canGrip() || !state.value?.walk?.overlay_drag) return;
     const routeId = crypto.randomUUID();
     const epoch = sceneEpoch();
     try {
       await ipc.beginOverlayMotion(context.epoch, routeId, epoch, 'drag');
-      if (pressed !== grip || pressed.context !== pointerContext() || !inDesktop() || !state.value?.walk?.overlay_drag) {
+      if (pressed !== grip || pressed.context !== pointerContext() || !canGrip() || !state.value?.walk?.overlay_drag) {
         await ipc.endOverlayMotion(context.epoch, routeId);
         return;
       }
@@ -753,7 +768,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
       carrying.value = true;
       const view = currentView.value;
       const pose = pressed.frame.clip;
-      if (view && state.value.avatar.framing === 'full' && canAct() && !state.value.walk?.quiet && !pressed.released
+      if (view && state.value.avatar.framing === 'full' && canReactToGrip() && !state.value.walk?.quiet && !pressed.released
           && (!pose || pose.action === 'idle' && pose.from === 'neutral' && pose.to === 'neutral')) {
         const enter = view.clips.find(({ action, phase, from }) => action === 'carry' && phase === 'in' && from === 'neutral');
         const hold = view.clips.find(({ action, phase, from, variant }) =>
@@ -775,9 +790,9 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
       }
       return;
     }
-    if (!inDesktop() || !hit || !event.isPrimary || event.button !== 0 || !state.value?.walk
+    if (!canGrip() || !hit || !event.isPrimary || event.button !== 0 || !state.value?.walk
         || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    const touch = Boolean(canAct()) && !edge.active.value && state.value.walk.touch !== 'off';
+    const touch = canReactToGrip() && !edge.active.value && state.value.walk.touch !== 'off';
     const drag = state.value.walk.overlay_drag === true;
     if (!drag && !touch) return;
     const holder = event.currentTarget as HTMLElement;
@@ -849,7 +864,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
       await ipc.walkProfile(character, { walk_home: home });
       if (pressed !== grip || !inDesktop()) return;
       if (!state.value?.walk?.walk_pinned) homed.add(`${character}/${home.monitor}`);
-      if (pressed.carry && canAct()) {
+      if (pressed.carry && canReactToGrip()) {
         const { enter, hold, out } = pressed.carry;
         if (shown.frame.clip === hold) activity = { clips: [out], start: sceneNow() };
         else if (shown.frame.clip === enter) activity = { clips: [enter, out], start: sceneNow() - shown.frame.offsetMs };
@@ -885,7 +900,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     const walk = current?.walk;
     const painted = silhouette?.frame.clip;
     const contactPose = neutral() || painted?.action === 'look' && painted.from === 'neutral' && painted.to === 'neutral';
-    if (!current || !walk || pressed.context !== pointerContext() || !canAct() || !contactPose) return;
+    if (!current || !walk || pressed.context !== pointerContext() || !canReactToGrip() || !contactPose) return;
     const view = silhouette?.view ?? currentView.value;
     const motion = planContact(contact, { policy: walk.touch, mood: walk.mood, look: current.avatar.look ?? current.avatar.id,
       framing: current.avatar.framing, view, specialAllowed: neutral() });
@@ -898,7 +913,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
       const ready = await prepareReaction(motion.clip);
       if (preparingContact !== ticket) return;
       preparingContact = undefined;
-      if (!ready || grip || pressed.context !== pointerContext() || !canAct() || silhouette?.view !== view
+      if (!ready || grip || pressed.context !== pointerContext() || !canReactToGrip() || silhouette?.view !== view
           || state.value?.walk?.touch !== walk.touch || state.value.walk?.mood !== walk.mood) return;
     }
     const time = sceneNow();

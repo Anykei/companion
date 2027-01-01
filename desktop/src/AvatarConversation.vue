@@ -8,7 +8,11 @@ const props = defineProps<{
   draft: string;
   text?: string;
   status?: string;
+  destination?: string;
   busy: boolean;
+  preparing: boolean;
+  connectionBlocked: boolean;
+  otherHistory: boolean;
   canSend: boolean;
   canAttach: boolean;
   ready: boolean;
@@ -59,7 +63,7 @@ defineExpose({ focus });
 <template>
   <section class="near-avatar" :aria-label="kind === 'read' ? 'Ответ героини' : 'Разговор с героиней'" @keydown="closeAttachments">
     <div v-if="kind === 'home'" class="near-avatar-actions" role="group" aria-label="Разговор">
-      <button v-if="busy" class="quiet" type="button" @click="emit('stop')">Остановить</button>
+      <button v-if="busy || preparing" class="quiet" type="button" @click="emit('stop')">Остановить</button>
       <button v-else class="primary" type="button" :disabled="loading" @click="emit('ask')">{{ retry ? 'Повторить' : 'Спросить' }}</button>
       <button v-if="ready" class="quiet" type="button" @click="emit('read')">Читать</button>
       <button class="quiet icon-button" type="button" aria-label="Настройки" title="Настройки" @click="emit('settings')">⚙</button>
@@ -70,11 +74,13 @@ defineExpose({ focus });
         <button type="button" class="quiet icon-button" aria-label="Свернуть" title="Свернуть" @click="emit('close')">−</button>
       </header>
       <form v-if="kind === 'compose'" class="near-avatar-form" @submit.prevent="canSend && emit('send')">
+        <p v-if="destination && !connectionBlocked" class="near-avatar-status">{{ destination }}</p>
+        <p v-if="otherHistory" class="near-avatar-status">История другого подключения не будет отправлена.</p>
         <p v-if="status" class="near-avatar-status" role="status">{{ status }}</p>
         <ul v-if="attachments.length" class="near-avatar-files" aria-label="Подтверждённые фрагменты">
           <li v-for="(attachment, index) in attachments" :key="index">
             <img :src="attachment.url" :alt="attachment.label">
-            <button type="button" class="quiet icon-button" :disabled="busy" :aria-label="`Удалить фрагмент ${index + 1}`"
+            <button type="button" class="quiet icon-button" :disabled="busy || preparing" :aria-label="`Удалить фрагмент ${index + 1}`"
               @click="emit('remove', index)">×</button>
           </li>
         </ul>
@@ -90,7 +96,8 @@ defineExpose({ focus });
         <div class="near-avatar-actions near-avatar-foot">
           <button class="quiet icon-button" type="button" aria-label="Добавить вложение" title="Добавить вложение"
             :aria-expanded="attachmentsOpen" :disabled="!canAttach" @click="attachmentsOpen = !attachmentsOpen">📎</button>
-          <button v-if="busy" class="primary stop" type="button" @click="emit('stop')">Остановить</button>
+          <button v-if="busy || preparing" class="primary stop" type="button" @click="emit('stop')">Остановить</button>
+          <button v-else-if="connectionBlocked" class="quiet" type="button" @click="emit('settings')">Настройки</button>
           <button v-else class="primary" type="submit" :disabled="!canSend">Отправить</button>
         </div>
       </form>
