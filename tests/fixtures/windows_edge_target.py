@@ -25,11 +25,10 @@ def main(command):
     set_prop = api(user, "SetPropW", [hwnd, wintypes.LPCWSTR, wintypes.HANDLE], boolean)
     remove_prop = api(user, "RemovePropW", [hwnd, wintypes.LPCWSTR], wintypes.HANDLE)
     root = tk.Tk()
-    root.title("Companion Lab test edge")
-    root.configure(background="#263f46")
+    root.title("Edge test - Unsaved document")
     root.geometry("590x240")
-    label = tk.Label(root, text="Controlled test window", bg="#263f46", fg="#f3fcff", pady=12)
-    label.pack(side="bottom")
+    surface = tk.Frame(root)
+    surface.pack(expand=True, fill="both", padx=10, pady=10)
     root.update()
 
     window = ancestor(root.winfo_id(), 2)
@@ -52,12 +51,23 @@ def main(command):
     prop = "CompanionLab.EdgeFixture"
     token = secrets.randbelow(2 ** 31 - 1) + 1
     check(set_prop(window, prop, wintypes.HANDLE(token)), "Could not authenticate the test window.")
+    create = api(user, "CreateWindowExW", [number, wintypes.LPCWSTR, wintypes.LPCWSTR, number,
+                 ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, hwnd, wintypes.HMENU,
+                 wintypes.HINSTANCE, ctypes.c_void_p], hwnd)
+    move = api(user, "MoveWindow", [hwnd, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, boolean], boolean)
+    # WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN
+    style = 0x50211044
+    edit = create(0x0200, "EDIT", "", style, 0, 0, surface.winfo_width(), surface.winfo_height(),
+                  surface.winfo_id(), None, None, None)
+    check(edit and ancestor(edit, 2) == window and set_prop(window, "CompanionLab.EdgeEdit", edit),
+          "Could not create the native edit control in the test document.")
+    surface.bind("<Configure>", lambda event: move(edit, 0, 0, event.width, event.height, True))
 
     result = 1
     process = None
     try:
         root.update_idletasks()
-        print(f"Controlled edge PID {os.getpid()} ready. Reserved strip is centered along the top edge.", flush=True)
+        print(f"Controlled edge editor PID {os.getpid()} ready with an empty native EDIT field and a standard caption.", flush=True)
         if command:
             environment = {**os.environ, "COMPANION_EDGE_FIXTURE": f"{os.getpid()}:{window}:{token}"}
             process = subprocess.Popen(command, env=environment)
@@ -75,6 +85,7 @@ def main(command):
             root.after(100, poll)
         root.mainloop()
     finally:
+        remove_prop(window, "CompanionLab.EdgeEdit")
         remove_prop(window, prop)
         root.destroy()
         if process and process.poll() is None:

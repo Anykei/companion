@@ -6,6 +6,7 @@ import { resolve, dirname, extname, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { clipDuration } from '../../web/atelier/packages.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const dist = resolve(root, process.env.COMPANION_TEST_DESKTOP_DIST ?? 'desktop/dist');
@@ -1229,6 +1230,28 @@ test('overlay republishes and position-only resize keep the Storm route and allo
   assert.deepEqual(errors, []);
 });
 
+async function walkAfterStormGlance(page) {
+  const { view } = await packagedView('storm', 'full');
+  const read = () => page.evaluate(() => {
+    const data = document.querySelector('.avatar canvas')?.dataset;
+    return { action: data?.action, variant: data?.variant, route: window.__companionTest.walking.begun[0] };
+  });
+  const glance = await read();
+  assert.equal(glance.action, 'look');
+  assert.equal(glance.route, undefined, 'The route must start after the glance.');
+  const clip = view.clips.find(({ action, phase, variant, from, to }) => action === 'look' && phase === 'once'
+    && variant === glance.variant && from === 'neutral' && to === 'neutral');
+  assert.ok(clip, `Missing Storm glance ${glance.variant}`);
+  // The route registers at the end of the clip and schedules its first walking frame 120 ms ahead.
+  const budget = clipDuration(clip) + 250;
+  for (let elapsed = 0; elapsed < budget; elapsed += 40) {
+    await page.clock.runFor(Math.min(40, budget - elapsed));
+    const result = await read();
+    if (result.route && result.action === 'walk') return result.route;
+  }
+  assert.fail('The route did not register and render a walking frame after the glance.');
+}
+
 test('Storm idle weights choose rest, activity and a guarded walk only after uninterrupted opt-in', { timeout: 30_000 }, async (t) => {
   const { page, errors } = await browserFixture(t, '/overlay.html', {
     overlayWalk: true, controlledClock: true, modelAvailable: false,
@@ -1285,13 +1308,10 @@ test('Storm idle weights choose rest, activity and a guarded walk only after uni
   assert.deepEqual(await page.evaluate(() => window.__companionTest.walking.draws), [0, 0.01, 0, 0.35, 0.02, 0]);
   await page.clock.fastForward(60_000);
   await page.clock.runFor(160);
-  assert.equal(await page.evaluate(() => document.querySelector('.avatar canvas')?.dataset.action), 'look');
-  await page.clock.runFor(750);
-  const { route, requests, draws } = await page.evaluate(() => ({
-    route: window.__companionTest.walking.begun[0], requests: window.__companionTest.requests,
-    draws: window.__companionTest.walking.draws,
+  const route = await walkAfterStormGlance(page);
+  const { requests, draws } = await page.evaluate(() => ({
+    requests: window.__companionTest.requests, draws: window.__companionTest.walking.draws,
   }));
-  assert.ok(route, 'The autonomous walk should register a route.');
   assert.equal(route.kind, 'walk');
   assert.equal(route.guardCursor, true);
   assert.deepEqual(requests, []);
@@ -1337,11 +1357,8 @@ test('inspection looks towards a safe short route, settles to a book, and respec
   for (let elapsed = 0; elapsed < 600 && await action() !== 'look'; elapsed += 75) {
     await page.clock.runFor(75);
   }
-  assert.equal(await action(), 'look');
-  await page.clock.runFor(850);
-  const route = await page.evaluate(() => window.__companionTest.walking.begun[0]);
-  assert.ok(route?.guardCursor);
-  assert.equal(await action(), 'walk');
+  const route = await walkAfterStormGlance(page);
+  assert.equal(route.guardCursor, true);
   await page.clock.runFor(3950);
   assert.equal(await action(), 'activity');
   assert.equal(await page.evaluate(() => document.querySelector('.avatar canvas')?.dataset.variant), 'book');
@@ -1882,6 +1899,10 @@ test('overlay attention paints the exact directed glance and revokes stale event
       if (this.canvas.classList.contains('avatar__portrait') && source instanceof HTMLImageElement) {
         const image = { path: new URL(source.src).pathname };
         app.glanceImages.push(image);
+        queueMicrotask(() => {
+          image.action = this.canvas.dataset.action;
+          image.variant = this.canvas.dataset.variant;
+        });
         if (!hashes.has(source.src)) {
           hashes.set(source.src, fetch(source.src).then((response) => response.arrayBuffer())
             .then((bytes) => crypto.subtle.digest('SHA-256', bytes))
@@ -1943,12 +1964,11 @@ test('overlay attention paints the exact directed glance and revokes stale event
       app.emit('companion://cursor-attention', { ...current, direction });
       return current;
     }, sample.direction);
-    await page.waitForFunction(({ direction, expected }) => {
-      const { action, variant } = document.querySelector('.avatar__portrait')?.dataset ?? {};
-      return action === 'look' && variant === direction
-        && window.__companionTest.glanceImages.some(({ hash }) => expected.includes(hash));
-    }, { direction: sample.direction, expected }, { timeout: 6000 }).catch(async (error) => {
+    await page.waitForFunction(({ direction, expected }) => window.__companionTest.glanceImages.some(({ hash, action, variant }) =>
+      action === 'look' && variant === direction && expected.includes(hash)),
+    { direction: sample.direction, expected }, { timeout: 6000 }).catch(async (error) => {
       const evidence = await page.evaluate(() => ({
+        paintedLooks: window.__companionTest.glanceImages.filter(({ action }) => action === 'look').slice(-14),
         images: window.__companionTest.glanceImages.slice(-14),
         last: window.__companionTest.attention.slice(-3),
       }));
@@ -1966,7 +1986,7 @@ test('overlay attention paints the exact directed glance and revokes stale event
     await page.waitForFunction(() => !window.__companionTest.attention.at(-1)?.face);
     revision++;
     // Test events bypass the native four-second cooldown. Wait out the renderer's contact cooldown.
-    await page.waitForTimeout(1250);
+    await page.waitForTimeout(clipDuration(directed) + 500);
   }
   assert.deepEqual(errors, []);
 });

@@ -75,11 +75,14 @@ export async function verifyDesktopEdge({ panel, python, fixtures, root, appProc
   })()`);
 
   const previous = (await profile()).walk_home;
-  await measure('focus');
   const initial = await until('focus belongs to the isolated test fixture', async () => {
-    const snapshot = await measure();
+    const snapshot = await measure('focus');
     return snapshot.focusOnFixture && snapshot;
-  });
+  }, 8_000);
+  const editorBefore = await measure('editor-before');
+  assert.deepEqual(editorBefore.captionButtons, ['close', 'maximize', 'minimize']);
+  assert.equal(editorBefore.markersPresent, 'a');
+  console.log('PASS native editor accepted the first physical key and all three caption buttons were reachable');
   async function dock(name) {
     await until('painted idle prior to the edge drag', async () => await frame() === 'idle/hold');
     const [x, y] = await until('painted garment grip', clothes);
@@ -100,6 +103,7 @@ export async function verifyDesktopEdge({ panel, python, fixtures, root, appProc
       throw new Error(JSON.stringify({ frame: await frame(), native: await measure(), home: (await profile()).walk_home }));
     });
   }
+  let maxContactDrift = 0;
   const assertContact = async () => {
     const native = await measure();
     const geometry = await local();
@@ -107,7 +111,9 @@ export async function verifyDesktopEdge({ panel, python, fixtures, root, appProc
     const screenX = native.overlay[0] + native.scale * (geometry.x + geometry.scale * seatX);
     const screenY = native.overlay[1] + native.scale * (geometry.y + geometry.scale * seatY);
     assert.ok(screenX > native.edge[0] + 112 * native.scale && screenX < native.edge[2] - 112 * native.scale);
-    assert.ok(Math.abs(screenY - native.edge[1]) / native.scale <= 2, JSON.stringify({ screenY, native }));
+    const drift = Math.abs(screenY - native.edge[1]) / native.scale;
+    assert.ok(drift <= 2, JSON.stringify({ screenY, native }));
+    maxContactDrift = Math.max(maxContactDrift, drift);
     assert.equal(native.focusOnOverlay, false);
     assert.equal(native.focusOnFixture, true);
     return screenY;
@@ -117,6 +123,13 @@ export async function verifyDesktopEdge({ panel, python, fixtures, root, appProc
   await assertContact();
   await sleep(2200);
   assert.equal(await frame(), 'edge/hold');
+  const editorAfter = await measure('editor-after');
+  assert.deepEqual(editorAfter.captionButtons, editorBefore.captionButtons);
+  assert.equal(editorAfter.markersPresent, 'ab');
+  assert.equal(editorAfter.throughOverlayBounds, true, 'An uncovered point inside the overlay bounds must reach the editor.');
+  assert.equal(editorAfter.focusOnFixture, true);
+  assert.equal(await frame(), 'edge/hold');
+  console.log('PASS transparent overlay point reached the editor, keyboard focus stayed there, and caption buttons remained reachable');
   if (testAttention) {
     assert.ok(view.clips.some(({ action, phase, variant }) => action === 'look' && phase === 'micro' && variant === 'left'));
     await until('seated attention lease', async () => (await invoke(panel, 'desktop_diagnostics')).cursor_attention.active);
@@ -136,6 +149,7 @@ export async function verifyDesktopEdge({ panel, python, fixtures, root, appProc
   const oldY = await assertContact();
   await measure('move');
   await until('stable seat followed the small move', async () => (await assertContact()) !== oldY);
+  console.log('PASS slow reposition of the editing window preserved the seated contact', { maxContactDrift });
   assert.deepEqual((await profile()).walk_home, previous);
   let homeBeforeMinimize = previous;
   if (process.env.COMPANION_TEST_EDGE_LIFT === '1') {
@@ -159,9 +173,11 @@ export async function verifyDesktopEdge({ panel, python, fixtures, root, appProc
     assert.deepEqual((await profile()).walk_home, homeBeforeMinimize);
     console.log('PASS physical lift and redock after one ordinary placement');
   }
-  await measure('minimize');
+  const minimized = await measure('minimize');
+  assert.equal(minimized.minimized, true);
+  console.log('PASS the editor entered the native minimized state', { method: minimized.minimizeMethod });
   await until('loss of the target returned to the floor', async () => await frame() === 'idle/hold');
   assert.deepEqual((await profile()).walk_home, homeBeforeMinimize);
-  console.log('PASS isolated native edge dock, stationary hold, slow follow, loss and unchanged home', { dpi: initial.scale * 96 });
+  console.log('PASS isolated native edge dock, stationary hold, slow follow, loss and unchanged home', { dpi: initial.scale * 96, maxContactDrift });
   await invoke(panel, 'set_window_mode', { mode: 'panel' });
 }
