@@ -2165,7 +2165,12 @@ test('R3 violet actions strip keeps the crossing grace period and asks without o
   const ask = strip.getByRole('button', { name: 'Спросить', exact: true });
   await ask.waitFor();
   assert.equal(await strip.evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(40, 35, 55)');
-  assert.equal(await strip.evaluate(node => node.getBoundingClientRect().height), 48);
+  const contour = await strip.evaluate(node => ({
+    height: node.getBoundingClientRect().height,
+    hostHeight: node.parentElement.getBoundingClientRect().height,
+    background: getComputedStyle(document.documentElement).backgroundColor,
+  }));
+  assert.deepEqual(contour, { height: 46, hostHeight: 48, background: 'rgba(0, 0, 0, 0)' });
   assert.equal(await strip.getByRole('button', { name: 'Читать', exact: true }).count(), 0);
   await page.clock.install();
   await surface('dismiss_actions');

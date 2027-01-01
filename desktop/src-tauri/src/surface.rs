@@ -290,7 +290,8 @@ pub(super) fn clear_actions(app: &AppHandle) {
     }
 }
 
-// Clip drawing AND hit testing, without changing transparency for the editor.
+// Keep the rectangular HWND from intercepting input in the corners. The
+// antialiased CSS contour is inset so this binary region does not cut it off.
 #[cfg(windows)]
 fn action_region(main: &WebviewWindow, rect: Option<Rect>) -> Result<(), String> {
     use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, HGDIOBJ, SetWindowRgn};

@@ -38,11 +38,12 @@ const emit = defineEmits<{ ask: []; read: []; stop: []; settings: []; enter: [];
   align-items: center;
   gap: 2px;
   width: 100%;
-  height: 48px;
-  padding: 4px;
-  border: 1px solid #554b68;
-  border-radius: 24px;
+  height: 46px;
+  padding: 3px 4px;
+  border: 1px solid #554b68b3;
+  border-radius: 23px;
   background: #282337;
+  box-shadow: 0 0 1px #28233780;
   overflow: hidden;
 }
 .avatar-actions button {

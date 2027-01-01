@@ -1386,8 +1386,9 @@ async function waitForDesktop() {
 
 function desktopActions(overlay) {
   async function pointer(steps) {
+    const timeout = steps.some(([action]) => action === 'panel_paint') ? 16_000 : 7_000;
     const { stdout } = await run(resolve(python), [join(fixtures, 'windows_desktop_life.py'), String(appProcessId),
-      JSON.stringify(steps)], { windowsHide: true, timeout: 7_000 });
+      JSON.stringify(steps)], { windowsHide: true, timeout });
     return JSON.parse(stdout);
   }
 
@@ -1410,18 +1411,29 @@ function desktopActions(overlay) {
     const observed = await panel.js("({ focus: document.hasFocus(), width: innerWidth, height: innerHeight, color: getComputedStyle(document.querySelector('.avatar-actions')).backgroundColor })");
     assert.deepEqual(observed, { focus: false, width: 270, height: 48, color: 'rgb(40, 35, 55)' });
     if (desktopPaint || process.env.COMPANION_TEST_ACTION_PAINT === '1') {
+      const css = await panel.js(`(() => {
+        const pill = document.querySelector('.avatar-actions');
+        const { x, y, width, height } = pill.getBoundingClientRect();
+        return { root: getComputedStyle(document.documentElement).backgroundColor,
+          host: getComputedStyle(pill.parentElement).backgroundColor,
+          pill: { x, y, width, height, radius: getComputedStyle(pill).borderRadius } };
+      })()`);
       const { panelPaint } = await pointer([['panel_paint']]);
+      const diagnosis = JSON.stringify({ ...panelPaint, css });
       assert.ok(panelPaint.client.every((size, axis) =>
         Math.abs(size - [observed.width, observed.height][axis] * panelPaint.scale) <= 1),
-      `Unexpected action strip client size: ${JSON.stringify(panelPaint)}`);
-      assert.deepEqual(panelPaint.frame, [0, 0, 0, 0], `Unexpected action strip frame: ${JSON.stringify(panelPaint)}`);
+      `Unexpected action strip client size: ${diagnosis}`);
+      assert.deepEqual(panelPaint.frame, [0, 0, 0, 0], `Unexpected action strip frame: ${diagnosis}`);
       assert.deepEqual(panelPaint.region, [0, 0, ...panelPaint.client],
-        `Action strip region does not match the client: ${JSON.stringify(panelPaint)}`);
+        `Action strip region does not match the client: ${diagnosis}`);
       for (const edge of ['top', 'left']) {
-        assert.ok(panelPaint[edge].samples >= 6, `Could not inspect the owned ${edge} edge: ${JSON.stringify(panelPaint)}`);
-        assert.equal(panelPaint[edge].light, 0, `Light pixels on the ${edge} edge: ${JSON.stringify(panelPaint)}`);
+        assert.ok(panelPaint[edge].samples >= 6, `Could not inspect the owned ${edge} edge: ${diagnosis}`);
+        assert.equal(panelPaint[edge].light, 0, `Light pixels on the ${edge} edge: ${diagnosis}`);
       }
-      console.log('PASS native action strip edge pixels', JSON.stringify(panelPaint));
+      for (const arc of ['topLeft', 'topRight', 'bottomLeft', 'bottomRight']) {
+        assert.ok(panelPaint.arcs[arc] >= 3, `Missing antialiasing on the ${arc} arc: ${diagnosis}`);
+      }
+      console.log('PASS native action strip edges and corner passthrough', diagnosis);
     }
   }
 

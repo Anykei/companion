@@ -1147,6 +1147,15 @@ async fn start(app: AppHandle) {
 }
 
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    if cfg!(windows) {
+        if let Some(window) = context.config_mut().app.windows.iter_mut().find(|window| window.label == "main") {
+            // WebView2 composites the rounded action strip over the desktop.
+            // An undecorated shadow would add non-client insets to its clip.
+            window.transparent = true;
+            window.shadow = false;
+        }
+    }
     let mut builder = tauri::Builder::default();
     #[cfg(target_os = "linux")]
     let can_register_instance = ashpd::zbus::Address::session().is_ok();
@@ -1256,12 +1265,6 @@ pub fn run() {
             quit_app
         ])
         .setup(|app| {
-            #[cfg(windows)]
-            if let Some(window) = app.get_webview_window("main") {
-                // Tao's undecorated shadow adds non-client insets to the HWND
-                // that the action strip uses as its clipped client surface.
-                window.set_shadow(false)?;
-            }
             install_menu(app.handle())?;
             // Tauri requires window construction outside synchronous event and IPC handlers on WebView2.
             if let Err(error) = create_overlay(app.handle()) {
@@ -1323,7 +1326,7 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!());
+        .build(context);
     let app = match result {
         Ok(app) => app,
         Err(error) => {
