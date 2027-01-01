@@ -49,7 +49,38 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual([p["view"] for p in records], ["3d", "3d", "3d", "3d", "2d"])
         self.assertEqual(set(records[0]), set(
             "id name address tone detail notes hair eyes outfit style accessory motion "
-            "view framing look score level stage auto romance show_score".split()))
+            "view framing look score level stage auto romance show_score "
+            "walk_auto walk_pinned walk_home walk_obstacles walk_weights overlay_touch overlay_drag".split()))
+
+    def test_walking_preferences_are_opt_in_and_partial_profile_updates_preserve_the_anchor(self):
+        yoruichi = URL + "/yoruichi"
+        initial = next(profile for profile in self.client.get(URL).json() if profile["id"] == "yoruichi")
+        self.assertFalse(initial["walk_auto"])
+        self.assertFalse(initial["walk_pinned"])
+        self.assertIsNone(initial["walk_home"])
+        self.assertFalse(initial["overlay_touch"])
+        self.assertTrue(initial["overlay_drag"])
+        anchor = {"monitor": "DISPLAY2", "x": 241.5, "y": 625.0}
+        obstacle = {"monitor": "DISPLAY2", "x": 380, "y": 340, "width": 190, "height": 210}
+        changes = {"walk_auto": True, "walk_pinned": True, "walk_home": anchor,
+                   "walk_obstacles": [obstacle], "overlay_touch": True, "walk_weights": {"walk": 35}}
+        changed = self.client.put(yoruichi, json=changes)
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual(changed.json()["walk_weights"], {"idle": 55, "activity": 25, "walk": 35})
+        updated = self.client.put(yoruichi, json={"walk_weights": {"activity": 10}, "look": "yoruichi_cat"})
+        self.assertEqual(updated.json()["walk_home"], anchor)
+        self.assertEqual(updated.json()["walk_obstacles"], [obstacle])
+        self.assertEqual(updated.json()["walk_weights"], {"idle": 55, "activity": 10, "walk": 35})
+        self.assertEqual(updated.json()["score"], initial["score"])
+        for invalid in (
+            {"walk_weights": {"idle": 0}}, {"walk_auto": "yes"},
+            {"walk_home": anchor | {"y": -10}}, {"walk_obstacles": [obstacle | {"width": 0}]},
+        ):
+            self.assertEqual(self.client.put(yoruichi, json=invalid).status_code, 422)
+        with TestClient(app.app, base_url=BASE) as fresh:
+            profiles_by_id = {profile["id"]: profile for profile in fresh.get(URL).json()}
+            self.assertEqual(profiles_by_id["yoruichi"]["walk_home"], anchor)
+            self.assertIsNone(profiles_by_id["nika"]["walk_home"])
 
     def test_atelier_looks_belong_to_independent_profiles(self):
         roster = self.client.get("/api/characters").json()

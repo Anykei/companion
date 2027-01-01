@@ -30,6 +30,28 @@ LEGACY_3D_PROFILES = frozenset({"nika", "rin", "mira", "yoruichi"})
 Color = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
 ModelName = Annotated[str, StringConstraints(min_length=1, max_length=512)]
 VisionOverride = Literal["supported", "unsupported"]
+MonitorId = Annotated[str, StringConstraints(min_length=1, max_length=256, pattern=r"^[^\x00-\x1f\x7f]+$")]
+DesktopOffset = Annotated[float, Field(strict=True, ge=0, le=65_536)]
+DesktopExtent = Annotated[float, Field(strict=True, gt=0, le=65_536)]
+
+
+class WalkHome(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    monitor: MonitorId
+    x: DesktopOffset
+    y: DesktopOffset
+
+
+class WalkObstacle(WalkHome):
+    width: DesktopExtent
+    height: DesktopExtent
+
+
+class WalkWeights(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    idle: int = Field(default=55, strict=True, ge=1, le=100)
+    activity: int = Field(default=25, strict=True, ge=0, le=100)
+    walk: int = Field(default=20, strict=True, ge=0, le=100)
 
 
 class Changes(BaseModel):
@@ -48,6 +70,13 @@ class Changes(BaseModel):
     motion: StrictBool = True
     view: Literal["2d", "3d"] = "3d"
     framing: Literal["head", "torso", "full"] = "torso"
+    walk_auto: StrictBool = False
+    walk_pinned: StrictBool = False
+    walk_home: WalkHome | None = None
+    walk_obstacles: list[WalkObstacle] = Field(default_factory=list, max_length=16)
+    walk_weights: WalkWeights = Field(default_factory=WalkWeights)
+    overlay_touch: StrictBool = False
+    overlay_drag: StrictBool = True
     look: str = Field(default="nika", pattern=r"^[a-z][a-z0-9_]{0,31}$")
     auto: StrictBool = True
     romance: StrictBool = False
@@ -159,7 +188,10 @@ def _settings(db, person):
     data = _defaults(person)
     if not row:
         return data
-    data.update(Changes.model_validate_json(row[0]).model_dump(exclude_unset=True))
+    saved = Changes.model_validate_json(row[0]).model_dump(exclude_unset=True)
+    if "walk_weights" in saved:
+        saved["walk_weights"] = data["walk_weights"] | saved["walk_weights"]
+    data.update(saved)
     if data["look"] not in _look_ids(person):
         data["look"] = person["id"]
     if person["id"] not in LEGACY_3D_PROFILES:
@@ -187,6 +219,8 @@ def update(person, changes):
         data = _settings(db, person)
         if "auto" in patch and patch["auto"] != data["auto"]:
             db.execute("UPDATE relationships SET revision=revision+1 WHERE character=?", (key,))
+        if "walk_weights" in patch:
+            patch["walk_weights"] = data["walk_weights"] | patch["walk_weights"]
         data.update(patch)
         db.execute("INSERT OR REPLACE INTO profiles VALUES (?, ?)", (key, json.dumps(data, ensure_ascii=False)))
         return _public(db, key, data)
