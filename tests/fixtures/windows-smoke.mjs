@@ -8,7 +8,7 @@ import { availableParallelism, cpus, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 const fixtures = dirname(fileURLToPath(import.meta.url));
@@ -16,10 +16,14 @@ const root = resolve(fixtures, '..', '..');
 const [exe, option, python = join(root, '.venv', 'Scripts', 'python.exe')] = process.argv.slice(2);
 const sourceMode = exe && resolve(exe).toLowerCase() === join(root, 'start-debug.cmd').toLowerCase();
 const demoDirectory = option === '--chat' && process.env.COMPANION_TEST_DEMO_DIR;
+const autoGame = option === '--auto-game';
+const gameFixture = autoGame && (process.env.COMPANION_TEST_GAME_FIXTURE ?? join(fixtures, 'game_auto_scene.html'));
+const gameDemoDirectory = gameFixture && process.env.COMPANION_TEST_DEMO_DIR;
+const stressGame = gameFixture && process.env.COMPANION_TEST_GAME_STRESS === '1';
 const checkAtelier = process.env.COMPANION_TEST_ATELIER === '1';
 const captureKind = option === '--capture-window' ? 'window' : option === '--capture-display' ? 'display' : undefined;
-if (process.platform !== 'win32' || !exe || (option && !captureKind && !['--chat', '--performance', '--focus', '--system-close', '--walk', '--utterance'].includes(option))) {
-  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs start-debug.cmd|path/to/companion-lab.exe [--chat | --performance | --focus | --walk | --utterance | --system-close | --capture-window | --capture-display] [python.exe]');
+if (process.platform !== 'win32' || !exe || (option && !captureKind && !['--chat', '--auto-game', '--performance', '--focus', '--system-close', '--walk', '--utterance'].includes(option))) {
+  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs start-debug.cmd|path/to/companion-lab.exe [--chat | --auto-game | --performance | --focus | --walk | --utterance | --system-close | --capture-window | --capture-display] [python.exe]');
 }
 
 async function until(label, sample, limit = 20_000) {
@@ -518,6 +522,335 @@ async function prepareDemo(panel) {
   return overlay;
 }
 
+async function verifyGameSession(panel) {
+  if (process.env.COMPANION_TEST_GAME_CYCLES_ONLY === '1') {
+    const target = spawn(resolve(python), [join(fixtures, 'windows_auto_cycle_target.py')],
+      { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+    const lines = createInterface({ input: target.stdout });
+    try {
+      const source = await Promise.race([
+        once(lines, 'line').then(([line]) => JSON.parse(line)),
+        once(target, 'exit').then(() => { throw new Error('The WGC lifecycle target exited before activation.'); }),
+      ]);
+      assert.equal(source.foreground, true);
+      await verifyAutoGame(panel, null, async () => {
+        const { stdout } = await run(resolve(python), [join(fixtures, 'windows_native.py'), 'activate-fixture',
+          'Companion fixture · WGC lifecycle', String(source.pid)], { windowsHide: true, timeout: 8000 });
+        const focused = JSON.parse(stdout);
+        assert.equal(focused.hwnd, source.hwnd);
+        return focused;
+      });
+    } finally {
+      lines.close();
+      target.stdin.end('quit\n');
+      if (target.exitCode === null) await once(target, 'exit');
+    }
+    return;
+  }
+  const gameUrl = pathToFileURL(resolve(gameFixture)).href;
+  const edgePort = await localPort();
+  const browser = spawn(process.env.COMPANION_TEST_EDGE ?? 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', [
+    '--no-first-run', '--no-default-browser-check', '--disable-renderer-backgrounding',
+    '--disable-features=msEdgeOnboarding,msEdgeSignIn',
+    '--disable-backgrounding-occluded-windows', `--user-data-dir=${join(isolated, 'game-edge')}`,
+    '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${edgePort}`,
+    '--window-size=1160,880', '--window-position=80,80', `--app=${gameUrl}`,
+  ], { stdio: 'ignore' });
+  let browserError;
+  browser.on('error', (error) => { browserError = error; });
+  let game;
+  try {
+    const target = await until('isolated Edge test window', async () => {
+      if (browserError) throw browserError;
+      const response = await fetch(`http://127.0.0.1:${edgePort}/json/list`);
+      return (await response.json()).find((page) => page.url === gameUrl);
+    });
+    game = await connect(target, edgePort);
+    await waitFor(game, 'rendered synthetic match window', has('#banner'));
+    await game.send('Page.bringToFront');
+    const title = await game.js(`(() => {
+      document.title = 'Companion fixture ' + ${JSON.stringify(randomUUID())};
+      const marker = document.createElement('span');
+      Object.assign(marker.style, { position:'fixed', left:'1px', bottom:'1px', width:'3px', height:'3px' });
+      document.body.append(marker);
+      let step = 0;
+      setInterval(() => { marker.style.background = ++step % 2 ? '#f5fbff' : '#192731'; }, 80);
+      return document.title;
+    })()`);
+    async function activateGame() {
+      await game.send('Page.bringToFront');
+      const pids = (await processTree(browser.pid)).filter(({ ProcessName }) => ProcessName === 'msedge').map(({ Id }) => String(Id));
+      const { stdout } = await run(resolve(python), [join(fixtures, 'windows_native.py'), 'activate-fixture', title, ...pids],
+        { windowsHide: true, timeout: 8000 });
+      const foreground = JSON.parse(stdout);
+      assert.equal(foreground.foreground, true);
+      return foreground;
+    }
+    await verifyAutoGame(panel, game, activateGame);
+  } finally {
+    await game?.send('Browser.close').catch(() => undefined);
+    game?.close();
+    if (browser.exitCode === null && browser.pid) {
+      await run('taskkill.exe', ['/PID', String(browser.pid), '/T', '/F'], { windowsHide: true }).catch(() => undefined);
+    }
+  }
+}
+
+async function verifyAutoGame(panel, game, activateGame) {
+  const status = () => invoke(panel, 'game_session_status');
+  const context = () => invoke(panel, 'game_match_context');
+  const fixture = await activateGame();
+  const source = { pid: fixture.pid, hwnd: fixture.hwnd };
+  const recordingBefore = await context();
+  assert.equal(recordingBefore.match, null);
+  const show = (scene, layout = 0) => game.js(`draw(${scene}, ${layout})`);
+  const showStart = (header, value) => game.js(`(() => {
+    draw(0, 0);
+    panel(document.querySelector('#banner'), ${JSON.stringify(header)}, ${JSON.stringify(value)});
+  })()`);
+  async function startRecognition() {
+    await until('previous native capture has released its source', async () => {
+      await invoke(panel, 'game_auto_start', { allowedGames: [], fixture: source });
+      return true;
+    }, 5000);
+    await activateGame();
+    let restoredFocus = false;
+    const began = performance.now();
+    await until('automatic capture is watching the fixture', async () => {
+      const current = await status();
+      if (!restoredFocus && current.reason === 'waiting_game' && performance.now() - began > 1700) {
+        restoredFocus = true;
+        await activateGame();
+      }
+      if (current.phase !== 'watching' || current.game_id !== 'synthetic') throw new Error(JSON.stringify(current));
+      return true;
+    }, 7000);
+  }
+  async function exerciseCycles() {
+    for (let cycle = 0; cycle < 20; cycle++) {
+      await startRecognition();
+      await invoke(panel, 'game_auto_stop');
+      assert.equal((await status()).auto_enabled, false);
+      console.log(`WGC lifecycle ${cycle + 1}/20`);
+    }
+    console.log('PASS 20 sequential automatic WGC starts and stops');
+  }
+  async function expectScene(scene, classification) {
+    return until(`WGC auto scene ${scene}`, async () => {
+      const current = await status();
+      if (current.auto_scene !== scene || classification && current.diagnostic?.classification !== classification) {
+        throw new Error(JSON.stringify(current));
+      }
+      return current;
+    }, 8000);
+  }
+  await invoke(panel, 'game_auto_start', { allowedGames: [] });
+  await sleep(1200);
+  const unknown = await status();
+  assert.ok(!unknown.game_id && !unknown.diagnostic && !unknown.auto_candidate);
+  await invoke(panel, 'game_auto_stop');
+  console.log('PASS an unapproved foreground program produces no capture diagnostic');
+  if (process.env.COMPANION_TEST_GAME_CYCLES_ONLY === '1') {
+    await exerciseCycles();
+    assert.deepEqual(await context(), recordingBefore);
+    return;
+  }
+  await show(1, 0);
+  await until('auto discovery takes the explicit isolated fixture', async () => {
+    await invoke(panel, 'game_auto_start', { allowedGames: [], fixture: source });
+    return true;
+  }, 6000);
+  await activateGame();
+  let first;
+  try { first = await expectScene('result', 'win'); }
+  catch (error) {
+    if (gameDemoDirectory) {
+      const sample = await invoke(panel, 'game_auto_preview').catch(() => undefined);
+      if (sample?.data_url) {
+        await mkdir(gameDemoDirectory, { recursive: true });
+        await writeFile(join(gameDemoDirectory, 'unrecognized-fixture.jpg'), Buffer.from(sample.data_url.split(',')[1], 'base64'));
+      }
+    }
+    throw error;
+  }
+  assert.equal(first.game_id, 'synthetic');
+  assert.ok(first.auto_bounds?.width > 0);
+  const diagnosticPreview = await invoke(panel, 'game_auto_preview');
+  assert.ok(diagnosticPreview.data_url.startsWith('data:image/jpeg;base64,'));
+  assert.ok(diagnosticPreview.bounds?.width > 0 && diagnosticPreview.bounds.x + diagnosticPreview.bounds.width <= 1);
+  await show(1, 2);
+  const moved = await until('full-frame locator found the moved result', async () => {
+    const current = await status();
+    return current.auto_scene === 'result' && current.auto_bounds?.x !== first.auto_bounds.x && current.auto_bounds;
+  });
+  assert.notEqual(moved.x, first.auto_bounds.x);
+  assert.deepEqual(await context(), recordingBefore);
+  assert.ok(!(await status()).auto_candidate);
+  console.log('PASS native full-frame WGC follows a moved result without an ROI, and diagnostics write no match');
+
+  await button(panel, '.topbar button', 'Настройки');
+  await button(panel, '.settings-group button', 'Реплики');
+  await panel.js('document.querySelector(\'[aria-label="Закрыть настройки приложения"]\').click()');
+  await waitFor(panel, 'open automatic recognition settings', `(() => {
+    const item = [...document.querySelectorAll('.topbar button')].find(x => x.textContent.trim().startsWith('Игровая сессия'));
+    if (!item || item.disabled) return false;
+    item.click(); return true;
+  })()`);
+  async function switchGame(label, checked) {
+    await waitFor(panel, label, `(() => {
+      const row = [...document.querySelectorAll('label')].find(x => x.textContent.includes(${JSON.stringify(label)}));
+      const input = row?.querySelector('input[type=checkbox]');
+      if (!input || input.disabled) return false;
+      if (input.checked !== ${checked}) input.click();
+      return true;
+    })()`);
+  }
+  await switchGame('Комментарии в игре', true);
+  await switchGame('Учитывать результаты', true);
+  await until('enabled auto recording through the UI', async () => (await status()).count_results);
+  await invoke(panel, 'set_window_mode', { mode: 'observe' });
+  await activateGame();
+  const frames = [];
+  async function save(label, detail, bubble) {
+    if (!gameDemoDirectory) return;
+    await mkdir(gameDemoDirectory, { recursive: true });
+    const filename = `frame-${frames.length + 1}`;
+    const { data } = await game.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+    const frame = { image: `${filename}.png`, label, detail };
+    await writeFile(join(gameDemoDirectory, frame.image), Buffer.from(data, 'base64'));
+    if (bubble) {
+      await bubble.send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } });
+      const reply = await bubble.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+      frame.reply = `${filename}-reply.png`;
+      await writeFile(join(gameDemoDirectory, frame.reply), Buffer.from(reply.data, 'base64'));
+    }
+    frames.push(frame);
+    await writeFile(join(gameDemoDirectory, 'frames.json'), JSON.stringify(frames, null, 2));
+  }
+  assert.equal((await context()).match, null);
+  await save('Окно обнаружено автоматически', 'Старый итог виден · новая запись не создана');
+
+  async function round(outcome, previousId) {
+    await showStart('АНГАР', 'ОЧЕРЕДЬ');
+    await expectScene('menu');
+    await sleep(900);
+    await showStart('ПОДГОТОВКА', 'ВХОД В БОЙ');
+    await expectScene('start');
+    await sleep(900);
+    await show(0, 0);
+    await expectScene('live', 'clear');
+    const started = await until('automatic start allocated a game-bound match', async () => {
+      const { match } = await context();
+      return match?.id !== previousId && match?.game_id === 'synthetic' && match?.outcome === null && match;
+    });
+    await save('Начало боя подтверждено', `Матч ${started.id.slice(0, 8)} · автоматическая граница`);
+    await show(outcome === 'win' ? 1 : 2, 0);
+    await expectScene('result', outcome);
+    return until('automatic outcome recorded once in its original match', async () => {
+      const { match } = await context();
+      return match?.id === started.id && match.outcome === outcome && match.event_id && match;
+    });
+  }
+  const firstMatch = await round('win', null);
+  const bubble = await windowTarget('the native auto game caption', (target) => target.url.endsWith('/utterance.html'));
+  await waitFor(bubble, 'automatic native reaction', has('.bubble:not([hidden]) .caption'));
+  await save('Победа учтена', `Событие ${firstMatch.event_id.slice(0, 8)} · одна реплика`, bubble);
+  const second = await round('loss', firstMatch.id);
+  assert.notEqual(second.event_id, firstMatch.event_id);
+  await save('Следующий бой учтён автоматически', `Другой матч ${second.id.slice(0, 8)} · поражение`);
+  await invoke(panel, 'game_auto_stop');
+  assert.ok(!(await status()).auto_enabled);
+  await show(1, 1);
+  await sleep(1100);
+  assert.equal((await context()).match.event_id, second.event_id);
+  console.log('PASS two native automatic rounds, one reaction, exact game binding, and persistent stop');
+  if (stressGame) {
+    await invoke(panel, 'set_window_mode', { mode: 'panel' });
+    await waitFor(panel, 'reopen auto preferences before measuring diagnostic load', `(() => {
+      const item = [...document.querySelectorAll('.topbar button')].find(x => x.textContent.trim().startsWith('Игровая сессия'));
+      if (!item || item.disabled) return false;
+      if (item.getAttribute('aria-pressed') !== 'true') item.click();
+      return true;
+    })()`);
+    await switchGame('Учитывать результаты', false);
+    await until('automatic recording disabled for all benchmark samples', async () =>
+      (await invoke(panel, 'get_settings')).game_count_results === false);
+    await invoke(panel, 'set_window_mode', { mode: 'observe' });
+    await activateGame();
+    await exerciseCycles();
+
+    const measurements = [];
+    for (const observing of [false, true]) {
+      if (observing) await startRecognition();
+      for (let sample = 1; sample <= 3; sample++) {
+        await showStart('АНГАР', 'ОЧЕРЕДЬ');
+        if (observing) await expectScene('menu');
+        await sleep(900);
+        await showStart('ПОДГОТОВКА', 'ВХОД В БОЙ');
+        if (observing) await expectScene('start');
+        await sleep(900);
+        await show(0);
+        if (observing) await expectScene('live', 'clear');
+        await sleep(1300);
+        const previousCandidates = (await status()).diagnostic?.candidates ?? 0;
+        const before = await processTree(appProcessId);
+        const startedAt = performance.now();
+        await show(1);
+        const frameTimes = game.js(`new Promise(resolve => {
+          const durations = [];
+          let first, previous;
+          function tick(now) {
+            first ??= now;
+            if (previous !== undefined) durations.push(now - previous);
+            previous = now;
+            if (now - first < 4200) requestAnimationFrame(tick);
+            else resolve(durations);
+          }
+          requestAnimationFrame(tick);
+        })`, 8000);
+        const sampledGpu = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+          $ids = @(${before.map(({ Id }) => Number(Id)).join(',')})
+          $engine = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^pid_([0-9]+)_' -and [int]$Matches[1] -in $ids }
+          if ($engine) { ($engine | Measure-Object -Property UtilizationPercentage -Sum).Sum }
+        `], { windowsHide: true, timeout: 8000 }).then(({ stdout }) => stdout.trim() ? Number(stdout.trim()) : null).catch(() => null);
+        const candidate = observing ? until('new automatic diagnostic candidate for timing', async () => {
+          const diagnostic = (await status()).diagnostic;
+          return diagnostic?.candidate === 'win' && diagnostic.candidates > previousCandidates;
+        }, 6000).then(() => Math.round(performance.now() - startedAt)) : Promise.resolve(null);
+        const [durations, candidateMs, gpuSample] = await Promise.all([frameTimes, candidate, sampledGpu]);
+        const elapsed = (performance.now() - startedAt) / 1000;
+        const after = await processTree(appProcessId);
+        const cpu = after.reduce((sum, task) => {
+          const previous = before.find(({ Id }) => Id === task.Id);
+          return sum + (previous ? Math.max(0, task.CPU - previous.CPU) : 0);
+        }, 0);
+        const slow = durations.toSorted((a, b) => b - a).slice(0, Math.ceil(durations.length / 100));
+        const fps = (times) => Math.round(times.length * 10000 / times.reduce((sum, time) => sum + time, 0)) / 10;
+        const result = {
+          observing, sample, candidateMs, gpuSample,
+          cpuOneCorePercent: Math.round(cpu / elapsed * 1000) / 10,
+          ramMiB: Math.round(after.reduce((sum, { WorkingSet64 }) => sum + WorkingSet64, 0) / 1048576),
+          fps: fps(durations), fpsOnePercentLow: fps(slow),
+        };
+        measurements.push(result);
+        console.log('AUTO GAME TIMING', JSON.stringify(result));
+      }
+    }
+    if (gameDemoDirectory) {
+      await writeFile(join(gameDemoDirectory, 'measurements.json'), JSON.stringify(measurements, null, 2));
+    }
+    await game.send('Browser.close').catch(() => undefined);
+    await until('closing source releases the auto worker', async () => {
+      const current = await status();
+      return current.phase === 'paused' && !current.game_id;
+    });
+    await invoke(panel, 'game_auto_stop');
+    console.log('PASS losing the selected window releases capture');
+  }
+  await invoke(panel, 'set_window_mode', { mode: 'panel' });
+}
+
 async function verifyCapture(page, kind, appPid) {
   const status = await invoke(page, 'desktop_diagnostics');
   assert.ok(status[`capture_${kind}`] && status.capture_requires_source, 'Windows.Graphics.Capture source chooser is unavailable');
@@ -799,6 +1132,7 @@ try {
   const env = { ...process.env, COMPANION_DATA_DIR: join(isolated, 'data'), LOCAL_LLM_PORT: String(llmPort),
     LM_API_TOKEN: '', WEBVIEW2_USER_DATA_FOLDER: join(isolated, 'webview'),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${debugPort}` };
+  if (autoGame) env.COMPANION_GAME_TEST_FIXTURE = '1';
   delete env.WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER;
   await openPanel(env);
   const cast = await panel.js("[...document.querySelectorAll('.cast button')].map(button => button.textContent.trim())");
@@ -828,6 +1162,7 @@ try {
   const serviceIds = option === '--system-close' ? await sidecars(appProcessId) : [];
   if (option === '--system-close') assert.ok(serviceIds.length, 'Expected a running packaged service');
   if (captureKind) await verifyCapture(panel, captureKind, appProcessId);
+  if (gameFixture) await verifyGameSession(panel);
 
   if (stub) {
     const snapshot = await invoke(panel, 'get_persona', { character: 'yoruichi' });

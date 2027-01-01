@@ -45,6 +45,112 @@ def close(process_id):
     check(user32.PostMessageW(window, 0x0010, 0, 0), "Could not deliver WM_CLOSE to Companion Lab.")
 
 
+def activate_fixture(title, process_ids):
+    check(title.startswith("Companion fixture ") and process_ids, "A named owned game fixture is required.")
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    handle = wintypes.HWND
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, handle, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [callback, wintypes.LPARAM]
+    user32.GetWindowThreadProcessId.argtypes = [handle, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowTextW.argtypes = [handle, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.argtypes = [handle, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetForegroundWindow.restype = handle
+    user32.SetForegroundWindow.argtypes = [handle]
+    user32.PostMessageW.argtypes = [handle, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.GetAncestor.argtypes = [handle, wintypes.UINT]
+    user32.GetAncestor.restype = handle
+    user32.GetWindowRect.argtypes = [handle, ctypes.POINTER(wintypes.RECT)]
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.WindowFromPoint.restype = handle
+    user32.SetWindowPos.argtypes = [handle, handle, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    user32.SetProcessDpiAwarenessContext.argtypes = [handle]
+    user32.SetProcessDpiAwarenessContext(handle(-4))
+    matches = []
+
+    @callback
+    def visit(window, _):
+        owner = wintypes.DWORD()
+        if user32.GetWindowThreadProcessId(window, ctypes.byref(owner)) and owner.value in process_ids:
+            name = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(window, name, len(name))
+            if name.value == title or name.value.startswith(title + " - "):
+                matches.append((window, owner.value))
+        return True
+
+    user32.EnumWindows(visit, 0)
+    check(len(matches) == 1, "Could not uniquely identify the owned Edge fixture.")
+    window, owner = matches[0]
+
+    def active():
+        foreground = user32.GetForegroundWindow()
+        if foreground == window:
+            return True
+        if not foreground or user32.GetAncestor(foreground, 3) != window:
+            return False
+        process = wintypes.DWORD()
+        return (user32.GetWindowThreadProcessId(foreground, ctypes.byref(process))
+                and process.value == owner)
+
+    foreground = user32.GetForegroundWindow()
+    if foreground and foreground != window and active() and os.environ.get("COMPANION_TEST_GAME_CYCLES_ONLY") != "1":
+        name = ctypes.create_unicode_buffer(256)
+        kind = ctypes.create_unicode_buffer(128)
+        user32.GetWindowTextW(foreground, name, len(name))
+        user32.GetClassNameW(foreground, kind, len(kind))
+        if not name.value and kind.value == "Chrome_WidgetWin_1":
+            # The disposable browser can open a titleless first-run dialog over its test document.
+            user32.PostMessageW(foreground, 0x0010, 0, 0)
+            time.sleep(0.25)
+
+    if not active():
+        user32.SetForegroundWindow(window)
+        time.sleep(0.15)
+    if not active():
+        # Raise only our fixture temporarily and use its static header as the focus target.
+        check(user32.SetWindowPos(window, handle(-1), 0, 0, 0, 0, 0x0013), "Could not raise the owned fixture.")
+        try:
+            time.sleep(0.15)
+            bounds = wintypes.RECT()
+            check(user32.GetWindowRect(window, ctypes.byref(bounds)), "Could not read the owned fixture bounds.")
+            point = wintypes.POINT((bounds.left + bounds.right) // 2, bounds.top + 127)
+            check(user32.GetAncestor(user32.WindowFromPoint(point), 2) == window,
+                  "Another window covers the owned fixture's input point.")
+            original = wintypes.POINT()
+            check(user32.GetCursorPos(ctypes.byref(original)), "Could not save pointer position.")
+            try:
+                check(user32.SetCursorPos(point.x, point.y), "Could not position the test pointer.")
+                actual = wintypes.POINT()
+                check(user32.GetCursorPos(ctypes.byref(actual)) and (actual.x, actual.y) == (point.x, point.y)
+                      and user32.GetAncestor(user32.WindowFromPoint(actual), 2) == window,
+                      "The guarded header target moved before the click.")
+                user32.mouse_event(0x0002, 0, 0, 0, 0)
+                user32.mouse_event(0x0004, 0, 0, 0, 0)
+                end = time.monotonic() + 1
+                while not active() and time.monotonic() < end:
+                    time.sleep(0.025)
+            finally:
+                user32.SetCursorPos(original.x, original.y)
+        finally:
+            user32.SetWindowPos(window, handle(-2), 0, 0, 0, 0, 0x0013)
+        time.sleep(0.15)
+    foreground = user32.GetForegroundWindow()
+    foreground_owner = wintypes.DWORD()
+    details = ""
+    if foreground:
+        user32.GetWindowThreadProcessId(foreground, ctypes.byref(foreground_owner))
+        if foreground_owner.value in process_ids and foreground != window:
+            owner_kind = ctypes.create_unicode_buffer(128)
+            owned_title = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(foreground, owner_kind, len(owner_kind))
+            user32.GetWindowTextW(foreground, owned_title, len(owned_title))
+            details = (f", owned_class={owner_kind.value}, owned_title={owned_title.value}, "
+                       f"owned_by_fixture={user32.GetAncestor(foreground, 3) == window}")
+    check(active(), f"The owned Edge fixture did not gain native focus "
+          f"(foreground_exists={bool(foreground)}, foreground_owned={foreground_owner.value in process_ids}{details}).")
+    print(json.dumps({"hwnd": window, "pid": owner, "foreground": True}), flush=True)
+
+
 def shape(process_id):
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -340,6 +446,9 @@ def exercise(overlay_process, *, baseline_only=False):
 
 
 if __name__ == "__main__":
+    if sys.platform == "win32" and len(sys.argv) >= 4 and sys.argv[1] == "activate-fixture":
+        activate_fixture(sys.argv[2], {int(pid) for pid in sys.argv[3:]})
+        raise SystemExit(0)
     if sys.platform != "win32" or len(sys.argv) != 3 or sys.argv[1] not in {"baseline", "focus", "close", "shape"}:
         raise SystemExit("On Windows: python windows_native.py {baseline|focus|close|shape} <Companion Lab PID>")
     if sys.argv[1] == "close":
