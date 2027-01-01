@@ -1,0 +1,7 @@
+/local/
+/.ssh/
+known_hosts*
+id_*
+*.key
+*.pem
+*.log
