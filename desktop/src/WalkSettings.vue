@@ -20,7 +20,7 @@ const desktopRestriction = computed(() => {
 });
 const movementRestriction = computed(() => {
   if (!props.profile.walk_auto || desktopUnavailable.value) return '';
-  if (props.profile.walk_pinned) return 'Героиня закреплена на месте.';
+  if (props.profile.walk_pinned) return 'Чтобы Йоруичи могла ходить сама, выключи «Закрепить здесь».';
   if (props.profile.framing !== 'full') return 'Для самостоятельных перемещений выбери вид в полный рост.';
   if (!props.space) return 'Открой режим «Рабочий стол», чтобы проверить доступность перемещений.';
   if (!props.space.walk_admitted_looks?.includes(props.profile.look ?? props.profile.id)) {
@@ -85,6 +85,10 @@ function setInitiativeChoice(key: InitiativeChoice, event: Event) {
       <input type="checkbox" role="switch" :checked="profile.idle_sleep" :disabled="busy"
         @change="setInitiativeChoice('idle_sleep', $event)" />
     </label>
+    <p v-if="!desktopUnavailable && (profile.idle_activities || profile.idle_sleep)" class="subtle">
+      {{ profile.framing !== 'full' ? 'Для занятий и сна выбери вид в полный рост.'
+        : 'Через 1–3 минуты покоя Йоруичи может заняться чем-нибудь на месте, даже если закреплена.' }}
+    </p>
     <label class="switch-field"><span>Замечать курсор</span>
       <input type="checkbox" role="switch" :checked="profile.overlay_attention === true" :disabled="busy || attentionUnavailable"
         @change="setInitiativeChoice('overlay_attention', $event)" />

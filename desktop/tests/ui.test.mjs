@@ -84,7 +84,7 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
   const walking = { origin: { x: 1080, y: 450 }, begun: [], ended: [], rendered: [], restores: [], failedRestores: 0,
     admittedLooks, roll: 0, idleDeadline: undefined };
   if (idleRandom) {
-    Math.random = () => walking.roll;
+    Math.random = () => walking.rolls?.shift() ?? walking.roll;
     const setTimer = window.setTimeout.bind(window);
     window.setTimeout = (handler, delay, ...args) => {
       if (delay >= 60_000 && delay <= 180_000) walking.idleDeadline = performance.now() + delay;
@@ -1259,12 +1259,13 @@ async function publishInterest(page, changes) {
   }, changes);
 }
 
-async function chooseAtIdle(page, roll) {
-  const untilIdle = await page.evaluate((roll) => {
+async function chooseAtIdle(page, roll, followingRolls = []) {
+  const untilIdle = await page.evaluate(({ roll, followingRolls }) => {
     const { walking } = window.__companionTest;
     walking.roll = roll;
+    walking.rolls = followingRolls.length ? [roll, ...followingRolls] : [];
     return walking.idleDeadline - performance.now();
-  }, roll);
+  }, { roll, followingRolls });
   assert.ok(untilIdle >= 0, 'No quiet interval was scheduled.');
   if (untilIdle > 100) await page.clock.fastForward(untilIdle - 100);
   await page.clock.runFor(250);
@@ -1425,6 +1426,19 @@ test('I05 and I06 a pinned or unapproved look chooses an activity without moving
     assert.deepEqual(errors, []);
     await page.close();
   }
+});
+
+test('pinned activities use the weighted choice on the first eligible idle tick', { timeout: 20_000 }, async (t) => {
+  const { page, errors } = await idleFixture(t);
+  const initial = await currentMotion(page);
+  await publishInterest(page, { initiative: 'rare', tone: 'balanced', walk_auto: true,
+    walk_pinned: true, idle_activities: true, idle_sleep: true });
+  await chooseAtIdle(page, 0.99, [0.1]);
+  const motion = await advanceMotion(page, ({ action }) => action === 'activity' || action === 'sleep');
+  assert.ok(['activity', 'sleep'].includes(motion.action));
+  assert.equal(motion.x, initial.x);
+  assert.deepEqual(await page.evaluate(() => window.__companionTest.walking.begun), []);
+  assert.deepEqual(errors, []);
 });
 
 test('Storm uses the native client size for face, base and speech in both overlay modes', { timeout: 30_000 }, async (t) => {
@@ -2078,6 +2092,31 @@ test('R3 desktop settings ask for individual consent and pause existing choices'
   await initiative.click();
   await settings.getByRole('switch', { name: 'Самостоятельность', exact: true, checked: true }).waitFor();
   assert.equal(await activity.isChecked(), true);
+  assert.deepEqual(errors, []);
+});
+
+test('desktop settings report the pin and pause while speech quiet leaves autonomous activities enabled', { timeout: 20_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { stormFocus: true, motion: true, speechQuiet: true });
+  await page.evaluate(() => {
+    const app = window.__companionTest;
+    app.emit('companion://mode', { mode: 'desktop', interactive: true });
+    app.emit('companion://surface', { kind: 'settings' });
+    app.emit('companion://walk-profile', { characterId: 'yoruichi', changes: { walk_pinned: true } });
+  });
+  const settings = page.getByRole('region', { name: 'Рабочий стол', exact: true });
+  await settings.getByRole('switch', { name: 'Самостоятельные перемещения' }).click();
+  await settings.getByRole('switch', { name: 'Занятия на месте' }).click();
+  await settings.getByText('Закрой настройки, чтобы возобновить занятия. «Тишина» отключает реплики.').waitFor();
+  await settings.getByText('Чтобы Йоруичи могла ходить сама, выключи «Закрепить здесь».').waitFor();
+  await settings.getByText('Для занятий и сна выбери вид в полный рост.').waitFor();
+  await page.getByLabel('Крупность персонажа').selectOption('full');
+  await settings.getByText(/Через 1–3 минуты покоя/).waitFor();
+  await page.waitForFunction(() => window.__companionTest.overlay.walk.speech_busy === true);
+  await page.evaluate(() => window.__companionTest.emit('companion://surface', { kind: 'closed' }));
+  await page.waitForFunction(() => {
+    const walk = window.__companionTest.overlay.walk;
+    return !walk.busy && !walk.quiet && walk.walk_pinned && walk.idle_activities && walk.initiative === 'rare';
+  });
   assert.deepEqual(errors, []);
 });
 

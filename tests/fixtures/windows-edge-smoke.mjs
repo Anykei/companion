@@ -9,10 +9,15 @@ const run = promisify(execFile);
 
 export async function verifyDesktopEdge({ panel, python, fixtures, root, appProcessId, invoke, windowTarget,
   chooseFraming, button, checkAtelierFrame, setMotionPreference, until }) {
-  assert.ok(process.env.COMPANION_EDGE_FIXTURE, 'Launch the smoke test through windows_edge_target.py.');
+  const ordinary = Boolean(process.env.COMPANION_TEST_EDGE_TARGET);
+  const marked = Boolean(process.env.COMPANION_EDGE_FIXTURE);
+  assert.notEqual(ordinary, marked, 'Launch the smoke test through windows_edge_target.py with exactly one target mode.');
+  const targetMode = ordinary ? 'ordinary' : 'marked';
   async function measure(action = 'read') {
     const { stdout } = await run(python, [join(fixtures, 'windows_edge_measure.py'), String(appProcessId), action], { windowsHide: true });
-    return JSON.parse(stdout);
+    const snapshot = JSON.parse(stdout);
+    assert.equal(snapshot.targetMode, targetMode);
+    return snapshot;
   }
   async function pointer(steps) {
     const { stdout } = await run(python, [join(fixtures, 'windows_desktop_life.py'), String(appProcessId), JSON.stringify(steps)],
@@ -40,6 +45,9 @@ export async function verifyDesktopEdge({ panel, python, fixtures, root, appProc
   await setMotionPreference(overlay, 'no-preference');
   await checkAtelierFrame(overlay, 'the full Storm frame for the native edge', [512, 960]);
   assert.equal(await invoke(overlay, 'edge_fixture_available'), true);
+  if (ordinary) {
+    await until('native settings panel closed before editor focus', async () => !(await measure()).panelVisible);
+  }
   const view = JSON.parse(await readFile(join(root, 'web/atelier/packs/storm/looks/storm/manifest.json'), 'utf8')).views.full;
   const carry = view.clips.find(({ action, phase, variant }) => action === 'carry' && phase === 'hold' && variant === 'a');
   const seat = view.clips.find(({ action, phase, variant }) => action === 'edge' && phase === 'hold' && variant === 'swing');
@@ -74,6 +82,25 @@ export async function verifyDesktopEdge({ panel, python, fixtures, root, appProc
   })()`);
 
   const previous = (await profile()).walk_home;
+  let pinned;
+  let pinnedOrigin;
+  if (ordinary) {
+    await until('registered Desktop position is ready to pin', async () => (await invoke(panel, 'desktop_diagnostics')).overlay.can_pin);
+    if (!(await profile()).walk_pinned) {
+      await invoke(panel, 'walk_overlay_action', { action: 'pin' });
+    }
+    pinned = await until('Desktop pin was saved', async () => {
+      const current = await profile();
+      return current.walk_pinned && current.pinned_anchor;
+    });
+    pinnedOrigin = (await measure()).overlay;
+  }
+  const checkPin = async () => {
+    if (!ordinary) return;
+    const current = await profile();
+    assert.equal(current.walk_pinned, true);
+    assert.deepEqual(current.pinned_anchor, pinned);
+  };
   const initial = await until('focus belongs to the isolated test fixture', async () => {
     const snapshot = await measure('focus');
     return snapshot.focusOnFixture && snapshot;
@@ -120,6 +147,7 @@ export async function verifyDesktopEdge({ panel, python, fixtures, root, appProc
 
   await dock('initial edge drop');
   await assertContact();
+  await checkPin();
   await sleep(2200);
   assert.equal(await frame(), 'edge/hold');
   const editorAfter = await measure('editor-after');
@@ -167,6 +195,14 @@ export async function verifyDesktopEdge({ panel, python, fixtures, root, appProc
       const home = (await profile()).walk_home;
       return home && JSON.stringify(home) !== JSON.stringify(previous) ? home : undefined;
     });
+    if (ordinary) {
+      pinned = await until('pin updated after manual placement', async () => {
+        const current = await profile();
+        return current.walk_pinned && current.pinned_anchor
+          && JSON.stringify(current.pinned_anchor) !== JSON.stringify(pinned) && current.pinned_anchor;
+      });
+      pinnedOrigin = afterLift.overlay;
+    }
     await dock('second edge drop after lift');
     await assertContact();
     assert.deepEqual((await profile()).walk_home, homeBeforeMinimize);
@@ -177,6 +213,18 @@ export async function verifyDesktopEdge({ panel, python, fixtures, root, appProc
   console.log('PASS the editor entered the native minimized state', { method: minimized.minimizeMethod });
   await until('loss of the target returned to the floor', async () => await frame() === 'idle/hold');
   assert.deepEqual((await profile()).walk_home, homeBeforeMinimize);
-  console.log('PASS isolated native edge dock, stationary hold, slow follow, loss and unchanged home', { dpi: initial.scale * 96, maxContactDrift });
+  await checkPin();
+  if (ordinary) {
+    await until('physical silhouette returned to the pinned position', async () => {
+      const { overlay: [x, y], scale } = await measure();
+      const drift = Math.hypot(x - pinnedOrigin[0], y - pinnedOrigin[1]) / scale;
+      assert.ok(drift <= 2, JSON.stringify({ expected: pinnedOrigin, actual: [x, y], drift }));
+      return true;
+    });
+    console.log('PASS pinned origin and saved anchor restored after target loss');
+  }
+  console.log('PASS isolated native edge dock, stationary hold, slow follow, loss and unchanged home', {
+    targetMode, dpi: initial.scale * 96, maxContactDrift,
+  });
   await invoke(panel, 'set_window_mode', { mode: 'panel' });
 }

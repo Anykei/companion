@@ -8,6 +8,7 @@ import time
 from ctypes import wintypes
 
 from windows_capture_target import api, bounds
+from windows_edge_target import EDIT_PROPERTY, MARKED_ENV, MARKED_PROPERTY, ORDINARY_ENV, ORDINARY_PROPERTY
 from windows_native import check, owned_window
 
 
@@ -67,6 +68,48 @@ def click_owned(user, point, target, completed=None):
             time.sleep(0.10)
     finally:
         set_cursor(prior.x, prior.y)
+
+
+def focus_editor(user, dwm, target, foreground, ordinary):
+    hwnd, flag, boolean = wintypes.HWND, wintypes.DWORD, wintypes.BOOL
+    point, rect = wintypes.POINT, wintypes.RECT
+    set_pos = api(user, "SetWindowPos", [hwnd, hwnd, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, flag], boolean)
+    window_at = api(user, "WindowFromPoint", [point], hwnd)
+    root = api(user, "GetAncestor", [hwnd, flag], hwnd)
+    get_bounds = api(dwm, "DwmGetWindowAttribute", [hwnd, flag, ctypes.c_void_p, flag], ctypes.c_long)
+    flush = api(dwm, "DwmFlush", [], ctypes.c_long)
+
+    def raise_editor(position):
+        check(set_pos(target, position, 0, 0, 0, 0, 0x0013), "Could not reorder the authenticated editor.")
+        flush()
+
+    def click_point():
+        bounds = rect()
+        check(get_bounds(target, 9, ctypes.byref(bounds), ctypes.sizeof(bounds)) == 0,
+              "The focus fixture is unavailable.")
+        width, height = bounds.right - bounds.left, bounds.bottom - bounds.top
+        for y in (0.8, 0.62, 0.4):
+            for x in (0.5, 0.22, 0.78):
+                position = point(bounds.left + round(width * x), bounds.top + round(height * y))
+                hit = window_at(position)
+                if hit and root(hit, 2) == target:
+                    return position, hit
+        return None
+
+    raise_editor(None)
+    candidate = click_point()
+    temporarily_topmost = ordinary and candidate is None
+    if temporarily_topmost:
+        raise_editor(hwnd(-1))
+    try:
+        if temporarily_topmost:
+            candidate = click_point()
+        check(candidate is not None, "The fixture focus points are covered.")
+        click_owned(user, *candidate, completed=lambda: foreground() == target)
+    finally:
+        if temporarily_topmost:
+            # Only the owned editor is restacked. The drop must see it as an ordinary window.
+            raise_editor(hwnd(-2))
 
 
 def type_marker(user, target, thread, edit, overlay, marker):
@@ -143,14 +186,22 @@ def main(app, action):
     hwnd, flag, boolean = wintypes.HWND, wintypes.DWORD, wintypes.BOOL
     rect, point = wintypes.RECT, wintypes.POINT
     api(user, "SetProcessDpiAwarenessContext", [hwnd], boolean)(hwnd(-4))
-    pid, target, token = map(int, os.environ["COMPANION_EDGE_FIXTURE"].split(":"))
+    ordinary = ORDINARY_ENV in os.environ
+    identity_env, identity_property = (ORDINARY_ENV, ORDINARY_PROPERTY) if ordinary else (MARKED_ENV, MARKED_PROPERTY)
+    if ordinary:
+        check(MARKED_ENV not in os.environ, "The ordinary window test inherited the app fixture marker.")
+    pid, target, token = map(int, os.environ[identity_env].split(":"))
     owner = flag()
     get_pid = api(user, "GetWindowThreadProcessId", [hwnd, ctypes.POINTER(flag)], flag)
     prop = api(user, "GetPropW", [hwnd, wintypes.LPCWSTR], wintypes.HANDLE)
     thread = get_pid(target, ctypes.byref(owner))
-    check(thread and owner.value == pid and prop(target, "CompanionLab.EdgeFixture") == token,
+    check(thread and owner.value == pid and prop(target, identity_property) == token,
           "The edge fixture window identity was lost.")
+    if ordinary:
+        check(not prop(target, MARKED_PROPERTY), "The ordinary editor has the app fixture window property.")
     overlay = owned_window(user, "Companion Lab · Компактный режим", app)
+    panel = owned_window(user, "Companion Lab", app)
+    visible = api(user, "IsWindowVisible", [hwnd], boolean)
     foreground = api(user, "GetForegroundWindow", [], hwnd)
     get_dpi = api(user, "GetDpiForWindow", [hwnd], flag)
     get_origin = api(user, "ClientToScreen", [hwnd, ctypes.POINTER(point)], boolean)
@@ -158,7 +209,7 @@ def main(app, action):
     dwm_rect = api(dwm, "DwmGetWindowAttribute", [hwnd, flag, ctypes.c_void_p, flag], ctypes.c_long)
     scale = get_dpi(overlay) / 96
     check(scale > 0 and get_dpi(target) == get_dpi(overlay), "The fixture and overlay must share DPI.")
-    extras = {}
+    extras = {"targetMode": "ordinary" if ordinary else "marked", "panelVisible": bool(visible(panel))}
     if action == "move":
         raw = rect()
         check(get_rect(target, ctypes.byref(raw)), "The fixture bounds changed.")
@@ -167,31 +218,7 @@ def main(app, action):
               "Could not move the authenticated fixture.")
         api(dwm, "DwmFlush", [], ctypes.c_long)()
     elif action == "focus" and foreground() != target:
-        set_pos = api(user, "SetWindowPos", [hwnd, hwnd, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, flag], boolean)
-        check(set_pos(target, None, 0, 0, 0, 0, 0x0013), "Could not raise the authenticated non-topmost editor.")
-        api(dwm, "DwmFlush", [], ctypes.c_long)()
-        raw = rect()
-        check(dwm_rect(target, 9, ctypes.byref(raw), ctypes.sizeof(raw)) == 0, "The focus fixture is unavailable.")
-        prior = point()
-        at_point = api(user, "WindowFromPoint", [point], hwnd)
-        root = api(user, "GetAncestor", [hwnd, flag], hwnd)
-        get_cursor = api(user, "GetCursorPos", [ctypes.POINTER(point)], boolean)
-        set_cursor = api(user, "SetCursorPos", [ctypes.c_int, ctypes.c_int], boolean)
-        mouse = api(user, "mouse_event", [flag, flag, flag, flag, wintypes.WPARAM], None)
-        width, height = raw.right - raw.left, raw.bottom - raw.top
-        points = (point(raw.left + round(width * x), raw.top + round(height * y))
-                  for y in (0.8, 0.62, 0.4) for x in (0.5, 0.22, 0.78))
-        pos = next((candidate for candidate in points if root(at_point(candidate), 2) == target), None)
-        check(pos is not None and get_cursor(ctypes.byref(prior)), "The fixture focus points are covered.")
-        try:
-            actual = point()
-            check(set_cursor(pos.x, pos.y) and get_cursor(ctypes.byref(actual))
-                  and (actual.x, actual.y) == (pos.x, pos.y) and root(at_point(actual), 2) == target,
-                  "Could not reach the fixture focus point.")
-            mouse(0x0002, 0, 0, 0, 0)
-            mouse(0x0004, 0, 0, 0, 0)
-        finally:
-            set_cursor(prior.x, prior.y)
+        focus_editor(user, dwm, target, foreground, ordinary)
     elif action in ("editor-before", "editor-after", "minimize"):
         title = rect()
         check(dwm_rect(target, 9, ctypes.byref(title), ctypes.sizeof(title)) == 0, "The editor frame is unavailable.")
@@ -204,13 +231,13 @@ def main(app, action):
             method = "caption_click"
             if not iconic(target):
                 check(get_pid(target, ctypes.byref(owner)) == thread and owner.value == pid
-                      and prop(target, "CompanionLab.EdgeFixture") == token, "The editor identity changed before minimization.")
+                      and prop(target, identity_property) == token, "The editor identity changed before minimization.")
                 api(user, "ShowWindow", [hwnd, ctypes.c_int], boolean)(target, 6)
                 method = "show_window"
             check(iconic(target), "The authenticated editor did not enter the minimized state.")
             print(json.dumps({**extras, "minimized": True, "minimizeMethod": method}), flush=True)
             return
-        edit = prop(target, "CompanionLab.EdgeEdit")
+        edit = prop(target, EDIT_PROPERTY)
         ancestor = api(user, "GetAncestor", [hwnd, flag], hwnd)
         check(edit and ancestor(edit, 2) == target and get_pid(edit, ctypes.byref(owner)) == thread and owner.value == pid,
               "The test editor field identity was lost.")

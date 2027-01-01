@@ -1,4 +1,4 @@
-"""Launch a Windows test command with one explicitly approved edge target."""
+"""Launch a Windows test command beside a controlled native editor."""
 
 import ctypes
 import os
@@ -12,7 +12,14 @@ from windows_capture_target import MonitorInfo, api
 from windows_native import check
 
 
-def main(command):
+MARKED_ENV = "COMPANION_EDGE_FIXTURE"
+MARKED_PROPERTY = "CompanionLab.EdgeFixture"
+ORDINARY_ENV = "COMPANION_TEST_EDGE_TARGET"
+ORDINARY_PROPERTY = "CompanionLab.TestEdgeTarget"
+EDIT_PROPERTY = "CompanionLab.EdgeEdit"
+
+
+def main(command, ordinary=False):
     user = ctypes.WinDLL("user32", use_last_error=True)
     hwnd, number, boolean = wintypes.HWND, wintypes.DWORD, wintypes.BOOL
     set_dpi = api(user, "SetProcessDpiAwarenessContext", [hwnd], boolean)
@@ -48,7 +55,7 @@ def main(command):
     placed = wintypes.RECT()
     check(check_bounds(window, ctypes.byref(placed)) and placed.right - placed.left >= round(530 * scale)
           and placed.bottom - placed.top >= round(190 * scale), "The test window did not reserve the requested segment.")
-    prop = "CompanionLab.EdgeFixture"
+    identity_env, prop = (ORDINARY_ENV, ORDINARY_PROPERTY) if ordinary else (MARKED_ENV, MARKED_PROPERTY)
     token = secrets.randbelow(2 ** 31 - 1) + 1
     check(set_prop(window, prop, wintypes.HANDLE(token)), "Could not authenticate the test window.")
     create = api(user, "CreateWindowExW", [number, wintypes.LPCWSTR, wintypes.LPCWSTR, number,
@@ -59,7 +66,7 @@ def main(command):
     style = 0x50211044
     edit = create(0x0200, "EDIT", "", style, 0, 0, surface.winfo_width(), surface.winfo_height(),
                   surface.winfo_id(), None, None, None)
-    check(edit and ancestor(edit, 2) == window and set_prop(window, "CompanionLab.EdgeEdit", edit),
+    check(edit and ancestor(edit, 2) == window and set_prop(window, EDIT_PROPERTY, edit),
           "Could not create the native edit control in the test document.")
     surface.bind("<Configure>", lambda event: move(edit, 0, 0, event.width, event.height, True))
 
@@ -67,9 +74,13 @@ def main(command):
     process = None
     try:
         root.update_idletasks()
-        print(f"Controlled edge editor PID {os.getpid()} ready with an empty native EDIT field and a standard caption.", flush=True)
+        kind = "ordinary window" if ordinary else "approved fixture"
+        print(f"Controlled edge editor PID {os.getpid()} ready as {kind} with a native EDIT field.", flush=True)
         if command:
-            environment = {**os.environ, "COMPANION_EDGE_FIXTURE": f"{os.getpid()}:{window}:{token}"}
+            environment = os.environ.copy()
+            environment.pop(MARKED_ENV, None)
+            environment.pop(ORDINARY_ENV, None)
+            environment[identity_env] = f"{os.getpid()}:{window}:{token}"
             process = subprocess.Popen(command, env=environment)
 
             def poll():
@@ -85,7 +96,7 @@ def main(command):
             root.after(100, poll)
         root.mainloop()
     finally:
-        remove_prop(window, "CompanionLab.EdgeEdit")
+        remove_prop(window, EDIT_PROPERTY)
         remove_prop(window, prop)
         root.destroy()
         if process and process.poll() is None:
@@ -95,6 +106,10 @@ def main(command):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3 or sys.argv[1] != "--":
-        raise SystemExit("Usage: python windows_edge_target.py -- command [arguments]")
-    raise SystemExit(main(sys.argv[2:]))
+    args = sys.argv[1:]
+    ordinary = bool(args and args[0] == "--ordinary")
+    if ordinary:
+        args = args[1:]
+    if len(args) < 2 or args[0] != "--":
+        raise SystemExit("Usage: python windows_edge_target.py [--ordinary] -- command [arguments]")
+    raise SystemExit(main(args[1:], ordinary))

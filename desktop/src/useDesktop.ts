@@ -210,14 +210,22 @@ export function useDesktop() {
   const gameChat = () => chat.value.mode === 'game' || chat.value.mode === 'defeat';
   const playingGame = () => gameChat() || gameActive.value;
   const gameBlocksDesktop = computed(() => gameChat() || (gameSession.value?.desktop_blocked ?? gameActive.value));
+  const compactSurfaceBusy = computed(() => {
+    const kind = surface.value?.kind;
+    return Boolean(kind && kind !== 'closed' && kind !== 'home' && kind !== 'actions');
+  });
   const desktopInitiativeReason = computed(() => {
     if (gameBlocksDesktop.value) return 'Занятия приостановлены игровой сессией.';
     if (reducedMotion.value) return 'В системе включено уменьшение движения.';
-    if (!sceneMotion.value) return 'Анимация героини выключена.';
+    if (!profile.value?.motion) return 'Анимация героини выключена.';
     if (cooler.value || restrainedMood.value) return 'Йоруичи сейчас отдыхает от инициативных действий.';
     if (profile.value?.desktop_initiative === false) return 'Самостоятельность выключена.';
     if (policy.value.initiative === 'off') return 'Инициатива выключена в настройках характера.';
     if (readingReply.value || active.value) return 'Йоруичи занята текущим ответом.';
+    if (mode.value !== 'desktop') return 'Для самостоятельных действий включи режим «Рабочий стол».';
+    if (compactSurfaceBusy.value) return settings.value.speech_quiet
+      ? 'Закрой настройки, чтобы возобновить занятия. «Тишина» отключает реплики.'
+      : 'Закрой настройки, чтобы возобновить занятия.';
     return '';
   });
   const readingReply = computed(() => Boolean(pendingReply.value || utterance.value?.source.kind === 'reply'));
@@ -1567,9 +1575,8 @@ export function useDesktop() {
     if (!current) return;
     const avatar = avatarSettings(current);
     const surfaceKind = surface.value?.kind;
-    const compactBusy = Boolean(surfaceKind && surfaceKind !== 'closed' && surfaceKind !== 'home' && surfaceKind !== 'actions');
     const speechBusy = Boolean(active.value || readingReply.value || preparing.value || captureBusy.value || pendingCrop.value
-      || prompt.value || compactBusy);
+      || prompt.value || compactSurfaceBusy.value);
     const initiative = current.desktop_initiative === false ? 'off' : policy.value.initiative;
     return { avatar, name: current.name, view: '2d', mood: mood.value, animation: animation.value,
       scale: settings.value.overlay_scale, reply_ready: Boolean(currentAnswer.value), question_busy: Boolean(active.value || preparing.value),

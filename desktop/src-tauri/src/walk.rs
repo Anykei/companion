@@ -263,6 +263,7 @@ struct Motion {
     limits: Option<Limits>,
     last_frame: Option<u64>,
     last_update: Instant,
+    start_origin: Point,
     last_origin: Point,
 }
 
@@ -284,11 +285,12 @@ impl WalkState {
         self.epoch == epoch
     }
 
-    pub(super) fn edge_drag(&self, id: &str) -> bool {
-        self.active.as_ref().is_some_and(|route| {
+    pub(super) fn edge_drag_origin(&self, id: &str) -> Option<edge_attachment::Point> {
+        let route = self.active.as_ref().filter(|route| {
             route.kind == MotionKind::Drag && route.id == id && route.last_frame.is_some()
                 && route.last_update.elapsed() <= STALE_AFTER
-        })
+        })?;
+        Some(edge_attachment::Point { x: route.start_origin.x, y: route.start_origin.y })
     }
 
     pub(super) fn finish_edge_drag(&mut self) {
@@ -716,6 +718,7 @@ pub(super) fn begin_overlay_motion(
         limits,
         last_frame: None,
         last_update: Instant::now(),
+        start_origin: origin,
         last_origin: origin,
     });
     Ok(())

@@ -436,7 +436,7 @@ pub(super) fn desktop_surface(
         revision,
         height,
     };
-    let old = {
+    let (old, seated) = {
         let mut state = desktop.window.lock().unwrap();
         if revision <= state.surface.revision || state.mode.mode == Mode::Hidden && kind.is_open() {
             return Ok(());
@@ -444,7 +444,7 @@ pub(super) fn desktop_surface(
         if kind == Kind::Actions && !matches!(state.surface.kind, Kind::Closed | Kind::Actions) {
             return Ok(());
         }
-        std::mem::replace(&mut state.surface, surface)
+        (std::mem::replace(&mut state.surface, surface), state.edge.is_some())
     };
     if old.revision == 0 && kind == Kind::Closed {
         tauri::async_runtime::spawn(startup(app.clone()));
@@ -467,7 +467,7 @@ pub(super) fn desktop_surface(
     if !kind.is_open() {
         return hide(&window).map_err(|e| e.to_string());
     }
-    if !old.kind.is_open() {
+    if matches!(old.kind, Kind::Closed | Kind::Actions) && (kind != Kind::Actions || !seated) {
         walk::suspend_initiative(app);
     }
     if kind == Kind::Actions {
