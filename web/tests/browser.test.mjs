@@ -443,6 +443,32 @@ test('Storm stays visible in three views and its animation never drives text or 
   assert.deepEqual(errors, []);
 });
 
+test('Summer and Cat use their supplied canvas and geometry in every browser framing', {timeout: 30_000}, async t => {
+  const {page, base, errors, posts, open} = await browserFixture(t);
+  await open();
+  for (const [look, fullHeight] of [['yoruichi', 960], ['yoruichi_cat', 736]]) {
+    await page.getByRole('button', {name: 'Настроить', exact: true}).click();
+    await page.locator('#look').selectOption(look);
+    for (const [framing, width, height] of [['head', 448, 448], ['torso', 576, 512], ['full', 512, fullHeight]]) {
+      await page.getByLabel('Крупность', {exact: true}).selectOption(framing);
+      await page.waitForFunction(({framing, width, height}) => {
+        const canvas = document.getElementById('portraitCanvas');
+        if (canvas?.dataset.framing !== framing || canvas.width !== width || canvas.height !== height) return false;
+        const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+        for (let index = 3; index < pixels.length; index += 132) if (pixels[index] >= 16) return true;
+        return false;
+      }, {framing, width, height});
+    }
+    await page.getByRole('button', {name: 'Сохранить настройки', exact: true}).click();
+    await page.locator('#editor').waitFor({state: 'hidden'});
+    const data = await page.request.get(base + '/api/profiles').then(response => response.json());
+    const profile = data.find(({id}) => id === 'yoruichi');
+    assert.deepEqual([profile.look, profile.framing, profile.score], [look, 'full', 10]);
+  }
+  assert.equal(posts.filter(item => item.path === '/api/chat').length, 0);
+  assert.deepEqual(errors, []);
+});
+
 test('Storm publishes a matching first model fragment with and without animation', {timeout: 30_000}, async t => {
   const {page, errors, posts, open} = await browserFixture(t);
   await open();

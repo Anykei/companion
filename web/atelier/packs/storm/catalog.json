@@ -15,7 +15,7 @@
       "lookId": "yoruichi",
       "displayName": "Йоруичи",
       "label": "Лето",
-      "placeholder": true,
+      "placeholder": false,
       "manifest": "looks/yoruichi/manifest.json"
     },
     {
@@ -23,7 +23,7 @@
       "lookId": "yoruichi_cat",
       "displayName": "Йоруичи",
       "label": "Кошка",
-      "placeholder": true,
+      "placeholder": false,
       "manifest": "looks/yoruichi_cat/manifest.json"
     }
   ]

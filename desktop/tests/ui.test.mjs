@@ -363,6 +363,7 @@ async function checkBundledPortrait(page, name, filename, contentType, dimension
   const response = await page.request.get(url);
   assert.ok(response.ok());
   assert.equal(response.headers()['content-type'], contentType);
+  return { url, width, height };
 }
 
 async function crop(page, path) {
@@ -1012,7 +1013,7 @@ test('Atelier looks keep their profile identity, chat and legacy settings while 
     await page.getByText('Защита +3, вес +2.', { exact: true }).waitFor();
   };
   await cast.getByRole('button', { name: 'Йоруичи', exact: true }).click();
-  await checkBundledPortrait(page, 'Йоруичи', /\/yoruichi(?:-[^/]+)?\.png$/, 'image/png');
+  await checkBundledPortrait(page, 'Йоруичи', /\/still(?:-[^/]+)?\.png$/, 'image/png');
   await openLook('storm');
   await checkBundledPortrait(page, 'Йоруичи', /\/still(?:-[^/]+)?\.png$/, 'image/png');
   assert.equal(await page.getByRole('button', { name: '3D', exact: true }).count(), 0);
@@ -1021,7 +1022,7 @@ test('Atelier looks keep their profile identity, chat and legacy settings while 
 
   await openLook('yoruichi_cat');
   await save();
-  await checkBundledPortrait(page, 'Йоруичи', /\/yoruichi_cat(?:-[^/]+)?\.png$/, 'image/png');
+  await checkBundledPortrait(page, 'Йоруичи', /\/still(?:-[^/]+)?\.png$/, 'image/png');
   await page.waitForFunction(() => {
     const snapshot = window.__companionTest.overlay;
     return snapshot.avatar.id === 'yoruichi' && snapshot.avatar.look === 'yoruichi_cat';
@@ -1137,13 +1138,13 @@ test('Storm focus shows one heroine and changes framing in an active silent stre
   assert.deepEqual(errors, []);
 });
 
-test('new 2D looks animate with their own clips and keep unverified touch zones disabled', { timeout: 30_000 }, async (t) => {
+test('legacy 2D looks animate with their own clips and keep unverified touch zones disabled', { timeout: 30_000 }, async (t) => {
   const { page, errors } = await browserFixture(t, '/', { motion: true });
   const cast = page.getByRole('navigation', { name: 'Выбор героини' });
   const idle = /\/idle(?:-[^/]+)?\.webp$/;
   const wave = /\/wave(?:-[^/]+)?\.webp$/;
   const urls = new Set();
-  for (const [name, look] of [['Блэр', null], ['Блэр', 'blair_cat'], ['Йоруичи', 'yoruichi_cat']]) {
+  for (const [name, look] of [['Блэр', null], ['Блэр', 'blair_cat']]) {
     await cast.getByRole('button', { name, exact: true }).click();
     if (look) {
       await page.getByRole('button', { name: 'Настроить', exact: true }).click();
@@ -1157,7 +1158,45 @@ test('new 2D looks animate with their own clips and keep unverified touch zones 
     urls.add(await page.getByRole('img', { name, exact: true }).getAttribute('src'));
     assert.equal(await page.getByRole('button', { name: 'Касания', exact: true }).count(), 0);
   }
-  assert.equal(urls.size, 3);
+  assert.equal(urls.size, 2);
+  assert.deepEqual(errors, []);
+});
+
+test('Summer and Cat render animated and static frames in every framing on the same Yoruichi profile', { timeout: 30_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { motion: true, stormFocus: true });
+  const framing = page.getByLabel('Крупность персонажа', { exact: true });
+  const painted = (width, height, action) => page.waitForFunction(({ width, height, action }) => {
+    const canvas = document.querySelector('.stage canvas[aria-label="Йоруичи"]');
+    if (canvas?.width !== width || canvas.height !== height || canvas.dataset.action !== action) return false;
+    const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+    for (let index = 3; index < pixels.length; index += 132) if (pixels[index] >= 16) return true;
+    return false;
+  }, { width, height, action });
+  const stills = new Set();
+  for (const [look, fullHeight] of [['yoruichi', 960], ['yoruichi_cat', 736]]) {
+    await page.getByRole('button', { name: 'Настроить', exact: true }).click();
+    await page.getByRole('combobox', { name: 'Облик' }).selectOption(look);
+    await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await page.waitForFunction((id) => window.__companionTest.overlay.avatar.look === id, look);
+    for (const [value, width, height] of [['head', 448, 448], ['torso', 576, 512], ['full', 512, fullHeight]]) {
+      await framing.selectOption(value);
+      await painted(width, height, 'idle');
+      if (value === 'full') {
+        await page.getByRole('button', { name: 'Поздороваться', exact: true }).click();
+        await painted(width, height, 'wave');
+      }
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      const { url } = await checkBundledPortrait(page, 'Йоруичи', /\/still(?:-[^/]+)?\.png$/, 'image/png', { width, height });
+      stills.add(url);
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+    }
+  }
+  assert.equal(stills.size, 6);
+  assert.deepEqual(await page.evaluate(() => {
+    const { profiles, requests } = window.__companionTest;
+    const { id, view, score } = profiles.find(({ id }) => id === 'yoruichi');
+    return { id, view, score, generations: requests.length };
+  }), { id: 'yoruichi', view: '3d', score: 10, generations: 0 });
   assert.deepEqual(errors, []);
 });
 

@@ -30,6 +30,40 @@ test('Storm v1 resolves all three sizes and full compatible think routes', () =>
   }
 });
 
+test('Summer and Cat expose all animated views, speech anchors and effects in the Yoruichi catalog', () => {
+  const catalog = JSON.parse(readFileSync(new URL('storm/catalog.json', root), 'utf8'));
+  assert.equal(catalog.defaultLookId, 'storm');
+  assert.deepEqual(catalog.looks.map(({ characterId, lookId }) => [characterId, lookId]),
+    ['storm', 'yoruichi', 'yoruichi_cat'].map((lookId) => ['yoruichi', lookId]));
+
+  for (const [lookId, height, clipCounts] of [
+    ['yoruichi', 960, [42, 50, 64]],
+    ['yoruichi_cat', 736, [44, 45, 68]],
+  ]) {
+    const entry = catalog.looks.find((look) => look.lookId === lookId);
+    assert.equal(entry.placeholder, false);
+    const manifest = new URL('storm/' + entry.manifest, root);
+    const path = 'storm/' + entry.manifest.slice(0, -'manifest.json'.length);
+    const issues = [];
+    const pack = validateManifest(JSON.parse(readFileSync(manifest, 'utf8')), entry,
+      (asset) => inventory.assets[path + asset], (issue) => issues.push(issue));
+    assert.deepEqual(issues, []);
+    assert.deepEqual(Object.values(pack.views).map(({ size }) => size), [[448, 448], [576, 512], [512, height]]);
+    assert.deepEqual(Object.values(pack.views).map(({ clips }) => clips.length), clipCounts);
+    assert.equal(pack.effects.length, 5);
+    for (const view of Object.values(pack.views)) {
+      const idle = selectClip(view, 'idle', 'hold');
+      assert.equal(idle.source.type, 'frames');
+      assert.ok(new Set(idle.source.frames.map(([file]) => file)).size > 1);
+      assert.ok(selectClip(view, 'talk', 'hold'));
+      assert.ok(completeSeries(view, 'think.compare'));
+      assert.ok(completeSeries(view, 'think.reflect'));
+      assert.ok(view.anchors.speech);
+      assert.ok(view.zones.length > 0);
+    }
+  }
+});
+
 test('invalid path, duplicates and incompatible series are isolated to the affected view', () => {
   const raw = data();
   const torso = raw.views.torso;
