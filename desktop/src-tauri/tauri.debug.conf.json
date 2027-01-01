@@ -1,0 +1,8 @@
+{
+  "productName": "Companion Lab Debug",
+  "identifier": "lab.companion.desktop.debug",
+  "bundle": {
+    "active": false,
+    "externalBin": []
+  }
+}

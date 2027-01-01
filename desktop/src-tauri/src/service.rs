@@ -173,10 +173,7 @@ pub fn bundled_binary(name: &str) -> Result<PathBuf, String> {
 
 fn service_command() -> Result<Command, String> {
     let binary = bundled_binary("companion-service")?;
-    if binary.is_file() {
-        return Ok(Command::new(binary));
-    }
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) && (tauri::is_dev() || !binary.is_file()) {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let target = path.join("app.py");
         if target.is_file() {
@@ -187,6 +184,9 @@ fn service_command() -> Result<Command, String> {
                 .arg(target);
             return Ok(command);
         }
+    }
+    if binary.is_file() {
+        return Ok(Command::new(binary));
     }
     Err("Исполняемый файл локальной службы отсутствует в пакете.".into())
 }
@@ -201,7 +201,7 @@ impl Process {
             .arg("--desktop")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(if tauri::is_dev() { Stdio::inherit() } else { Stdio::null() })
             .kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
