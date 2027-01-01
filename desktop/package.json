@@ -1,13 +1,13 @@
 {
   "name": "companion-lab-desktop",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.18.0" },
   "scripts": {
     "dev": "vite --configLoader native",
     "build": "vue-tsc --noEmit && vite build --configLoader native",
-    "test": "node --test tests/domain.test.mjs tests/director.test.mjs tests/atelier-pack.test.mjs",
+    "test": "node --test tests/domain.test.mjs tests/director.test.mjs tests/atelier-pack.test.mjs tests/walk-plan.test.mjs",
     "test:ui": "npm run build && node --test tests/ui.test.mjs",
     "tauri": "tauri"
   },

@@ -5,7 +5,8 @@ import type { Rectangle } from './image';
 import type {
   Character, CharacterId, ChatEvent, ChatMode, ChatRequest, CompanionPreferences, CompanionPreview,
   CompanionPreviewOptions, CompanionState, Diagnostics, Feedback, MatchOutcome, MemoryAction, Mode,
-  ModeEvent, OverlayState, PersonaPreview, PersonaRecord, Profile, ProfilePatch, Settings, Vision,
+  ModeEvent, OverlayFrame, OverlaySpace, OverlayState, PersonaPreview, PersonaRecord, Profile, ProfilePatch, ScreenPoint, Settings, Vision,
+  WalkAction, WalkProfilePatch,
 } from './types';
 
 export type CaptureKind = 'window' | 'display';
@@ -71,6 +72,18 @@ export const ipc = {
   shortcut: (shortcut: string | null) => invoke<Diagnostics>('configure_shortcut', { shortcut }),
   publish: (state: OverlayState) => invoke<void>('publish_overlay', { state }),
   snapshot: () => invoke<OverlayState | null>('overlay_snapshot'),
+  overlaySpace: () => invoke<OverlaySpace>('get_overlay_space'),
+  beginOverlayMotion: (epoch: number, routeId: string, sceneEpoch: number, kind: 'walk' | 'drag',
+    limits?: { minX: number; maxX: number }, guardCursor = false) =>
+    invoke<void>('begin_overlay_motion', { epoch, routeId, sceneEpoch, kind, limits, guardCursor }),
+  presentOverlayFrame: (frame: OverlayFrame) => invoke<void>('present_overlay_frame', { ...frame }),
+  endOverlayMotion: (epoch: number, routeId: string, commit = false) => invoke<void>('end_overlay_motion', { epoch, routeId, commit }),
+  restoreOverlayHome: (epoch: number, sceneEpoch: number, origin: ScreenPoint, baseOffset: ScreenPoint) =>
+    invoke<void>('restore_overlay_home', { epoch, sceneEpoch, origin, baseOffset }),
+  walkAction: (action: WalkAction) => invoke<void>('walk_overlay_action', { action }),
+  walkMenu: () => invoke<void>('walk_overlay_menu'),
+  walkProfile: (characterId: CharacterId, changes: WalkProfilePatch) =>
+    invoke<void>('walk_overlay_profile', { characterId, changes }),
   reopen: () => invoke<void>('overlay_open_panel'),
   dragOverlay: () => invoke<void>('overlay_drag'),
   quit: () => invoke<void>('quit_app'),
@@ -78,6 +91,11 @@ export const ipc = {
     listen<ModeEvent>('companion://mode', ({ payload }) => callback(payload), { target: label }),
   onOverlay: (callback: (state: OverlayState) => void) =>
     listen<OverlayState>('companion://overlay', ({ payload }) => callback(payload), { target: 'overlay' }),
+  onWalk: (callback: (action: WalkAction) => void) =>
+    listen<{ action: WalkAction }>('companion://walk', ({ payload }) => callback(payload.action), { target: 'overlay' }),
+  onWalkProfile: (callback: (characterId: CharacterId, changes: WalkProfilePatch) => void) =>
+    listen<{ characterId: CharacterId; changes: WalkProfilePatch }>('companion://walk-profile',
+      ({ payload }) => callback(payload.characterId, payload.changes), { target: 'main' }),
   onService: (callback: () => void) => listen('companion://service', callback, { target: 'main' }),
 };
 

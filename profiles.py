@@ -33,6 +33,9 @@ VisionOverride = Literal["supported", "unsupported"]
 MonitorId = Annotated[str, StringConstraints(min_length=1, max_length=256, pattern=r"^[^\x00-\x1f\x7f]+$")]
 DesktopOffset = Annotated[float, Field(strict=True, ge=0, le=65_536)]
 DesktopExtent = Annotated[float, Field(strict=True, gt=0, le=65_536)]
+WALK_FIELDS = frozenset({
+    "walk_auto", "walk_pinned", "walk_home", "walk_obstacles", "walk_weights", "overlay_touch", "overlay_drag",
+})
 
 
 class WalkHome(BaseModel):
@@ -186,9 +189,11 @@ def update_app_settings(changes):
 def _settings(db, person):
     row = db.execute("SELECT settings FROM profiles WHERE character=?", (person["id"],)).fetchone()
     data = _defaults(person)
-    if not row:
-        return data
-    saved = Changes.model_validate_json(row[0]).model_dump(exclude_unset=True)
+    saved = Changes.model_validate_json(row[0]).model_dump(exclude_unset=True) if row else {}
+    if _has_walk_settings(db):
+        walking = db.execute("SELECT settings FROM walk_settings WHERE character=?", (person["id"],)).fetchone()
+        if walking:
+            saved.update(Changes.model_validate_json(walking[0]).model_dump(exclude_unset=True, include=WALK_FIELDS))
     if "walk_weights" in saved:
         saved["walk_weights"] = data["walk_weights"] | saved["walk_weights"]
     data.update(saved)
@@ -197,6 +202,22 @@ def _settings(db, person):
     if person["id"] not in LEGACY_3D_PROFILES:
         data["view"] = "2d"
     return data
+
+
+def _has_walk_settings(db):
+    return db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='walk_settings'").fetchone() is not None
+
+
+def _save_profile(db, key, data, *, save_walk=False):
+    # Older clients still read the original JSON row. Keep new walking settings in a separate table.
+    base = {field: value for field, value in data.items() if field not in WALK_FIELDS}
+    db.execute("INSERT OR REPLACE INTO profiles VALUES (?, ?)", (key, json.dumps(base, ensure_ascii=False)))
+    if save_walk:
+        db.execute("""CREATE TABLE IF NOT EXISTS walk_settings (
+            character TEXT PRIMARY KEY, settings TEXT NOT NULL
+        )""")
+        walking = {field: value for field, value in data.items() if field in WALK_FIELDS}
+        db.execute("INSERT OR REPLACE INTO walk_settings VALUES (?, ?)", (key, json.dumps(walking, ensure_ascii=False)))
 
 
 def read(people):
@@ -222,7 +243,7 @@ def update(person, changes):
         if "walk_weights" in patch:
             patch["walk_weights"] = data["walk_weights"] | patch["walk_weights"]
         data.update(patch)
-        db.execute("INSERT OR REPLACE INTO profiles VALUES (?, ?)", (key, json.dumps(data, ensure_ascii=False)))
+        _save_profile(db, key, data, save_walk=bool(WALK_FIELDS & patch.keys()))
         return _public(db, key, data)
 
 
@@ -232,7 +253,9 @@ def reset(person):
         existing = _settings(db, person)
         data = _defaults(person)
         data.update(auto=existing["auto"], show_score=existing["show_score"])
-        db.execute("INSERT OR REPLACE INTO profiles VALUES (?, ?)", (key, json.dumps(data, ensure_ascii=False)))
+        _save_profile(db, key, data)
+        if _has_walk_settings(db):
+            db.execute("DELETE FROM walk_settings WHERE character=?", (key,))
         db.execute("UPDATE relationships SET revision=revision+1 WHERE character=?", (key,))
         return _public(db, key, data)
 

@@ -32,6 +32,7 @@ watch(() => props.settings.shortcut, (value) => { combination.value = value; });
             @click="emit('move', direction)">{{ mark }}</button>
         </div>
       </section>
+      <slot />
       <form class="settings-group" @submit.prevent="emit('shortcut', combination)">
         <h3>Глобальное сочетание</h3>
         <div class="inline-controls">

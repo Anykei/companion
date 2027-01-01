@@ -10,7 +10,7 @@ import { errorText, ipc } from './ipc';
 import type { CaptureKind, CaptureSourceChoice, NativeCapture } from './ipc';
 import type {
   Character, CharacterId, ChatMode, CompanionState, Diagnostics, Feedback, Framing, MatchOutcome, Mode, ModeEvent,
-  Mood, OverlayState, PersonaPolicy, Profile, ProfilePatch, Scenario, Settings, Vision,
+  Mood, OverlaySpace, OverlayState, PersonaPolicy, Profile, ProfilePatch, Scenario, Settings, Vision, WalkAction,
 } from './types';
 
 type Choice = 'accept' | 'cancel' | 'alternative';
@@ -78,6 +78,8 @@ export function useDesktop() {
   const previewMotion = ref<boolean>();
   const scenePack = shallowRef<Awaited<ReturnType<typeof loadPack>>>(null);
   const streamStatus = ref('');
+  const overlaySpace = shallowRef<OverlaySpace>();
+  const walkMenuOpen = ref(false);
   const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
   const reducedMotion = ref(motionPreference.matches);
   const panelVisible = ref(!document.hidden);
@@ -95,6 +97,7 @@ export function useDesktop() {
   let settingsWrite = Promise.resolve();
   let modeListener: (() => void) | undefined;
   let serviceListener: (() => void) | undefined;
+  let walkProfileListener: (() => void) | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let greetingTimer: ReturnType<typeof setTimeout> | undefined;
   let animationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -222,6 +225,11 @@ export function useDesktop() {
   async function getDiagnostics() {
     try { diagnostics.value = await ipc.diagnostics(); }
     catch (error) { announce(errorText(error)); }
+  }
+
+  async function refreshOverlaySpace() {
+    try { overlaySpace.value = await ipc.overlaySpace(); }
+    catch { overlaySpace.value = undefined; }
   }
 
   async function healthCheck() {
@@ -821,7 +829,22 @@ export function useDesktop() {
     if (!current) return;
     const avatar = avatarSettings(current);
     return { avatar, name: current.name, view: '2d', mood: mood.value, animation: animation.value,
-      scale: settings.value.overlay_scale };
+      scale: settings.value.overlay_scale,
+      walk: {
+        busy: Boolean(active.value || preparing.value || captureBusy.value || pendingCrop.value || prompt.value
+          || chat.value.draft.trim() || walkMenuOpen.value || chat.value.mode === 'game'),
+        reduced: reducedMotion.value || !current.motion,
+        quiet: cooler.value || restrainedMood.value || chat.value.mode === 'defeat',
+        touch: current.overlay_touch ? policy.value.touch : 'off',
+        mood: companion.value?.mood.state ?? 'steady',
+        walk_auto: current.walk_auto === true,
+        walk_pinned: current.walk_pinned === true,
+        walk_home: current.walk_home ?? null,
+        walk_obstacles: current.walk_obstacles ?? [],
+        walk_weights: current.walk_weights ?? { idle: 55, activity: 25, walk: 20 },
+        overlay_drag: current.overlay_drag !== false,
+      },
+    };
   });
 
   function publishOverlay(state: OverlayState) {
@@ -840,11 +863,28 @@ export function useDesktop() {
   async function setMode(next: Mode) {
     actionError.value = '';
     try {
-      if (next === 'observe' && overlayState.value) await publishOverlay(overlayState.value);
+      if ((next === 'observe' || next === 'desktop') && overlayState.value) await publishOverlay(overlayState.value);
       const version = modeEventVersion;
       const result = await ipc.mode(next);
       if (modeEventVersion === version) handleMode(result);
       await getDiagnostics();
+      return result.mode;
+    } catch (error) { announce(errorText(error)); }
+  }
+
+  async function walkAction(action: WalkAction) {
+    const current = profile.value;
+    if (!current) return;
+    if (action === 'pin' || action === 'auto') {
+      await saveProfile(current.id, action === 'pin' ? { walk_pinned: !current.walk_pinned } : { walk_auto: !current.walk_auto });
+      return;
+    }
+    try {
+      if ((action === 'walk' || action === 'home') && mode.value !== 'desktop') {
+        walkMenuOpen.value = false;
+        if (await setMode('desktop') !== 'desktop') return;
+      }
+      await ipc.walkAction(action);
     } catch (error) { announce(errorText(error)); }
   }
 
@@ -902,6 +942,15 @@ export function useDesktop() {
       if (disposed) listener();
       else serviceListener = listener;
     }).catch(() => undefined);
+    void ipc.onWalkProfile((characterId, changes) => {
+      if (disposed || characterId !== settings.value.character || !profiles[characterId]) return;
+      void ipc.updateProfile(characterId, changes).then((profile) => {
+        if (!disposed) applyProfile(profile);
+      }).catch((error) => announce(errorText(error)));
+    }).then((listener) => {
+      if (disposed) listener();
+      else walkProfileListener = listener;
+    }).catch(() => undefined);
     heartbeat = setInterval(() => {
       void healthCheck();
       if (ready && !active.value && !profileBusy.value && !serviceError.value) {
@@ -916,6 +965,7 @@ export function useDesktop() {
     invalidateImages();
     modeListener?.();
     serviceListener?.();
+    walkProfileListener?.();
     document.removeEventListener('visibilitychange', updateVisibility);
     motionPreference.removeEventListener('change', updateMotionPreference);
     clearInterval(heartbeat);
@@ -934,5 +984,6 @@ export function useDesktop() {
     applyCompanion, refreshCompanion,
     addFiles, capture, captureSources, selectCaptureSource, cancelCapture, acceptCrop, cancelCrop, reorder, setMode,
     updateSettings, markCapability, verifyVision, configureShortcut, position, quit,
+    walkAction, walkMenuOpen, overlaySpace, refreshOverlaySpace,
   };
 }

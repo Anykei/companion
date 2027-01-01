@@ -8,11 +8,12 @@ import CropDialog from './CropDialog.vue';
 import PersonaEditor from './PersonaEditor.vue';
 import ProfileEditor from './ProfileEditor.vue';
 import SystemSettings from './SystemSettings.vue';
+import WalkSettings from './WalkSettings.vue';
 import { avatarSettings, chatModes, moodLabels, scenarioLabels } from './domain';
 import type { Exchange } from './domain';
 import { hasGestureZones } from './gesture-zones';
 import { useDesktop } from './useDesktop';
-import type { CharacterId, ChatMode, Framing, Profile, ProfilePatch, Scenario } from './types';
+import type { CharacterId, ChatMode, Framing, Profile, ProfilePatch, Scenario, WalkAction } from './types';
 
 const state = reactive(useDesktop());
 const page = ref<'chat' | 'profile' | 'persona' | 'system'>('chat');
@@ -52,7 +53,16 @@ function edit() {
 }
 
 function closePage() { page.value = 'chat'; draft.value = undefined; }
-function system() { draft.value = undefined; page.value = page.value === 'system' ? 'chat' : 'system'; }
+function system() {
+  draft.value = undefined;
+  page.value = page.value === 'system' ? 'chat' : 'system';
+  if (page.value === 'system') void state.refreshOverlaySpace();
+}
+
+function walkControl(action: WalkAction) {
+  if (action === 'walk' || action === 'home') closePage();
+  void state.walkAction(action);
+}
 
 function choose(id: CharacterId) { closePage(); state.choose(id); }
 
@@ -159,6 +169,7 @@ watch([() => draft.value?.look ?? draft.value?.id, () => draft.value?.motion],
   ([look, motion]) => state.setPreviewLook(look, motion));
 onMounted(() => { document.addEventListener('keydown', shortcut); document.addEventListener('paste', paste); });
 onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); document.removeEventListener('paste', paste); });
+watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'sync' });
 </script>
 
 <template>
@@ -166,6 +177,8 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
     <header class="topbar">
       <a class="brand" href="#dialogue" @click.prevent="closePage()"><span class="brand-mark" aria-hidden="true">✦</span>Companion Lab</a>
       <div class="topbar-actions">
+        <button class="quiet" type="button" title="Открыть доступный для взаимодействия оверлей"
+          :disabled="!state.profile" @click="closePage(); state.setMode('desktop')">Рабочий стол</button>
         <button class="quiet" type="button" title="Показать героиню поверх окон" :disabled="!state.profile" @click="state.setMode('observe')">Наблюдение</button>
         <button class="quiet" type="button" title="Скрыть героиню и панель" @click="state.setMode('hidden')">Скрыть</button>
         <button class="quiet" type="button" :aria-pressed="page === 'system'" @click="system">Настройки</button>
@@ -239,7 +252,11 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); docum
         @save="persist" @reset-relationship="resetRelationship" @close="closePage" @persona="page = 'persona'" @greet="state.greet(draft)" />
       <SystemSettings v-else-if="page === 'system'" :settings="state.settings" :diagnostics="state.diagnostics" :has-model="Boolean(state.model)"
         :vision="state.vision" @close="closePage" @scale="state.updateSettings({ overlay_scale: $event })" @move="state.position"
-        @shortcut="state.configureShortcut" @refresh="state.getDiagnostics" @quit="state.quit" @verify="state.verifyVision" @vision="state.markCapability" />
+        @shortcut="state.configureShortcut" @refresh="state.getDiagnostics" @quit="state.quit" @verify="state.verifyVision" @vision="state.markCapability">
+        <WalkSettings v-if="state.profile" :profile="state.profile" :diagnostics="state.diagnostics" :space="state.overlaySpace"
+          :busy="state.profileBusy" @action="walkControl" @save="state.saveProfile(state.profile!.id, $event)"
+          @refresh="state.refreshOverlaySpace" />
+      </SystemSettings>
 
       <section v-else class="workspace chat" aria-labelledby="chat-heading">
         <header class="workspace-head chat-head">

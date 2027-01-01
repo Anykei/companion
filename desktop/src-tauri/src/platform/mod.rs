@@ -122,6 +122,44 @@ pub fn overlay_support(app: &AppHandle) -> OverlaySupport {
     adapter::overlay_support(app)
 }
 
+pub fn selective_overlay_input(app: &AppHandle) -> bool {
+    let support = overlay_support(app);
+    cfg!(any(windows, target_os = "linux")) && !wayland() && support.can_observe()
+}
+
+/// Shape the native input surface using WebView coordinates. The caller has
+/// verified the mode and will switch back to full pass-through on failure.
+pub fn set_overlay_input(
+    window: &tauri::WebviewWindow,
+    rectangles: &[[i32; 4]],
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return adapter::set_overlay_input(window, rectangles);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::{ObjectExt, WidgetExt};
+        let gtk = window.gtk_window().map_err(|error| error.to_string())?;
+        if gtk.display().type_().name() != "GdkX11Display" {
+            return Err("В этом сеансе недоступна область ввода по силуэту.".into());
+        }
+        let region = gtk::cairo::Region::create();
+        for &[x, y, width, height] in rectangles {
+            region
+                .union_rectangle(&gtk::cairo::RectangleInt::new(x, y, width, height))
+                .map_err(|error| error.to_string())?;
+        }
+        gtk.input_shape_combine_region(Some(&region));
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (window, rectangles);
+        Err("Для этой платформы область ввода по силуэту пока недоступна.".into())
+    }
+}
+
 pub fn enable_overlay_passthrough(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     #[cfg(target_os = "linux")]
     {
@@ -142,5 +180,10 @@ pub fn enable_overlay_passthrough(window: &tauri::WebviewWindow) -> tauri::Resul
         Err(tauri::Error::WindowNotFound)
     }
     #[cfg(not(target_os = "linux"))]
-    window.set_ignore_cursor_events(true)
+    {
+        window.set_ignore_cursor_events(true)?;
+        #[cfg(windows)]
+        adapter::clear_overlay_input(window);
+        Ok(())
+    }
 }

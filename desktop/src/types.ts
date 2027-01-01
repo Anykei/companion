@@ -4,7 +4,7 @@ export type CharacterId = 'nika' | 'rin' | 'mira' | 'yoruichi' | 'blair';
 export type View = '2d' | '3d';
 export type Framing = 'head' | 'torso' | 'full';
 export type Mood = 'idle' | 'thinking' | 'talking' | 'happy' | 'warm' | 'wave' | 'point';
-export type Mode = 'panel' | 'observe' | 'hidden';
+export type Mode = 'panel' | 'desktop' | 'observe' | 'hidden';
 export type Feedback = 'like' | 'cooler' | 'undo' | 'resume_tone';
 export type ChatMode = 'chat' | 'work' | 'game' | 'rpg' | 'defeat';
 export type Vision = 'unknown' | 'supported' | 'unsupported';
@@ -130,12 +130,62 @@ export interface Profile extends AvatarSettings {
   auto: boolean;
   romance: boolean;
   show_score: boolean;
+  walk_auto?: boolean;
+  walk_pinned?: boolean;
+  walk_home?: WalkHome | null;
+  walk_obstacles?: WalkObstacle[];
+  walk_weights?: WalkWeights;
+  overlay_touch?: boolean;
+  overlay_drag?: boolean;
   cooler_left?: number;
   policy?: PersonaPolicy;
 }
 
 export type ProfilePatch = Partial<Pick<Profile,
-  'name' | 'address' | 'tone' | 'detail' | 'notes' | 'look' | 'framing' | 'motion' | 'auto' | 'romance' | 'show_score'>>;
+  'name' | 'address' | 'tone' | 'detail' | 'notes' | 'look' | 'framing' | 'motion' | 'auto' | 'romance' | 'show_score'
+  | 'walk_auto' | 'walk_pinned' | 'walk_home' | 'walk_obstacles' | 'walk_weights' | 'overlay_touch' | 'overlay_drag'>>;
+
+export interface ScreenPoint { x: number; y: number }
+export interface ScreenRect extends ScreenPoint { width: number; height: number }
+export interface WalkHome extends ScreenPoint { monitor: string }
+export interface WalkObstacle extends ScreenRect { monitor: string }
+export interface WalkWeights { idle: number; activity: number; walk: number }
+export type WalkAction = 'walk' | 'stop' | 'home' | 'pin' | 'auto' | 'anchor' | 'corner' | 'panel';
+export type WalkProfilePatch = Pick<ProfilePatch, 'walk_home' | 'walk_pinned' | 'walk_auto'>;
+export interface WalkPreferences {
+  busy: boolean;
+  reduced: boolean;
+  quiet: boolean;
+  touch: PersonaPolicy['touch'];
+  mood: CompanionMoodName;
+  walk_auto: boolean;
+  walk_pinned: boolean;
+  walk_home: WalkHome | null;
+  walk_obstacles: WalkObstacle[];
+  walk_weights: WalkWeights;
+  overlay_drag: boolean;
+}
+
+export interface OverlaySpace {
+  monitor: string;
+  scale: number;
+  work: ScreenRect;
+  origin: ScreenPoint;
+  size: { width: number; height: number };
+  cursor?: ScreenPoint | null;
+  epoch: number;
+  interactive: boolean;
+}
+
+export type SilhouetteRect = [number, number, number, number];
+export interface OverlayFrame {
+  epoch: number;
+  sceneEpoch: number;
+  frame: number;
+  routeId?: string;
+  origin?: ScreenPoint;
+  mask?: SilhouetteRect[];
+}
 
 export interface Settings {
   character: CharacterId;
@@ -154,6 +204,7 @@ export interface OverlayState {
   scale: number;
   interactive?: boolean;
   mode?: Mode;
+  walk?: WalkPreferences;
 }
 
 export interface ModeEvent { mode: Mode; interactive: boolean; detail?: string }

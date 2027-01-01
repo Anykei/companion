@@ -77,6 +77,9 @@ class ProfileTests(unittest.TestCase):
             {"walk_home": anchor | {"y": -10}}, {"walk_obstacles": [obstacle | {"width": 0}]},
         ):
             self.assertEqual(self.client.put(yoruichi, json=invalid).status_code, 422)
+        with closing(sqlite3.connect(Path(self.home) / "profiles.sqlite3")) as db:
+            old_json, = db.execute("SELECT settings FROM profiles WHERE character='yoruichi'").fetchone()
+            self.assertFalse(set(json.loads(old_json)) & profiles.WALK_FIELDS)
         with TestClient(app.app, base_url=BASE) as fresh:
             profiles_by_id = {profile["id"]: profile for profile in fresh.get(URL).json()}
             self.assertEqual(profiles_by_id["yoruichi"]["walk_home"], anchor)

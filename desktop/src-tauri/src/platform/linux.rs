@@ -69,7 +69,11 @@ pub fn overlay_support(_: &AppHandle) -> super::OverlaySupport {
         },
         topmost: OverlayCapability::Supported,
         click_through: OverlayCapability::Supported,
-        selective_input: OverlayCapability::Unavailable,
+        selective_input: if has_alpha {
+            OverlayCapability::Supported
+        } else {
+            OverlayCapability::Unavailable
+        },
     }
 }
 

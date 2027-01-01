@@ -4,10 +4,13 @@ import { onBeforeUnmount, onMounted, ref } from 'vue';
 import Avatar from './Avatar.vue';
 import { ipc } from './ipc';
 import type { Mode, OverlayState } from './types';
+import { useOverlayWalk } from './useOverlayWalk';
 
 const state = ref<OverlayState>();
 const mode = ref<Mode>('panel');
 const visible = ref(document.visibilityState === 'visible');
+const avatar = ref<InstanceType<typeof Avatar>>();
+const walk = useOverlayWalk(state, mode, visible);
 let disposed = false;
 let receivedState = false;
 let receivedMode = false;
@@ -20,6 +23,15 @@ function render(next: OverlayState) {
 
 function published(next: OverlayState) { receivedState = true; render(next); }
 function visibility() { visible.value = document.visibilityState === 'visible'; }
+
+function press(event: PointerEvent) {
+  const hit = avatar.value?.silhouetteHit(event.clientX, event.clientY);
+  if (hit) walk.press(event, hit);
+}
+
+function popup(event: MouseEvent) {
+  if (avatar.value?.silhouetteHit(event.clientX, event.clientY)) void walk.menu();
+}
 
 onMounted(async () => {
   document.addEventListener('visibilitychange', visibility);
@@ -36,6 +48,10 @@ onMounted(async () => {
     else listeners.push(result.value);
   }
   if (disposed || subscriptions.some((result) => result.status === 'rejected')) return;
+  void ipc.onWalk((action) => void walk.action(action)).then((listener) => {
+    if (disposed) listener();
+    else listeners.push(listener);
+  }).catch(() => undefined);
   try {
     const initial = await ipc.snapshot();
     if (disposed) return;
@@ -54,10 +70,16 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main v-if="mode === 'observe' && visible && state?.avatar" class="overlay" inert>
-    <div class="overlay-stage" :style="{ '--avatar-scale': state.scale }">
-      <Avatar :settings="state.avatar" :name="state.name" view="2d" :mood="state.mood"
-        :animation="state.animation" :effects="false" />
+  <main v-if="(mode === 'observe' || mode === 'desktop') && visible && state?.avatar" class="overlay"
+    :class="{ 'overlay--desktop': mode === 'desktop' }" :inert="mode === 'observe' ? true : undefined"
+    @pointerdown="press" @pointermove="walk.move" @pointerup="walk.release($event)"
+    @pointercancel="walk.release($event, true)" @lostpointercapture="walk.release($event, true)"
+    @contextmenu.prevent="popup">
+    <div class="overlay-stage" :style="{ '--avatar-scale': mode === 'desktop' ? Math.min(1, state.scale) : state.scale }">
+      <Avatar ref="avatar" :settings="state.avatar" :name="state.name" view="2d" :mood="state.mood"
+        :animation="walk.localAnimation.value ?? state.animation" :effects="false"
+        :native-silhouette="mode === 'desktop'" :frame-override="mode === 'desktop' ? walk.sample : undefined"
+        @present="walk.present" />
     </div>
   </main>
 </template>
@@ -65,5 +87,6 @@ onBeforeUnmount(() => {
 <style>
 :root, body, #app, .overlay { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
 .overlay { position: relative; pointer-events: none; }
+.overlay--desktop { pointer-events: auto; touch-action: none; user-select: none; }
 .overlay-stage { position: absolute; inset: 0; transform: scale(var(--avatar-scale, 1)); transform-origin: center bottom; }
 </style>

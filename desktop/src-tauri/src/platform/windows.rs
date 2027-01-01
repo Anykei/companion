@@ -19,7 +19,8 @@ use windows::{
             Dwm::{DWMWA_CLOAKED, DwmFlush, DwmGetWindowAttribute},
             Dxgi::IDXGIDevice,
             Gdi::{
-                EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+                CombineRgn, CreateRectRgn, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW, HDC,
+                HGDIOBJ, HMONITOR, MONITORINFO, MONITORINFOEXW, RGN_ERROR, RGN_OR, SetWindowRgn,
             },
         },
         System::WinRT::{
@@ -50,8 +51,64 @@ pub fn overlay_support(_: &AppHandle) -> super::OverlaySupport {
         transparency: OverlayCapability::Supported,
         topmost: OverlayCapability::Supported,
         click_through: OverlayCapability::Supported,
-        selective_input: OverlayCapability::Unavailable,
+        selective_input: OverlayCapability::Supported,
     }
+}
+
+pub fn clear_overlay_input(window: &tauri::WebviewWindow) {
+    if let Ok(handle) = window.hwnd() {
+        unsafe { SetWindowRgn(HWND(handle.0), None, true) };
+    }
+}
+
+pub fn set_overlay_input(
+    window: &tauri::WebviewWindow,
+    rectangles: &[[i32; 4]],
+) -> Result<(), String> {
+    use windows::Win32::Graphics::Gdi::HRGN;
+
+    struct OwnedRegion(HRGN);
+    impl Drop for OwnedRegion {
+        fn drop(&mut self) {
+            let _ = unsafe { DeleteObject(HGDIOBJ(self.0.0)) };
+        }
+    }
+
+    fn region(x: i32, y: i32, right: i32, bottom: i32) -> Result<OwnedRegion, String> {
+        let native = unsafe { CreateRectRgn(x, y, right, bottom) };
+        if native.0.is_null() {
+            return Err("Не удалось создать область ввода.".into());
+        }
+        Ok(OwnedRegion(native))
+    }
+
+    let handle = window.hwnd().map_err(|error| error.to_string())?;
+    let dpi = unsafe { GetDpiForWindow(HWND(handle.0)) };
+    if dpi == 0 {
+        return Err("Не удалось определить масштаб окна героини.".into());
+    }
+    let physical = |value: i32| (f64::from(value) * f64::from(dpi) / 96.0).round() as i32;
+    let shape = region(0, 0, 0, 0)?;
+    for &[x, y, width, height] in rectangles {
+        let clip = region(
+            physical(x),
+            physical(y),
+            physical(x + width),
+            physical(y + height),
+        )?;
+        if unsafe { CombineRgn(Some(shape.0), Some(shape.0), Some(clip.0), RGN_OR) } == RGN_ERROR {
+            return Err("Не удалось объединить область ввода.".into());
+        }
+    }
+    if unsafe { SetWindowRgn(HWND(handle.0), Some(shape.0), true) } == 0 {
+        return Err("Не удалось применить область ввода окна.".into());
+    }
+    // On success the operating system owns the region.
+    std::mem::forget(shape);
+    window
+        .set_ignore_cursor_events(false)
+        .map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 pub async fn capture_info() -> CaptureInfo {
