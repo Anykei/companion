@@ -11,6 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { verifyDesktopEdge } from './windows-edge-smoke.mjs';
+import { verifyWalkingDelivery } from './windows-walk-delivery.mjs';
 
 const fixtures = dirname(fileURLToPath(import.meta.url));
 const root = resolve(fixtures, '..', '..');
@@ -25,8 +26,8 @@ const gameDemoDirectory = gameFixture && process.env.COMPANION_TEST_DEMO_DIR;
 const stressGame = gameFixture && process.env.COMPANION_TEST_GAME_STRESS === '1';
 const checkAtelier = process.env.COMPANION_TEST_ATELIER === '1';
 const captureKind = option === '--capture-window' ? 'window' : option === '--capture-display' ? 'display' : undefined;
-if (process.platform !== 'win32' || !exe || (option && !captureKind && !['--chat', '--auto-game', '--performance', '--focus', '--system-close', '--walk', '--utterance', '--desktop-life', '--desktop-focus', '--desktop-edge'].includes(option))) {
-  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs start-debug.cmd|path/to/companion-lab.exe [--chat | --auto-game | --desktop-life | --desktop-focus | --desktop-edge | --performance | --focus | --walk | --utterance | --system-close | --capture-window | --capture-display] [python.exe]');
+if (process.platform !== 'win32' || !exe || (option && !captureKind && !['--chat', '--auto-game', '--performance', '--focus', '--system-close', '--walk', '--walk-delivery', '--utterance', '--desktop-life', '--desktop-focus', '--desktop-edge'].includes(option))) {
+  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs start-debug.cmd|path/to/companion-lab.exe [--chat | --auto-game | --desktop-life | --desktop-focus | --desktop-edge | --performance | --focus | --walk | --walk-delivery | --utterance | --system-close | --capture-window | --capture-display] [python.exe]');
 }
 
 class LauncherExited extends Error {}
@@ -667,8 +668,11 @@ async function verifyDesktopLife(panel) {
   const [from, to] = await coordinate('stroke');
   await native([['move', ...from], ['down'], ['sleep', 285], ['move', ...to], ['sleep', 120],
     ['move', ...from], ['sleep', 90], ['up']]);
-  await waitFor(overlay, 'rendered calm response after the stroke', `${canvas}?.dataset.action === 'look'`);
-  await save('Поглаживание · спокойный взгляд');
+  const authoredStroke = manifest.clips.some(({ action, variant, phase }) => action === 'touch' && variant === 'stroke' && phase === 'once');
+  await waitFor(overlay, 'rendered calm response after the stroke', authoredStroke
+    ? `${canvas}?.dataset.action === 'touch' && ${canvas}?.dataset.variant === 'stroke'`
+    : `${canvas}?.dataset.action === 'look'`);
+  await save(authoredStroke ? 'Поглаживание · движение волос' : 'Поглаживание · спокойный взгляд');
   await idle();
 
   async function dragHome(direction, show) {
@@ -1570,6 +1574,11 @@ try {
   if (option === '--walk') {
     const anchors = await verifyWalking(panel);
     await verifyHomeRestart(env, anchors);
+  }
+  if (option === '--walk-delivery') {
+    const looks = process.env.COMPANION_TEST_WALK_LOOKS?.split(',');
+    assert.ok(!looks || looks.every((look) => ['storm', 'yoruichi', 'yoruichi_cat'].includes(look)), 'Unknown delivered look');
+    await verifyWalkingDelivery({ panel, root, invoke, windowTarget, chooseFraming, button, setMotionPreference, until, looks });
   }
   if (option === '--utterance') await verifyUtterance(panel);
   if (option === '--desktop-focus') await verifyDesktopFocus(panel);

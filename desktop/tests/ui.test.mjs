@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve, dirname, extname, sep } from 'node:path';
@@ -13,6 +14,15 @@ const fixture = (name) => resolve(root, 'tests/fixtures', name);
 const types = {
   '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webp': 'image/webp', '.html': 'text/html', '.json': 'application/json',
 };
+
+async function packagedView(look, framing) {
+  const directory = resolve(root, 'web/atelier/packs/storm/looks', look);
+  const { views } = JSON.parse(await readFile(resolve(directory, 'manifest.json'), 'utf8'));
+  return { directory, view: views[framing] };
+}
+
+const artworkPaths = (clips) => clips.flatMap(({ source }) => source.type === 'frames'
+  ? source.frames.map(([file]) => file) : [source.file]);
 
 function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overlayWalk, overlayLook, overlayFraming,
   admittedLooks, gameSupport, gameInstalled }) {
@@ -1528,7 +1538,15 @@ test('the overlay clears a painted talk pose when the neutral PNG is still decod
   const { page, errors } = await browserFixture(t, '/overlay.html', { overlayWalk: true });
   await page.waitForFunction(() => window.__companionTest.overlayReady);
   const { promise: decoded, resolve: release } = Promise.withResolvers();
-  await page.route(/\/(?:still|inhale|peak|half|blink)(?:-[^/]+)?\.png(?:\?|$)/u, async (route) => {
+  const { view } = await packagedView('yoruichi_cat', 'full');
+  const delayed = [...new Set([view.still, ...artworkPaths(view.clips.filter(({ action }) => action === 'idle'))])].map((path) => {
+    const file = path.split('/').at(-1);
+    return { file, prefix: file.slice(0, -extname(file).length), extension: extname(file) };
+  });
+  await page.route((url) => {
+    const name = decodeURIComponent(url.pathname.split('/').at(-1));
+    return delayed.some(({ file, prefix, extension }) => name === file || name.startsWith(`${prefix}-`) && name.endsWith(extension));
+  }, async (route) => {
     await decoded;
     await route.continue();
   });
@@ -1858,21 +1876,44 @@ test('overlay attention paints the exact directed glance and revokes stale event
   await page.evaluate(() => {
     const app = window.__companionTest;
     app.glanceImages = [];
+    const hashes = new Map();
     const draw = CanvasRenderingContext2D.prototype.drawImage;
     CanvasRenderingContext2D.prototype.drawImage = function (source, ...geometry) {
       if (this.canvas.classList.contains('avatar__portrait') && source instanceof HTMLImageElement) {
-        app.glanceImages.push(new URL(source.src).pathname);
+        const image = { path: new URL(source.src).pathname };
+        app.glanceImages.push(image);
+        if (!hashes.has(source.src)) {
+          hashes.set(source.src, fetch(source.src).then((response) => response.arrayBuffer())
+            .then((bytes) => crypto.subtle.digest('SHA-256', bytes))
+            .then((digest) => Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(''))
+            .catch(() => undefined));
+        }
+        void hashes.get(source.src).then((hash) => { image.hash = hash; });
       }
       return draw.call(this, source, ...geometry);
     };
   });
   const cases = [
-    { look: 'storm', framing: 'full', direction: 'right', asset: 'f_rightb' },
-    { look: 'yoruichi', framing: 'torso', direction: 'up', asset: 'look3' },
-    { look: 'yoruichi_cat', framing: 'head', direction: 'down', asset: 'nod' },
+    { look: 'storm', framing: 'full', direction: 'right' },
+    { look: 'yoruichi', framing: 'torso', direction: 'up' },
+    { look: 'yoruichi_cat', framing: 'head', direction: 'down' },
   ];
   let revision = 5;
   for (const sample of cases) {
+    const { directory, view: { clips, still } } = await packagedView(sample.look, sample.framing);
+    const glances = clips.filter(({ action, phase, from, to }) => action === 'look' && phase === 'once'
+      && from === 'neutral' && to === 'neutral');
+    const directed = glances.find(({ variant }) => variant === sample.direction);
+    assert.ok(directed, JSON.stringify(sample));
+    const hashesFor = async (files) => new Set(await Promise.all([...new Set(files)].map(async (file) =>
+      createHash('sha256').update(await readFile(resolve(directory, file))).digest('hex'))));
+    const [intended, otherDirections, resting] = await Promise.all([
+      hashesFor(artworkPaths([directed])), hashesFor(artworkPaths(glances.filter((clip) => clip !== directed))),
+      hashesFor([still, ...artworkPaths(clips.filter(({ action }) => action === 'idle'))]),
+    ]);
+    const expected = [...intended].filter((hash) => !otherDirections.has(hash) && !resting.has(hash));
+    const unrelated = [...otherDirections].filter((hash) => !intended.has(hash) && !resting.has(hash));
+    assert.ok(expected.length && unrelated.length, JSON.stringify(sample));
     revision++;
     await page.evaluate(({ look, framing, revision }) => {
       const app = window.__companionTest;
@@ -1902,18 +1943,19 @@ test('overlay attention paints the exact directed glance and revokes stale event
       app.emit('companion://cursor-attention', { ...current, direction });
       return current;
     }, sample.direction);
-    await page.waitForFunction((asset) =>
-      window.__companionTest.glanceImages.some((path) => path.split('/').at(-1).startsWith(`${asset}-`)),
-    sample.asset, { timeout: 6000 }).catch(async (error) => {
+    await page.waitForFunction(({ direction, expected }) => {
+      const { action, variant } = document.querySelector('.avatar__portrait')?.dataset ?? {};
+      return action === 'look' && variant === direction
+        && window.__companionTest.glanceImages.some(({ hash }) => expected.includes(hash));
+    }, { direction: sample.direction, expected }, { timeout: 6000 }).catch(async (error) => {
       const evidence = await page.evaluate(() => ({
         images: window.__companionTest.glanceImages.slice(-14),
         last: window.__companionTest.attention.slice(-3),
       }));
       throw new Error(`Glance ${JSON.stringify(sample)} used ${JSON.stringify(evidence)}`, { cause: error });
     });
-    const fallback = sample.look === 'storm' ? 'f_leftb-' : sample.look === 'yoruichi' ? 'look1-' : 'turnL-';
-    assert.equal(await page.evaluate((prefix) =>
-      window.__companionTest.glanceImages.some((path) => path.split('/').at(-1).startsWith(prefix)), fallback), false);
+    assert.equal(await page.evaluate((unrelated) =>
+      window.__companionTest.glanceImages.some(({ hash }) => unrelated.includes(hash)), unrelated), false);
     assert.equal(await page.evaluate(() => window.__companionTest.walking.begun.length), 0);
     await page.evaluate((lease) => {
       const app = window.__companionTest;

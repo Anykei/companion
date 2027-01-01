@@ -323,3 +323,22 @@ test('motion interpolates between absolute keys and changes support at an exact 
   assert.deepEqual(motionAt(track.hold, 350), { displacement: 34, support: 'right' });
   assert.deepEqual(motionAt(track.hold, 700), { displacement: 68, support: 'left' });
 });
+
+test('Storm’s legacy X11 metadata still plans both routes using the current pack’s canvases', () => {
+  const directory = new URL('../../web/atelier/packs/storm/looks/storm/', import.meta.url);
+  const current = JSON.parse(readFileSync(new URL('manifest.json', directory), 'utf8')).views.full;
+  const legacy = JSON.parse(readFileSync(new URL('../src/walk-storm-legacy.json', import.meta.url), 'utf8'));
+  assert.equal(legacy.version, 1);
+  assert.equal(legacy.clips.length, 6);
+  const tracks = walkingSeries({ ...current, clips: legacy.clips }).filter(usesNativeSupportLine);
+  assert.deepEqual(tracks.map(({ direction }) => direction).sort(), ['left', 'right']);
+  const paths = new Set(legacy.clips.flatMap(({ source }) => source.frames.map(([path]) => path)));
+  assert.equal(paths.size, 25);
+  for (const path of paths) assert.equal(readFileSync(new URL(path, directory)).subarray(1, 4).toString('ascii'), 'PNG');
+  for (const series of tracks) {
+    const route = planWalk({ series: [series], scale: 0.5, start: [960, 810], area: { x: 0, y: 0, width: 1920, height: 1080 },
+      sceneEpoch: 1, startedAt: 0, routeId: 'legacy-storm', cycles: 2 });
+    assert.equal(route.cycles, 2);
+    assert.equal(sampleWalk(route, route.durationMs).done, true);
+  }
+});

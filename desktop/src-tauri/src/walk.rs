@@ -2,7 +2,7 @@ use super::{Desktop, Mode, WindowState, edge_attachment, game_session, overlay_w
 use crate::platform;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::time::{Duration, Instant};
+use std::{collections::BTreeMap, time::{Duration, Instant}};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow, window::Monitor};
 
 const WALK_EVENT: &str = "companion://walk";
@@ -113,6 +113,7 @@ pub(super) struct Space {
     cursor: Option<Point>,
     interactive: bool,
     walk_admitted_looks: Vec<&'static str>,
+    walk_sources: BTreeMap<&'static str, &'static str>,
 }
 
 pub(super) fn monitor_id(monitor: &Monitor) -> String {
@@ -428,7 +429,11 @@ fn permits(style: &Value, kind: MotionKind) -> bool {
 }
 
 fn admitted_walks() -> impl Iterator<Item = &'static str> {
-    env!("COMPANION_ADMITTED_WALKS").split(',').filter(|look| !look.is_empty())
+    walk_sources().map(|(look, _)| look)
+}
+
+fn walk_sources() -> impl Iterator<Item = (&'static str, &'static str)> {
+    env!("COMPANION_ADMITTED_WALKS").split(',').filter_map(|entry| entry.split_once(':'))
 }
 
 #[derive(Deserialize)]
@@ -575,6 +580,7 @@ pub(super) fn get_overlay_space(app: AppHandle) -> Result<Space, String> {
         interactive: state.mode.mode == Mode::Desktop && input,
         cursor,
         walk_admitted_looks: admitted_walks().collect(),
+        walk_sources: walk_sources().collect(),
         monitor: display.monitor,
         monitors,
         scale: display.scale,

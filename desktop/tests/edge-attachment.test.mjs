@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { clipDuration, frameAt, geometryAt } from '../../web/atelier/packages.js';
-import { createSeatedLook, edgeClips, edgeOrigin, edgeTransition } from '../src/edge-attachment.ts';
+import { createSeatedLook, edgeClips, edgeOrigin, edgeTransition, fitsNativeEdgeHandoff } from '../src/edge-attachment.ts';
 
 const looks = ['storm', 'yoruichi', 'yoruichi_cat'];
 const directions = ['down', 'right', 'up', 'left'];
@@ -142,4 +142,28 @@ test('partial, discontinuous, and incompatible transfers authorize only the base
   const missing = edgeClips({ ...view, clips: view.clips.filter(({ variant }) => variant !== 'edge_to_carry') }, 'storm', handoffs);
   assert.equal(missing.directPair, undefined);
   assert.deepEqual(edgeOrigin([-300, 240], [10, 4], [256, 666], 0.5), [-438, -97]);
+});
+
+test('native direct landing admits a continuous handoff using its measured targets, including the actual snap', async () => {
+  const view = await fixture('storm');
+  const { down, handoffs } = transfers(view, 'storm');
+  const layout = { x: 12, y: 7, scale: 0.375 };
+  const world = ([x, y]) => [-280 + layout.x + x * layout.scale, 140 + layout.y + y * layout.scale];
+  const clips = edgeClips(view, 'storm', handoffs);
+  const plan = edgeTransition(view, clips, 'carry_to_edge');
+  const before = plan.sample(99.999);
+  const after = plan.sample(100);
+  const grip = world(before.anchor);
+  const seat = world(after.anchor);
+  assert.equal(fitsNativeEdgeHandoff(view, plan, layout, grip, seat), true);
+  assert.equal(fitsNativeEdgeHandoff(view, plan, layout, grip, [seat[0], seat[1] + 2]), true);
+  assert.equal(fitsNativeEdgeHandoff(view, plan, layout, grip, [seat[0], seat[1] + 2.01]), false);
+  assert.equal(fitsNativeEdgeHandoff(view, plan, layout, grip, [seat[0], seat[1] - 16]), false);
+  assert.equal(fitsNativeEdgeHandoff(view, edgeTransition(view, clips, 'carry_to_edge', false), layout, grip, seat), false);
+
+  // The two visible exposures alone can align while the transfer within the new exposure still jumps.
+  const geometry = geometryAt(view, down, 100);
+  down.geometry.splice(1, 0, { atMs: 100, ...geometry, anchors: { ...geometry.anchors,
+    grip: [geometry.anchors.grip[0] + 30, geometry.anchors.grip[1]] } });
+  assert.equal(fitsNativeEdgeHandoff(view, plan, layout, grip, seat), false);
 });

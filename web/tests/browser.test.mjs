@@ -483,10 +483,11 @@ test('the browser selects the installed Cat ear reaction from the visible head v
     const response = await route.fetch();
     const pack = await response.json();
     const view = pack.views.head;
-    view.clips = view.clips.filter(({action, variant}) => action !== 'touch' || variant !== 'ear');
-    const animated = view.clips.find(({action, source}) => action === 'idle' && source.type === 'frames').source.frames[0][0];
-    view.clips.push({action: 'touch', variant: 'ear', phase: 'once', from: 'neutral', to: 'neutral',
-      source: {type: 'frames', frames: [[view.still, 70], [animated, 700], [view.still, 70]]}});
+    if (!view.clips.some(({action, variant, phase}) => action === 'touch' && variant === 'ear' && phase === 'once')) {
+      const animated = view.clips.find(({action, source}) => action === 'idle' && source.type === 'frames').source.frames[0][0];
+      view.clips.push({action: 'touch', variant: 'ear', phase: 'once', from: 'neutral', to: 'neutral',
+        source: {type: 'frames', frames: [[view.still, 70], [animated, 700], [view.still, 70]]}});
+    }
     await route.fulfill({response, json: pack});
   });
   await open();

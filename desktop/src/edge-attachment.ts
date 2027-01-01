@@ -15,6 +15,11 @@ type Series = { in: AtelierClip; hold: AtelierClip; out: AtelierClip };
 type Handoffs = Readonly<Record<string, { handoffMs: number }>>;
 type TransitionPart = { clip: AtelierClip; initial: Support; handoff?: number };
 
+const handoffFiles = import.meta.env ? import.meta.glob<{ version: number; clips: Handoffs }>(
+  '../../web/atelier/packs/storm/handoffs.json', { eager: true, import: 'default' }) : {};
+const handoffFile = Object.values(handoffFiles)[0];
+const bundledHandoffs = handoffFile?.version === 1 ? handoffFile.clips : {};
+
 function series(view: AtelierView, action: string, variant: string, pose: string): Series | undefined {
   return motionSeries(view, action, variant, { from: 'neutral', to: pose }) ?? undefined;
 }
@@ -58,7 +63,7 @@ function supportedThroughout(view: AtelierView, clip: AtelierClip, support: Supp
   return exposureBounds(clip).every((time) => safeSupport(view, clip, time, support));
 }
 
-export function edgeClips(view: AtelierView, look: string, handoffs: Handoffs = {}) {
+export function edgeClips(view: AtelierView, look: string, handoffs: Handoffs = bundledHandoffs) {
   if (!Object.hasOwn(poses, look)) return;
   const model = poses[look as EdgeLook];
   const seat = series(view, 'edge', model.edge, model.edgePose);
@@ -118,6 +123,7 @@ export function edgeTransition(view: AtelierView, clips: EdgeClips, name: Transf
   const duration = pieces.reduce((sum, { clip }) => sum + clipDuration(clip), 0);
   return {
     duration,
+    handoff: direct ? transfer?.handoff : undefined,
     sample(elapsed: number) {
       let offset = Math.max(elapsed, 0);
       for (const { clip, initial, handoff } of pieces) {
@@ -135,6 +141,25 @@ export function edgeTransition(view: AtelierView, clips: EdgeClips, name: Transf
 
 export function edgeOrigin(target: Point, canvasOrigin: Point, anchor: Point, scale: number): Point {
   return [target[0] - canvasOrigin[0] - anchor[0] * scale, target[1] - canvasOrigin[1] - anchor[1] * scale];
+}
+
+export function fitsNativeEdgeHandoff(view: AtelierView, transition: ReturnType<typeof edgeTransition>,
+  layout: { x: number; y: number; scale: number }, grip: Point, contact: Point): boolean {
+  const handoff = transition?.handoff;
+  if (handoff === undefined || ![...grip, ...contact, layout.x, layout.y, layout.scale].every(Number.isFinite)
+      || layout.scale <= 0) return false;
+  const before = transition?.sample(handoff - 0.001);
+  const after = transition?.sample(handoff);
+  if (before?.support !== 'grip' || after?.support !== 'seat') return false;
+  const sameExposureGrip = geometryAt(view, after.clip, after.offsetMs).anchors.grip;
+  if (!sameExposureGrip) return false;
+  const canvas: Point = [layout.x, layout.y];
+  const seatPosition = edgeOrigin(contact, canvas, after.anchor, layout.scale);
+  // Check the visible exposure change and the movement caused by switching supports alone.
+  return [before.anchor, sameExposureGrip].every((anchor) => {
+    const position = edgeOrigin(grip, canvas, anchor, layout.scale);
+    return Math.hypot(position[0] - seatPosition[0], position[1] - seatPosition[1]) <= 2;
+  });
 }
 
 type PendingLook = { direction: LookDirection; expires: number; clip: AtelierClip };

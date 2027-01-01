@@ -2,6 +2,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, env, fs, path::Path};
 
+const STORM_LEGACY_SHA256: &str = "afc888c0b16e4ff3da47aecbb643ba3c928b3f1d83943dc38bd4c9dbe30174f6";
+
 pub fn verify() {
     let pack = Path::new("../../web/atelier/packs/storm");
     let acceptance_path = pack.join("native-walks.json");
@@ -17,14 +19,23 @@ pub fn verify() {
                     continue;
                 }
                 let expected = entry["sha256"].as_str();
-                let digest = walking_digest(&pack.join("looks").join(look), look);
+                let digest = walking_digest(&pack.join("looks").join(look), look, None);
                 if digest.is_some() && digest.as_deref() == expected {
-                    admitted.push(look.clone());
+                    admitted.push((look.clone(), "manifest"));
                 }
             }
         }
     }
-    println!("cargo:rustc-env=COMPANION_ADMITTED_WALKS={}", admitted.join(","));
+    if platform == "linux" && !admitted.iter().any(|(look, _)| look == "storm") {
+        let legacy = Path::new("../src/walk-storm-legacy.json");
+        println!("cargo:rerun-if-changed={}", legacy.display());
+        // The published Linux X11 walk is frozen. It reuses the active pack's PNGs without approving new clips.
+        if walking_digest(&pack.join("looks/storm"), "storm", Some(legacy)).as_deref() == Some(STORM_LEGACY_SHA256) {
+            admitted.push(("storm".to_owned(), "legacy_x11"));
+        }
+    }
+    let registry = admitted.into_iter().map(|(look, source)| format!("{look}:{source}")).collect::<Vec<_>>();
+    println!("cargo:rustc-env=COMPANION_ADMITTED_WALKS={}", registry.join(","));
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -56,7 +67,7 @@ fn sorted_json(value: &Value) -> String {
     }
 }
 
-fn walking_digest(root: &Path, look: &str) -> Option<String> {
+fn walking_digest(root: &Path, look: &str, legacy: Option<&Path>) -> Option<String> {
     let manifest = root.join("manifest.json");
     println!("cargo:rerun-if-changed={}", manifest.display());
     let data = read_json(&manifest)?;
@@ -65,7 +76,12 @@ fn walking_digest(root: &Path, look: &str) -> Option<String> {
     }
     let view = &data["views"]["full"];
     let base_y = view["anchors"]["base"][1].as_f64()?;
-    let clips: Vec<_> = view["clips"].as_array()?.iter().filter(|clip| clip["action"] == "walk").collect();
+    let legacy = match legacy {
+        Some(path) => Some(read_json(path).filter(|data| data["version"] == 1)?),
+        None => None,
+    };
+    let clips: Vec<_> = legacy.as_ref().unwrap_or(view)["clips"].as_array()?.iter()
+        .filter(|clip| clip["action"] == "walk").collect();
     if clips.len() != 6 {
         return None;
     }

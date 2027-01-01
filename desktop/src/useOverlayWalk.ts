@@ -49,6 +49,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   const edge = useOverlayEdge(() => idle());
   const reactionEpoch = reaction.reset();
   let room: OverlaySpace | undefined;
+  let legacyStormClips: AtelierClip[] | undefined;
   let roomQuery: Promise<OverlaySpace | undefined> | undefined;
   let roomGeneration = 0;
   let silhouette: Silhouette | undefined;
@@ -239,7 +240,11 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     if (!inOverlay()) return;
     if (!roomQuery) {
       const current = roomGeneration;
-      const query = ipc.overlaySpace().then((context) => {
+      const query = ipc.overlaySpace().then(async (context) => {
+        if (state.value?.avatar.look === 'storm' && context.walk_sources?.storm === 'legacy_x11' && !legacyStormClips) {
+          const { default: legacy } = await import('./walk-storm-legacy.json', { with: { type: 'json' } });
+          legacyStormClips = legacy.clips as unknown as AtelierClip[];
+        }
         if (!inOverlay() || roomGeneration !== current) return;
         const changed = room?.epoch !== context.epoch;
         room = context;
@@ -346,7 +351,9 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     const start: WalkPoint = [context.origin.x + base.x, context.origin.y + base.y];
     const cursor: WalkPoint | undefined = automatic && context.cursor ? [context.cursor.x, context.cursor.y] : undefined;
     const obstacles = state.value?.walk?.walk_obstacles.filter(({ monitor }) => monitor === context.monitor) ?? [];
-    const paths: WalkOptions = { series: walkingSeries(view).filter(usesNativeSupportLine), area, obstacles, cursor, start, scale,
+    const walkingView = state.value?.avatar.look === 'storm' && context.walk_sources?.storm === 'legacy_x11'
+      ? { ...view, clips: legacyStormClips ?? [] } : view;
+    const paths: WalkOptions = { series: walkingSeries(walkingView).filter(usesNativeSupportLine), area, obstacles, cursor, start, scale,
       routeId: crypto.randomUUID(), sceneEpoch: sceneEpoch(), startedAt: sceneNow() + 120 };
     return { home, paths };
   }

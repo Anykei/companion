@@ -5,7 +5,7 @@ import test from 'node:test';
 import { createRenderer, nextTick, ref } from 'vue';
 import { beginDesktopGesture, desktopContactCooldown } from '../src/desktop-gesture.ts';
 import { contactReaction, createDirector, planContact } from '../src/director.ts';
-import { clipDuration } from '../../web/atelier/packages.js';
+import { clipDuration, frameAt, geometryAt } from '../../web/atelier/packages.js';
 import { createAtelierTimeline } from '../src/atelier-playback.ts';
 
 const cases = [
@@ -92,11 +92,44 @@ test('a compatible contact starts once and rapid attempts at one spot leave a pa
 });
 
 const assetRoot = new URL('../../web/atelier/packs/storm/looks/', import.meta.url);
+function installedManifest(look) { return JSON.parse(readFileSync(new URL(`${look}/manifest.json`, assetRoot))); }
 function manifest(look) {
-  const pack = JSON.parse(readFileSync(new URL(`${look}/manifest.json`, assetRoot)));
+  const pack = installedManifest(look);
   for (const view of Object.values(pack.views)) view.clips = view.clips.filter(({ action }) => action !== 'touch');
   return pack;
 }
+
+test('installed ART-C2 stays visible, addressable and neutral at both boundaries', (t) => {
+  const result = [];
+  for (const look of ['storm', 'yoruichi', 'yoruichi_cat']) {
+    for (const [framing, view] of Object.entries(installedManifest(look).views)) {
+      for (const clip of view.clips.filter(({action, phase}) => action === 'touch' && phase === 'once')) {
+        const key = `${look}/${framing}/${clip.variant}`;
+        const contact = {kind: clip.variant === 'stroke' ? 'stroke' : 'tap',
+          zone: clip.variant === 'stroke' ? 'head' : clip.variant, side: 'right'};
+        const options = {view, framing, look, policy: 'reserved', mood: 'steady'};
+        for (const policy of ['reserved', 'friendly', 'playful']) {
+          assert.equal(planContact(contact, {...options, policy})?.clip, clip, key);
+        }
+        for (const mood of ['focus', 'low']) {
+          assert.notEqual(planContact(contact, {...options, mood})?.gesture, 'touch', key);
+        }
+        assert.equal(planContact(contact, {...options, resting: false}), null, key);
+        assert.equal(planContact(contact, {...options, policy: 'off'}), null, key);
+        const end = clipDuration(clip) - 0.001;
+        const still = readFileSync(new URL(`${look}/${view.still}`, assetRoot));
+        assert.deepEqual(frameAt(clip, 0), {path: view.still}, key);
+        assert.deepEqual(frameAt(clip, end), {path: view.still}, key);
+        assert.deepEqual(geometryAt(view, clip, 0), {anchors: view.anchors, zones: view.zones}, key);
+        assert.deepEqual(geometryAt(view, clip, end), {anchors: view.anchors, zones: view.zones}, key);
+        assert.ok(clip.source.frames.some(([path]) => !readFileSync(new URL(`${look}/${path}`, assetRoot)).equals(still)), key);
+        result.push(key);
+      }
+    }
+  }
+  if (!result.length) t.skip('ART-C2 assets are awaiting delivery');
+  else t.diagnostic(`${result.length} ART-C2 clips checked`);
+});
 
 function readyTouch(view, variant) {
   return { action: 'touch', variant, phase: 'once', from: 'neutral', to: 'neutral',

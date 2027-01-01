@@ -249,6 +249,7 @@ export interface OverlaySpace {
   epoch: number;
   interactive: boolean;
   walk_admitted_looks: string[];
+  walk_sources?: Record<string, 'manifest' | 'legacy_x11'>;
 }
 
 export type SilhouetteRect = [number, number, number, number];

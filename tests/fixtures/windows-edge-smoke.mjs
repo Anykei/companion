@@ -23,6 +23,18 @@ export async function verifyDesktopEdge({ panel, python, fixtures, root, appProc
   const profile = async () => (await invoke(panel, 'get_profiles')).find(({ id }) => id === 'yoruichi');
   await chooseFraming(panel, 'full');
   await setMotionPreference(panel, 'no-preference');
+  const testAttention = process.env.COMPANION_TEST_EDGE_ATTENTION === '1';
+  if (testAttention) {
+    await button(panel, '.topbar button', 'Настройки');
+    await until('cursor attention setting', () => panel.js(`(() => {
+      const label = [...document.querySelectorAll('label')].find(item => item.textContent.trim() === 'Замечать курсор');
+      const checkbox = label?.querySelector('input');
+      if (!checkbox || checkbox.disabled) return false;
+      if (!checkbox.checked) checkbox.click();
+      return true;
+    })()`));
+    await until('saved cursor attention setting', async () => (await profile()).overlay_attention);
+  }
   await until('overlay initialized for the isolated edge fixture', async () => (await invoke(panel, 'desktop_diagnostics')).overlay.readiness);
   await button(panel, '.topbar button', 'Рабочий стол');
   const overlay = await windowTarget('the native edge overlay', (target) => target.url.endsWith('/overlay.html'));
@@ -105,6 +117,22 @@ export async function verifyDesktopEdge({ panel, python, fixtures, root, appProc
   await assertContact();
   await sleep(2200);
   assert.equal(await frame(), 'edge/hold');
+  if (testAttention) {
+    assert.ok(view.clips.some(({ action, phase, variant }) => action === 'look' && phase === 'micro' && variant === 'left'));
+    await until('seated attention lease', async () => (await invoke(panel, 'desktop_diagnostics')).cursor_attention.active);
+    const geometry = await local();
+    const [faceX, faceY] = seat.geometry[0].anchors.face;
+    const x = Math.round(geometry.x + geometry.scale * faceX);
+    const y = Math.round(geometry.y + geometry.scale * faceY);
+    await Promise.all([
+      pointer([['move', x - 330, y], ['sleep', 4200], ['move', x - 115, y], ['sleep', 1800]]),
+      until('native seated left glance from the delivered pack', async () => await frame() === 'look/micro'
+        && await overlay.js(`${canvas}?.dataset.variant`) === 'left'),
+    ]);
+    await until('seated glance returned to the holding pose', async () => await frame() === 'edge/hold');
+    await assertContact();
+    console.log('PASS native seated look/left/micro returned to the same contact');
+  }
   const oldY = await assertContact();
   await measure('move');
   await until('stable seat followed the small move', async () => (await assertContact()) !== oldY);

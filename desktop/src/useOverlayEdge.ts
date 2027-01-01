@@ -3,22 +3,19 @@ import { listen } from '@tauri-apps/api/event';
 import { onBeforeUnmount, onMounted, shallowRef } from 'vue';
 import { clipDuration, geometryAt } from '../../web/atelier/packages.js';
 import type { AtelierView } from '../../web/atelier/packages.js';
-import { createSeatedLook, edgeClips, edgeDrawing, edgeTransition } from './edge-attachment';
+import { createSeatedLook, edgeClips, edgeDrawing, edgeTransition, fitsNativeEdgeHandoff } from './edge-attachment';
 import type { EdgeDrawing } from './edge-attachment';
 import { sceneNow } from './director';
 import type { LookDirection } from './director';
 import { windowPoint } from './silhouette';
 import type { FrameDrawing, Silhouette } from './silhouette';
+import type { ScreenPoint } from './types';
 
 type Stamp = { epoch: number; sceneEpoch: number; revision: number };
-type Attachment = { id: string };
+type Attachment = { id: string; grip: ScreenPoint; contact: ScreenPoint };
 type Lost = { id: string; stamp: Stamp };
 type PendingAttachment = { stamp: Stamp; lost?: string };
 type Playback = { id: string; stamp: Stamp; render(time: number): EdgeDrawing | undefined; look: ReturnType<typeof createSeatedLook> };
-const handoffFiles = import.meta.env ? import.meta.glob<{ version: number; clips: Record<string, { handoffMs: number }> }>(
-  '../../web/atelier/packs/storm/handoffs.json', { eager: true, import: 'default' }) : {};
-const handoffFile = Object.values(handoffFiles)[0];
-const handoffs = handoffFile?.version === 1 ? handoffFile.clips : {};
 
 export function useOverlayEdge(changed: () => void) {
   const active = shallowRef(false);
@@ -69,14 +66,15 @@ export function useOverlayEdge(changed: () => void) {
 
   async function attach(view: AtelierView, look: string, shown: Silhouette, stamp: Stamp, dragId: string): Promise<boolean> {
     if (!allowed || active.value || pending || closed) return false;
-    const clips = edgeClips(view, look, handoffs);
+    const clips = edgeClips(view, look);
     if (!clips) return false;
     const clip = shown.frame.clip;
     if (clip !== clips.carry.in && clip !== clips.carry.hold) return false;
-    const plan = edgeTransition(view, clips, 'carry_to_edge', clip === clips.carry.hold && shown.frame.offsetMs < 1);
+    const fallback = edgeTransition(view, clips, 'carry_to_edge', false);
+    const direct = clip === clips.carry.hold && shown.frame.offsetMs < 1 ? edgeTransition(view, clips, 'carry_to_edge') : undefined;
     const anchors = geometryAt(view, clip, shown.frame.offsetMs).anchors;
     const hold = geometryAt(view, clips.seat.hold, 0).anchors.seat;
-    if (!anchors.seat || !anchors.grip || !hold || !plan) return false;
+    if (!anchors.seat || !anchors.grip || !hold || !fallback) return false;
     const token = ++command;
     const request: PendingAttachment = { stamp };
     pending = request;
@@ -91,6 +89,8 @@ export function useOverlayEdge(changed: () => void) {
       await invoke<void>('detach_overlay_edge', { id: accepted.id, restore: true }).catch(() => undefined);
       return true;
     }
+    const plan = direct && fitsNativeEdgeHandoff(view, direct, shown.layout,
+      [accepted.grip.x, accepted.grip.y], [accepted.contact.x, accepted.contact.y]) ? direct : fallback;
     const start = sceneNow();
     const intro = clip === clips.carry.in ? clipDuration(clip) - shown.frame.offsetMs : 0;
     const finish = start + intro + plan.duration;
