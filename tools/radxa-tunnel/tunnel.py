@@ -48,7 +48,7 @@ def ssh_executable():
 def ssh_command(args, executable):
     command = [
         executable, "-F", "none", "-N", "-T", "-a", "-x",
-        "-o", "BatchMode=yes",
+        "-o", "BatchMode=no" if args.interactive else "BatchMode=yes",
         "-o", "StrictHostKeyChecking=yes",
         "-o", "ExitOnForwardFailure=yes",
         "-o", "ConnectTimeout=8",
@@ -93,7 +93,11 @@ def wait_child(child):
 
 def supervise(args, executable):
     command = ssh_command(args, executable)
-    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    flags = 0
+    if os.name == "nt":
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP if args.interactive else subprocess.CREATE_NO_WINDOW
+    stdin = None if args.interactive else subprocess.DEVNULL
+    stdout = None if args.interactive else subprocess.DEVNULL
     attempts = 0
     try:
         while attempts < MAX_ATTEMPTS:
@@ -109,8 +113,7 @@ def supervise(args, executable):
             print(f"Запускаю проброс {LOOPBACK}:{args.port} на порт {args.remote_port} узла {args.ssh}.",
                   flush=True)
             started = time.monotonic()
-            child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     creationflags=flags)
+            child = subprocess.Popen(command, stdin=stdin, stdout=stdout, creationflags=flags)
             try:
                 status = wait_child(child)
             finally:
@@ -136,6 +139,7 @@ def main(argv=None):
     parser.add_argument("--remote-port", type=port, default=8012, help="Порт API на Radxa (по умолчанию 8012)")
     parser.add_argument("--ssh-port", type=port, default=22, help="Порт SSH на Radxa (по умолчанию 22)")
     parser.add_argument("--identity-file", help="Путь к SSH-ключу")
+    parser.add_argument("--interactive", action="store_true", help="Разрешить SSH запрашивать пароль в текущем терминале")
     args = parser.parse_args(argv)
     try:
         return supervise(args, ssh_executable())

@@ -10,7 +10,8 @@ import tunnel
 
 
 def arguments(**overrides):
-    settings = dict(ssh="fixture@radxa.test", port=1235, remote_port=8012, ssh_port=22, identity_file=None)
+    settings = dict(ssh="fixture@radxa.test", port=1235, remote_port=8012, ssh_port=22, identity_file=None,
+                    interactive=False)
     return argparse.Namespace(**(settings | overrides))
 
 
@@ -35,6 +36,19 @@ class TunnelTests(unittest.TestCase):
         for value in ("-oProxyCommand=anything", "fixture@radxa.test -D 1234", "fixture"):
             with self.subTest(target=value), self.assertRaises(argparse.ArgumentTypeError):
                 tunnel.ssh_target(value)
+
+    def test_interactive_mode_uses_the_terminal_and_keeps_host_key_checks(self):
+        child = Mock()
+        child.poll.return_value = None
+        child.wait.side_effect = [KeyboardInterrupt(), 0]
+        with patch.object(tunnel, "probe_bind"), patch.object(tunnel.subprocess, "Popen", return_value=child) as spawn:
+            self.assertEqual(tunnel.supervise(arguments(interactive=True), "system-ssh"), 0)
+        command = spawn.call_args.args[0]
+        self.assertIn("BatchMode=no", command)
+        self.assertIn("StrictHostKeyChecking=yes", command)
+        self.assertIsNone(spawn.call_args.kwargs["stdin"])
+        self.assertIsNone(spawn.call_args.kwargs["stdout"])
+        child.terminate.assert_called_once_with()
 
     def test_busy_port_never_spawns_ssh(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
