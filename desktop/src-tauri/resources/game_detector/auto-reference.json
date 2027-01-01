@@ -1,0 +1,200 @@
+[
+  {
+    "kind": "quick",
+    "width": 187,
+    "height": 16,
+    "y": 0
+  },
+  {
+    "kind": "in_battle",
+    "width": 187,
+    "height": 29,
+    "y": 16
+  },
+  {
+    "kind": "results",
+    "width": 187,
+    "height": 16,
+    "y": 45
+  },
+  {
+    "kind": "win",
+    "width": 187,
+    "height": 29,
+    "y": 61
+  },
+  {
+    "kind": "loss",
+    "width": 187,
+    "height": 29,
+    "y": 90
+  },
+  {
+    "kind": "replay",
+    "width": 680,
+    "height": 29,
+    "y": 119
+  },
+  {
+    "kind": "observer",
+    "width": 680,
+    "height": 29,
+    "y": 148
+  },
+  {
+    "kind": "lobby",
+    "width": 187,
+    "height": 16,
+    "y": 177
+  },
+  {
+    "kind": "queue",
+    "width": 187,
+    "height": 29,
+    "y": 193
+  },
+  {
+    "kind": "preparation",
+    "width": 187,
+    "height": 16,
+    "y": 222
+  },
+  {
+    "kind": "enter_battle",
+    "width": 187,
+    "height": 29,
+    "y": 238
+  },
+  {
+    "kind": "quick",
+    "width": 374,
+    "height": 32,
+    "y": 267
+  },
+  {
+    "kind": "in_battle",
+    "width": 374,
+    "height": 57,
+    "y": 299
+  },
+  {
+    "kind": "results",
+    "width": 374,
+    "height": 32,
+    "y": 356
+  },
+  {
+    "kind": "win",
+    "width": 374,
+    "height": 57,
+    "y": 388
+  },
+  {
+    "kind": "loss",
+    "width": 374,
+    "height": 57,
+    "y": 445
+  },
+  {
+    "kind": "replay",
+    "width": 1440,
+    "height": 38,
+    "y": 502
+  },
+  {
+    "kind": "observer",
+    "width": 1440,
+    "height": 38,
+    "y": 540
+  },
+  {
+    "kind": "lobby",
+    "width": 374,
+    "height": 32,
+    "y": 578
+  },
+  {
+    "kind": "queue",
+    "width": 374,
+    "height": 57,
+    "y": 610
+  },
+  {
+    "kind": "preparation",
+    "width": 374,
+    "height": 32,
+    "y": 667
+  },
+  {
+    "kind": "enter_battle",
+    "width": 374,
+    "height": 57,
+    "y": 699
+  },
+  {
+    "kind": "quick",
+    "width": 395,
+    "height": 34,
+    "y": 756
+  },
+  {
+    "kind": "in_battle",
+    "width": 395,
+    "height": 60,
+    "y": 790
+  },
+  {
+    "kind": "results",
+    "width": 395,
+    "height": 34,
+    "y": 850
+  },
+  {
+    "kind": "win",
+    "width": 395,
+    "height": 60,
+    "y": 884
+  },
+  {
+    "kind": "loss",
+    "width": 395,
+    "height": 60,
+    "y": 944
+  },
+  {
+    "kind": "replay",
+    "width": 1560,
+    "height": 40,
+    "y": 1004
+  },
+  {
+    "kind": "observer",
+    "width": 1560,
+    "height": 40,
+    "y": 1044
+  },
+  {
+    "kind": "lobby",
+    "width": 395,
+    "height": 34,
+    "y": 1084
+  },
+  {
+    "kind": "queue",
+    "width": 395,
+    "height": 60,
+    "y": 1118
+  },
+  {
+    "kind": "preparation",
+    "width": 395,
+    "height": 34,
+    "y": 1178
+  },
+  {
+    "kind": "enter_battle",
+    "width": 395,
+    "height": 60,
+    "y": 1212
+  }
+]

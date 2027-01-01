@@ -1,6 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
+#[path = "game_locator.rs"]
+mod game_locator;
+pub(super) use game_locator::{
+    AutoDetector, AutoEvent, FrameBounds, FrameEvidence, GameScene, locate_bgra,
+};
+
 const MIN_SAMPLE_INTERVAL_MS: u64 = 500;
 const MAX_SAMPLE_INTERVAL_MS: u64 = 900;
 const REARM_INTERVAL_MS: u64 = 3_000;
@@ -272,6 +278,16 @@ fn normalized_text(width: usize, height: usize, tones: &[u8], threshold: u8) -> 
         return None;
     }
 
+    Some(sample_mask(left, top, text_width, text_height, ink))
+}
+
+fn sample_mask(
+    left: usize,
+    top: usize,
+    text_width: usize,
+    text_height: usize,
+    ink: impl Fn(usize, usize) -> bool,
+) -> GlyphMask {
     let mut coverage = Vec::with_capacity(MASK_WIDTH * MASK_HEIGHT);
     for y in 0..MASK_HEIGHT {
         for x in 0..MASK_WIDTH {
@@ -286,10 +302,10 @@ fn normalized_text(width: usize, height: usize, tones: &[u8], threshold: u8) -> 
             coverage.push(covered);
         }
     }
-    Some(GlyphMask {
+    GlyphMask {
         aspect: text_width as f32 / text_height as f32,
         coverage,
-    })
+    }
 }
 
 #[derive(Deserialize)]
