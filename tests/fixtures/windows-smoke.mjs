@@ -17,6 +17,8 @@ const fixtures = dirname(fileURLToPath(import.meta.url));
 const root = resolve(fixtures, '..', '..');
 const [exe, option, python = join(root, '.venv', 'Scripts', 'python.exe')] = process.argv.slice(2);
 const sourceMode = exe && resolve(exe).toLowerCase() === join(root, 'start-debug.cmd').toLowerCase();
+const avatarChat = option === '--avatar-chat';
+const desktopEdge = option === '--desktop-edge';
 const demoDirectory = option === '--chat' && process.env.COMPANION_TEST_DEMO_DIR;
 const lifeDemoDirectory = option === '--desktop-life' && process.env.COMPANION_TEST_DEMO_DIR;
 const stressDesktopLife = option === '--desktop-life' && process.env.COMPANION_TEST_DESKTOP_STRESS === '1';
@@ -26,8 +28,8 @@ const gameDemoDirectory = gameFixture && process.env.COMPANION_TEST_DEMO_DIR;
 const stressGame = gameFixture && process.env.COMPANION_TEST_GAME_STRESS === '1';
 const checkAtelier = process.env.COMPANION_TEST_ATELIER === '1';
 const captureKind = option === '--capture-window' ? 'window' : option === '--capture-display' ? 'display' : undefined;
-if (process.platform !== 'win32' || !exe || (option && !captureKind && !['--chat', '--auto-game', '--performance', '--focus', '--system-close', '--walk', '--walk-delivery', '--utterance', '--desktop-life', '--desktop-focus', '--desktop-edge'].includes(option))) {
-  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs start-debug.cmd|path/to/companion-lab.exe [--chat | --auto-game | --desktop-life | --desktop-focus | --desktop-edge | --performance | --focus | --walk | --walk-delivery | --utterance | --system-close | --capture-window | --capture-display] [python.exe]');
+if (process.platform !== 'win32' || !exe || (option && !avatarChat && !captureKind && !['--chat', '--auto-game', '--performance', '--focus', '--system-close', '--walk', '--walk-delivery', '--utterance', '--desktop-life', '--desktop-focus', '--desktop-edge'].includes(option))) {
+  throw new Error('Usage on Windows: node tests/fixtures/windows-smoke.mjs start-debug.cmd|path/to/companion-lab.exe [--avatar-chat | --chat | --auto-game | --desktop-life | --desktop-focus | --desktop-edge | --performance | --focus | --walk | --walk-delivery | --utterance | --system-close | --capture-window | --capture-display] [python.exe]');
 }
 
 class LauncherExited extends Error {}
@@ -1368,7 +1370,99 @@ async function openPanel(env) {
   panel = await windowTarget('main window', (target) => target.type === 'page' && target.title === 'Companion Lab');
   appProcessId = sourceMode ? (await processTree(launcher.pid)).find(({ ProcessName }) => ProcessName === 'companion-lab')?.Id : launcher.pid;
   assert.ok(appProcessId, 'The debug application must be owned by this test launcher.');
-  await waitFor(panel, 'Yoruichi profile', has(yoruichiPortrait));
+  if (!avatarChat && !desktopEdge) await waitFor(panel, 'Yoruichi profile', has(yoruichiPortrait));
+}
+
+async function waitForDesktop() {
+  await until('default interactive Desktop mode', async () => {
+    const state = await invoke(panel, 'desktop_diagnostics');
+    return state.mode === 'desktop' && state.overlay.readiness && state.overlay.selective_input === 'configured';
+  });
+}
+
+function desktopActions(overlay) {
+  async function pointer(steps) {
+    await run(resolve(python), [join(fixtures, 'windows_desktop_life.py'), String(appProcessId),
+      JSON.stringify(steps)], { windowsHide: true, timeout: 7_000 });
+  }
+
+  async function openActions() {
+    const point = await until('opaque Storm silhouette point', () => overlay.js(`(() => {
+      const avatar = document.querySelector('.avatar');
+      const hit = avatar?.__vueParentComponent?.exposed?.silhouetteHit;
+      if (!hit) return null;
+      const {x, y, width, height} = avatar.querySelector('canvas').getBoundingClientRect();
+      for (const vertical of [.70, .62, .78, .54, .46, .38, .30]) {
+        for (const horizontal of [.5, .45, .55, .4, .6]) {
+          const point = [Math.round(x + width * horizontal), Math.round(y + height * vertical)];
+          if ([[0,0], [8,0], [-8,0], [0,8], [0,-8]].every(([dx, dy]) => hit(point[0] + dx, point[1] + dy))) return point;
+        }
+      }
+      return null;
+    })()`));
+    await pointer([['move', ...point], ['sleep', 130], ['right']]);
+    await waitFor(panel, 'native violet actions strip', has('.avatar-actions'));
+    const observed = await panel.js("({ focus: document.hasFocus(), width: innerWidth, height: innerHeight, color: getComputedStyle(document.querySelector('.avatar-actions')).backgroundColor })");
+    assert.deepEqual(observed, { focus: false, width: 270, height: 48, color: 'rgb(40, 35, 55)' });
+  }
+
+  async function pickAction(label) {
+    const point = await panel.js(`(() => {
+      const buttons = [...document.querySelectorAll('.avatar-actions button')];
+      const button = buttons.find(item => (item.getAttribute('aria-label') ?? item.textContent.trim()) === ${JSON.stringify(label)});
+      const bounds = button?.getBoundingClientRect();
+      return bounds && [bounds.x + bounds.width / 2, bounds.y + bounds.height / 2];
+    })()`);
+    assert.ok(point, `Missing actions button: ${label}`);
+    await pointer([['panel_click', ...point]]);
+  }
+  return { openActions, pickAction };
+}
+
+async function verifyAvatarChat() {
+  const overlay = await windowTarget('Desktop overlay', (target) => target.url.endsWith('/overlay.html'));
+  await waitForDesktop();
+  await checkAtelierFrame(overlay, 'Storm renders in the native overlay', [576, 512]);
+  assert.equal(await panel.js(has('.main-grid, .near-avatar')), false, 'The main window must start with no chat panel.');
+  const { openActions, pickAction } = desktopActions(overlay);
+  const composer = '.near-avatar textarea';
+  const key = async (label, code) => {
+    const fields = { key: label, code: label, windowsVirtualKeyCode: code };
+    await panel.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...fields });
+    await panel.send('Input.dispatchKeyEvent', { type: 'keyUp', ...fields });
+  };
+  await openActions();
+  await pickAction('Спросить');
+  try {
+    await waitFor(panel, 'native question editor focus', `document.hasFocus() && document.activeElement?.matches('${composer}') && outerWidth <= 420`);
+  } catch (error) {
+    const observed = await panel.js(`({ focus: document.hasFocus(), active: document.activeElement?.tagName,
+      width: outerWidth, innerWidth, compact: ${has(composer)}, settings: ${has('.settings-group')} })`);
+    throw new Error(`${error.message}: ${JSON.stringify(observed)}`);
+  }
+  assert.equal(await panel.js(has('.main-grid')), false);
+  await panel.send('Input.insertText', { text: 'Как сравнить защиту и вес?' });
+  await waitFor(panel, 'question can be sent', "document.querySelector('.near-avatar button[type=submit]')?.disabled === false");
+  await key('Enter', 13);
+  await until('one text-only generation', () => generations.length === 1);
+  assert.deepEqual(generations[0].attachments, []);
+  await waitFor(panel, 'compact editor hides after acceptance', `!${has(composer)} && !document.hasFocus()`);
+  await until('answer ready without bringing up a panel', async () => (await invoke(overlay, 'overlay_snapshot')).reply_ready);
+  assert.equal(await panel.js(has('.main-grid, .near-avatar')), false);
+
+  await openActions();
+  await pickAction('Читать');
+  await waitFor(panel, 'full answer at the avatar', "document.querySelector('.near-avatar-answer')?.textContent.includes('+3 к защите и +2 к весу')");
+  await button(panel, '.near-avatar button', 'Уточнить');
+  await waitFor(panel, 'focused follow-up', `document.activeElement?.matches('${composer}')`);
+  await panel.send('Input.insertText', { text: 'Черновик уточнения' });
+  await key('Escape', 27);
+  await waitFor(panel, 'Escape hides the question editor', `!${has(composer)} && !document.hasFocus()`);
+  await openActions();
+  await pickAction('Спросить');
+  await waitFor(panel, 'draft restored in compact editor', `document.querySelector('${composer}')?.value === 'Черновик уточнения'`);
+  assert.equal(generations.length, 1, 'Closing a draft and reading an answer must not submit a request.');
+  console.log('PASS native Desktop startup, passive action strip, compact question, text-only request, answer, follow-up, and Escape draft recovery');
 }
 
 async function verifyHomeRestart(env, { home, pinned }) {
@@ -1419,7 +1513,7 @@ async function verifyHomeRestart(env, { home, pinned }) {
 try {
   if (captureKind || option === '--focus') await requireOwnCaptureSession();
   let llmPort = await localPort();
-  if (option === '--chat') {
+  if (option === '--chat' || avatarChat) {
     stub = spawn(resolve(python), [join(fixtures, 'mock_lm.py'), '--port', '0'], {
       cwd: root, stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true,
     });
@@ -1440,6 +1534,17 @@ try {
   if (autoGame) env.COMPANION_GAME_TEST_FIXTURE = '1';
   delete env.WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER;
   await openPanel(env);
+  if (avatarChat) {
+    await verifyAvatarChat();
+  } else if (desktopEdge) {
+    const overlay = await windowTarget('Desktop overlay', (target) => target.url.endsWith('/overlay.html'));
+    await waitForDesktop();
+    const { openActions, pickAction } = desktopActions(overlay);
+    await openActions();
+    await pickAction('Настройки');
+    await verifyDesktopEdge({ panel, python: resolve(python), fixtures, root, appProcessId, invoke, windowTarget,
+      chooseFraming, button, checkAtelierFrame, setMotionPreference, until });
+  } else {
   const cast = await panel.js("[...document.querySelectorAll('.cast button')].map(button => button.textContent.trim())");
   assert.ok(cast.length === 0 || cast.length === 1 && cast[0] === 'Йоруичи');
   const profiles = await invoke(panel, 'get_profiles');
@@ -1583,8 +1688,6 @@ try {
   if (option === '--utterance') await verifyUtterance(panel);
   if (option === '--desktop-focus') await verifyDesktopFocus(panel);
   if (option === '--desktop-life') await verifyDesktopLife(panel);
-  if (option === '--desktop-edge') await verifyDesktopEdge({ panel, python: resolve(python), fixtures, root, appProcessId,
-    invoke, windowTarget, chooseFraming, button, checkAtelierFrame, setMotionPreference, until });
   let baseline;
   if (option === '--focus') {
     focusProbe = startFocusProbe(appProcessId);
@@ -1628,6 +1731,7 @@ try {
     await waitFor(overlay, 'overlay render stopped', `!${has('.avatar')}`);
   }
   console.log('PASS ten observation / panel cycles and a hidden transition, including renderer shutdown');
+  }
 
   const exited = once(launcher, 'exit');
   if (option === '--system-close') {

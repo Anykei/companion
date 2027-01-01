@@ -180,6 +180,7 @@ pub(super) fn edge_fixture_available(window: WebviewWindow) -> bool {
 
 fn current(state: &WindowState, stamp: Stamp) -> bool {
     state.mode.mode == Mode::Desktop && state.mode.interactive && state.overlay_ready
+        && !state.input_locked && !state.surface.kind.is_open()
         && state.mode.revision == stamp.revision && state.walk.edge_epoch(stamp.epoch)
         && state.overlay.as_ref().is_some_and(|snapshot| {
             snapshot["avatar"]["id"] == "yoruichi" && snapshot["avatar"]["framing"] == "full"

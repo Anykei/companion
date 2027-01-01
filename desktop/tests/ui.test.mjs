@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve, dirname, extname, sep } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
@@ -26,7 +27,7 @@ const artworkPaths = (clips) => clips.flatMap(({ source }) => source.type === 'f
   ? source.frames.map(([file]) => file) : [source.file]);
 
 function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overlayWalk, overlayLook, overlayFraming,
-  admittedLooks, gameSupport, gameInstalled }) {
+  admittedLooks, gameSupport, gameInstalled, idleRandom, desktopInitiative }) {
   let serial = 0;
   let current;
   const callbacks = new Map();
@@ -73,7 +74,15 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
     mode: 'observe', avatar: { id: 'mira', hair: '#ebcca7', eyes: '#488273', outfit: '#287465', style: 'fantasy',
       accessory: true, motion, level: 1 } };
   const walking = { origin: { x: 1080, y: 450 }, begun: [], ended: [], rendered: [], restores: [], failedRestores: 0,
-    admittedLooks };
+    admittedLooks, roll: 0, idleDeadline: undefined };
+  if (idleRandom) {
+    Math.random = () => walking.roll;
+    const setTimer = window.setTimeout.bind(window);
+    window.setTimeout = (handler, delay, ...args) => {
+      if (delay >= 60_000 && delay <= 180_000) walking.idleDeadline = performance.now() + delay;
+      return setTimer(handler, delay, ...args);
+    };
+  }
   if (overlayWalk) Object.assign(overlay, {
     name: 'Йоруичи', mode: 'desktop', scale: 1,
     avatar: { ...overlay.avatar, id: 'yoruichi', look: overlayLook, framing: overlayFraming, motion: true },
@@ -86,6 +95,7 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
   const profiles = people.map((person) => ({ id: person.id, look: stormFocus && person.id === 'yoruichi' ? 'storm' : person.id, name: person.name,
     view: person.id === 'yoruichi' ? '3d' : '2d', score: 10, level: 1,
     stage: 'Знакомство', auto: true, romance: false, show_score: true, cooler_left: 0, accessory: true, motion,
+    desktop_initiative: desktopInitiative, idle_activities: false, idle_sleep: false, walk_auto: false, overlay_attention: false,
     tone: 'balanced', detail: 'balanced', address: '', notes: '',
     hair: '#372f40', eyes: '#aa6129', style: 'classic', outfit: '#ded9cf' }));
   const preset = (id) => ({
@@ -358,6 +368,9 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
           emit('companion://mode', result);
           return result;
         }
+        case 'desktop_surface':
+          window.__companionTest.surface = args.kind;
+          return;
         case 'publish_overlay':
           window.__companionTest.overlay = args.state;
           if (gameSupport && args.state.animation?.clip) game.gestures.push(args.state.animation.clip);
@@ -382,6 +395,7 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
         case 'get_overlay_space':
           return { epoch: 2, interactive: true, monitor: 'fixture', scale: 1,
             walk_admitted_looks: walking.admittedLooks ?? ['storm'],
+            cursor: idleRandom ? { x: 100, y: 60 } : undefined,
             origin: { ...walking.origin }, size: { width: window.innerWidth, height: window.innerHeight },
             work: { x: 0, y: 0, width: 1600, height: 940 } };
         case 'restore_overlay_home': {
@@ -470,7 +484,8 @@ function tauriMock({ people, motion, capture, modelAvailable, stormFocus, overla
 
 async function browserFixture(t, path = '/', { motion = false, reducedMotion = 'no-preference', capture,
   modelAvailable = true, stormFocus = false, overlayWalk = false, controlledClock = false, gameSupport = false,
-  overlayLook = 'storm', overlayFraming = 'full', admittedLooks = ['storm'], gameInstalled = true } = {}) {
+  overlayLook = 'storm', overlayFraming = 'full', admittedLooks = ['storm'], gameInstalled = true, idleRandom = false,
+  desktopInitiative = true } = {}) {
   const server = createServer(async (req, res) => {
     const path = resolve(dist, `.${req.url === '/' ? '/index.html' : req.url}`);
     if (!path.startsWith(dist + sep)) { res.writeHead(404).end(); return; }
@@ -492,7 +507,7 @@ async function browserFixture(t, path = '/', { motion = false, reducedMotion = '
   page.on('pageerror', (error) => errors.push(error));
   const people = stormFocus ? characters : characters.map((person) => ({ ...person, selectable: true }));
   await page.addInitScript(tauriMock, { people, motion, capture, modelAvailable, stormFocus, overlayWalk, overlayLook,
-    overlayFraming, admittedLooks, gameSupport, gameInstalled });
+    overlayFraming, admittedLooks, gameSupport, gameInstalled, idleRandom, desktopInitiative });
   await page.goto(`http://127.0.0.1:${server.address().port}${path}`);
   if (path === '/') await page.getByRole('heading', { name: stormFocus ? 'Йоруичи' : 'Ника', exact: true }).waitFor();
   return { page, errors };
@@ -976,19 +991,21 @@ test('client sends two confirmed crops with zero control-frame pixels and restor
   assert.deepEqual(errors, []);
 });
 
-test('tray outcomes use one confirmed result and speech can be stopped without a model', { timeout: 30_000 }, async (t) => {
+test('manual game outcomes use one confirmed result and speech can be stopped without a model', { timeout: 30_000 }, async (t) => {
   const { page, errors } = await browserFixture(t, '/', { stormFocus: true, motion: true, modelAvailable: false });
+  await page.getByLabel('Ситуация', { exact: true }).selectOption('game');
   await page.getByRole('button', { name: 'Настройки', exact: true }).click();
   await page.getByRole('button', { name: 'Реплики', exact: true }).click();
   await page.getByRole('button', { name: 'Реплики', exact: true, pressed: true }).waitFor();
-  await page.evaluate(() => window.__companionTest.emit('companion://desktop-action', { action: 'victory' }));
+  await page.getByRole('switch', { name: 'Комментарии в игре', exact: true }).check();
+  await page.getByRole('button', { name: 'Победа', exact: true }).click();
   await page.locator('.stage-utterance').waitFor();
-  await page.evaluate(() => window.__companionTest.emit('companion://desktop-action', { action: 'stop_utterance' }));
+  await page.getByRole('button', { name: 'Остановить реплику', exact: true }).click();
   await page.locator('.stage-utterance').waitFor({ state: 'detached' });
-  await page.evaluate(() => window.__companionTest.emit('companion://desktop-action', { action: 'victory' }));
-  await page.waitForFunction(() => window.__companionTest.sceneReports.length === 2);
-  assert.deepEqual(await page.evaluate(() => [window.__companionTest.acceptedScenes.size, window.__companionTest.requests.length]), [1, 0]);
-  assert.equal(await page.locator('.stage-utterance').count(), 0);
+  assert.deepEqual(await page.evaluate(() => {
+    const { acceptedScenes, requests, sceneReports } = window.__companionTest;
+    return [acceptedScenes.size, sceneReports.length, requests.length];
+  }), [1, 1, 0]);
   await page.getByRole('button', { name: 'Следующий матч', exact: true }).click();
   await page.getByRole('button', { name: 'Победа', exact: true }).click();
   await page.waitForFunction(() => window.__companionTest.acceptedScenes.size === 2);
@@ -1190,178 +1207,147 @@ test('observation shows only the transparent avatar and unmounts it when hidden'
   assert.deepEqual(errors, []);
 });
 
-test('overlay republishes and position-only resize keep the Storm route and allow walking home', { timeout: 30_000 }, async (t) => {
-  const { page, errors } = await browserFixture(t, '/overlay.html', { overlayWalk: true });
+async function idleFixture(t, settings = {}) {
+  const app = await browserFixture(t, '/overlay.html', {
+    overlayWalk: true, controlledClock: true, idleRandom: true, modelAvailable: false, ...settings,
+  });
+  const { page } = app;
   await page.waitForFunction(() => window.__companionTest.overlayReady
     && window.__companionTest.walking.rendered.some(({ mask }) => mask?.length));
-  await page.evaluate(() => window.__companionTest.emit('companion://walk', { action: 'walk' }));
-  await page.waitForFunction(() => window.__companionTest.walking.origin.x < 1040);
-
-  const beforePublish = await page.evaluate(() => {
-    const app = window.__companionTest;
-    for (let count = 0; count < 3; count++) app.emit('companion://overlay', structuredClone(app.overlay));
-    return app.walking.origin.x;
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 100);
+  await page.evaluate(() => {
+    const { walking } = window.__companionTest;
+    const base = walking.rendered.findLast(({ baseOffset }) => baseOffset).baseOffset;
+    // Leave room for a short leftward trip into the next sector.
+    walking.origin.x = 1070 - base.x;
   });
-  await page.waitForFunction((x) => window.__companionTest.walking.origin.x < x - 25, beforePublish, { timeout: 3000 });
-  assert.equal(await page.evaluate(() => window.__companionTest.walking.ended.length), 0);
-
-  const beforeResize = await page.evaluate(() => {
-    window.dispatchEvent(new Event('resize'));
-    return window.__companionTest.walking.origin.x;
-  });
-  await page.waitForFunction((x) => window.__companionTest.walking.origin.x < x - 25, beforeResize, { timeout: 3000 });
-  assert.equal(await page.evaluate(() => window.__companionTest.walking.ended.length), 0);
-
-  await page.waitForFunction(() => window.__companionTest.walking.ended.length === 1);
-  const away = await page.evaluate(() => {
-    const app = window.__companionTest;
-    app.emit('companion://overlay', structuredClone(app.overlay));
-    app.emit('companion://walk', { action: 'home' });
-    return app.walking.origin.x;
-  });
-  await page.waitForFunction((x) => window.__companionTest.walking.origin.x > x + 25, away, { timeout: 3000 });
-  await page.waitForFunction(() => window.__companionTest.walking.ended.length === 2);
-  const result = await page.evaluate(() => ({ origin: window.__companionTest.walking.origin,
-    started: window.__companionTest.walking.begun.length, requested: window.__companionTest.requests.length }));
-  assert.ok(Math.abs(result.origin.x - 1080) <= 2, JSON.stringify(result));
-  assert.equal(result.origin.y, 450);
-  assert.equal(result.started, 2);
-  assert.equal(result.requested, 0);
-  assert.deepEqual(errors, []);
-});
-
-async function walkAfterStormGlance(page) {
-  const { view } = await packagedView('storm', 'full');
-  const read = () => page.evaluate(() => {
-    const data = document.querySelector('.avatar canvas')?.dataset;
-    return { action: data?.action, variant: data?.variant, route: window.__companionTest.walking.begun[0] };
-  });
-  const glance = await read();
-  assert.equal(glance.action, 'look');
-  assert.equal(glance.route, undefined, 'The route must start after the glance.');
-  const clip = view.clips.find(({ action, phase, variant, from, to }) => action === 'look' && phase === 'once'
-    && variant === glance.variant && from === 'neutral' && to === 'neutral');
-  assert.ok(clip, `Missing Storm glance ${glance.variant}`);
-  // The route registers at the end of the clip and schedules its first walking frame 120 ms ahead.
-  const budget = clipDuration(clip) + 250;
-  for (let elapsed = 0; elapsed < budget; elapsed += 40) {
-    await page.clock.runFor(Math.min(40, budget - elapsed));
-    const result = await read();
-    if (result.route && result.action === 'walk') return result.route;
-  }
-  assert.fail('The route did not register and render a walking frame after the glance.');
+  return app;
 }
 
-test('Storm idle weights choose rest, activity and a guarded walk only after uninterrupted opt-in', { timeout: 30_000 }, async (t) => {
-  const { page, errors } = await browserFixture(t, '/overlay.html', {
-    overlayWalk: true, controlledClock: true, modelAvailable: false,
-  });
-  await page.waitForFunction(() => window.__companionTest.overlayReady
-    && window.__companionTest.walking.rendered.some(({ mask }) => mask?.length));
-  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 100);
-  await page.evaluate(() => {
+async function publishInterest(page, changes) {
+  await page.evaluate((changes) => {
     const app = window.__companionTest;
-    app.walking.draws = [];
-    // Alternate delays with rest, sit.floor and walk. The activity choice has its own roll.
-    const values = [0, 0.01, 0, 0.35, 0.02, 0, 0.95];
-    Math.random = () => {
-      const value = values[app.walking.draws.length] ?? 0;
-      app.walking.draws.push(value);
-      return value;
-    };
-  });
-
-  await page.clock.fastForward(180_000);
-  assert.deepEqual(await page.evaluate(() => window.__companionTest.walking.draws), []);
-  assert.equal(await page.evaluate(() => window.__companionTest.walking.begun.length), 0);
-
-  async function publish({ busy }) {
-    await page.evaluate((busy) => {
-      const app = window.__companionTest;
-      const next = structuredClone(app.overlay);
-      next.walk.walk_auto = true;
-      next.walk.idle_activities = true;
-      next.walk.busy = busy;
-      next.walk.walk_weights = { idle: 20, activity: 35, walk: 45 };
-      app.emit('companion://overlay', next);
-    }, busy);
-  }
-  await publish({ busy: true });
-  await page.clock.fastForward(60_000);
-  assert.deepEqual(await page.evaluate(() => window.__companionTest.walking.draws), []);
-
-  await publish({ busy: false });
-  await page.clock.fastForward(59_900);
-  assert.deepEqual(await page.evaluate(() => window.__companionTest.walking.draws), [0]);
-  await page.clock.runFor(164);
-  assert.deepEqual(await page.evaluate(() => window.__companionTest.walking.draws), [0, 0.01, 0]);
-  assert.equal(await page.evaluate(() => document.querySelector('.avatar canvas')?.dataset.action), 'idle');
-
-  await page.clock.fastForward(60_000);
-  await page.clock.runFor(64);
-  assert.deepEqual(await page.evaluate(() => window.__companionTest.walking.draws), [0, 0.01, 0, 0.35, 0.02]);
-  assert.equal(await page.evaluate(() => document.querySelector('.avatar canvas')?.dataset.action), 'sit');
-  assert.equal(await page.evaluate(() => window.__companionTest.walking.begun.length), 0);
-
-  await page.clock.fastForward(6300);
-  await page.clock.runFor(64);
-  assert.deepEqual(await page.evaluate(() => window.__companionTest.walking.draws), [0, 0.01, 0, 0.35, 0.02, 0]);
-  await page.clock.fastForward(60_000);
-  await page.clock.runFor(160);
-  const route = await walkAfterStormGlance(page);
-  const { requests, draws } = await page.evaluate(() => ({
-    requests: window.__companionTest.requests, draws: window.__companionTest.walking.draws,
-  }));
-  assert.equal(route.kind, 'walk');
-  assert.equal(route.guardCursor, true);
-  assert.deepEqual(requests, []);
-  assert.deepEqual(draws, [0, 0.01, 0, 0.35, 0.02, 0, 0.95]);
-  await publish({ busy: true });
-  await page.clock.runFor(96);
-  assert.equal(await page.evaluate((id) =>
-    window.__companionTest.walking.ended.some(({ routeId }) => routeId === id), route.routeId), true);
-  await page.evaluate(() => {
-    const app = window.__companionTest;
-    const rolls = [0, 0.8, 0.9];
-    Math.random = () => rolls.shift() ?? 0;
     const next = structuredClone(app.overlay);
-    next.walk.idle_activities = true;
-    next.walk.walk_auto = false;
-    next.walk.walk_weights = { idle: 20, activity: 35, walk: 45 };
+    Object.assign(next.walk, changes);
+    app.overlay = next;
     app.emit('companion://overlay', next);
+  }, changes);
+}
+
+async function chooseAtIdle(page, roll) {
+  const untilIdle = await page.evaluate((roll) => {
+    const { walking } = window.__companionTest;
+    walking.roll = roll;
+    return walking.idleDeadline - performance.now();
+  }, roll);
+  assert.ok(untilIdle >= 0, 'No quiet interval was scheduled.');
+  if (untilIdle > 100) await page.clock.fastForward(untilIdle - 100);
+  await page.clock.runFor(250);
+}
+
+const currentMotion = (page) => page.evaluate(() => {
+  const clip = document.querySelector('.avatar canvas')?.dataset;
+  const { walking } = window.__companionTest;
+  return { action: clip?.action, variant: clip?.variant, route: walking.begun[0], x: walking.origin.x };
+});
+
+async function advanceMotion(page, condition, budget = 2200) {
+  let value = await currentMotion(page);
+  for (let elapsed = 0; elapsed < budget && !condition(value); elapsed += 50) {
+    await page.clock.runFor(50);
+    // The animation clock advances independently of asset reads and decoding.
+    await sleep(10);
+    value = await currentMotion(page);
+  }
+  return value;
+}
+
+async function observeIdleMotion(page, condition) {
+  await chooseAtIdle(page, 0.99);
+  let value = await advanceMotion(page, condition);
+  const anotherInterval = await page.evaluate(() => window.__companionTest.walking.idleDeadline > performance.now());
+  if (!condition(value) && anotherInterval) {
+    // The renderer may finish preparing the neutral pose at the first idle tick.
+    await chooseAtIdle(page, 0.99);
+    value = await advanceMotion(page, condition);
+  }
+  return value;
+}
+
+test('R3 duplicate overlay state and position-only resize keep an autonomous route', { timeout: 30_000 }, async (t) => {
+  const { page, errors } = await idleFixture(t);
+  await publishInterest(page, { initiative: 'event', tone: 'balanced', walk_auto: true });
+  const started = await observeIdleMotion(page, ({ action, route }) => Boolean(route && action === 'walk'));
+  assert.ok(started.route, 'Autonomous route did not start.');
+  assert.equal(started.route.guardCursor, true);
+  assert.equal(started.action, 'walk');
+  await page.evaluate(() => {
+    const app = window.__companionTest;
+    for (let count = 0; count < 3; count++) app.emit('companion://overlay', structuredClone(app.overlay));
+    window.dispatchEvent(new Event('resize'));
   });
-  await page.clock.fastForward(60_000);
-  await page.clock.runFor(64);
-  assert.equal(await page.evaluate(() => document.querySelector('.avatar canvas')?.dataset.action), 'activity');
-  assert.equal(await page.evaluate(() => window.__companionTest.walking.begun.length), 1);
+  const moved = await advanceMotion(page, ({ x }) => x < started.x - 12);
+  assert.ok(moved.x < started.x - 12);
+  assert.equal(await page.evaluate(() => window.__companionTest.walking.ended.length), 0);
+  await page.clock.runFor(3800);
+  const { position, ...result } = await page.evaluate(() => {
+    const { walking, overlay, requests } = window.__companionTest;
+    return { position: walking.origin.x, started: walking.begun.length, ended: walking.ended.length,
+      home: overlay.walk.walk_home, requested: requests.length };
+  });
+  assert.ok(position < started.x);
+  assert.deepEqual(result, { started: 1, ended: 1, home: null, requested: 0 });
   assert.deepEqual(errors, []);
 });
 
-test('inspection looks towards a safe short route, settles to a book, and respects blocking', { timeout: 35_000 }, async (t) => {
-  const { page, errors } = await browserFixture(t, '/overlay.html', {
-    overlayWalk: true, controlledClock: true, modelAvailable: false,
-  });
-  await page.waitForFunction(() => window.__companionTest.overlayReady
-    && window.__companionTest.walking.rendered.some(({ mask }) => mask?.length));
-  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 100);
+test('R3 idle plans respect permissions and ignore legacy movement commands', { timeout: 30_000 }, async (t) => {
+  const { page, errors } = await idleFixture(t);
+  const initial = (await currentMotion(page)).x;
+  const assertResting = async () => {
+    const { action, route, x } = await currentMotion(page);
+    assert.deepEqual({ action, route, x }, { action: 'idle', route: undefined, x: initial });
+  };
+  await publishInterest(page, { initiative: 'event', tone: 'balanced', busy: true, walk_auto: true, idle_activities: true });
+  await page.clock.fastForward(60_000);
+  await assertResting();
+  await publishInterest(page, { busy: false });
   await page.evaluate(() => {
     const app = window.__companionTest;
-    Math.random = () => 0.99;
-    const next = structuredClone(app.overlay);
-    next.walk = { ...next.walk, walk_auto: true, idle_activities: true, initiative: 'rare',
-      tone: 'calm', walk_weights: { idle: 5, activity: 15, walk: 80 } };
-    app.emit('companion://overlay', next);
-    app.emit('companion://walk', { action: 'inspect' });
+    for (const action of ['walk', 'home', 'inspect', 'corner']) app.emit('companion://walk', { action });
   });
-  const action = () => page.evaluate(() => document.querySelector('.avatar canvas')?.dataset.action);
-  for (let elapsed = 0; elapsed < 600 && await action() !== 'look'; elapsed += 75) {
-    await page.clock.runFor(75);
-  }
-  const route = await walkAfterStormGlance(page);
-  assert.equal(route.guardCursor, true);
-  await page.clock.runFor(3950);
-  assert.equal(await action(), 'activity');
-  assert.equal(await page.evaluate(() => document.querySelector('.avatar canvas')?.dataset.variant), 'book');
+  await page.clock.runFor(250);
+  await assertResting();
+  await page.clock.fastForward(59_500);
+  await page.clock.runFor(350);
+  await assertResting();
+
+  const routeDrawn = await observeIdleMotion(page, ({ action, route }) => Boolean(route && action === 'walk'));
+  assert.ok(routeDrawn.route, 'Autonomous route did not start.');
+  await page.evaluate(() => { window.__companionTest.walking.roll = 0; });
+  await publishInterest(page, { walk_auto: false });
+  await page.clock.runFor(100);
+  const stopped = await currentMotion(page);
+  assert.equal(await page.evaluate((id) =>
+    window.__companionTest.walking.ended.some(({ routeId }) => routeId === id), routeDrawn.route.routeId), true);
+  assert.equal(stopped.action, 'idle');
+  await publishInterest(page, { walk_auto: true });
+  await page.clock.fastForward(59_500);
+  assert.equal(await page.evaluate(() => window.__companionTest.walking.begun.length), 1);
+  assert.equal((await currentMotion(page)).x, stopped.x);
+  assert.deepEqual(errors, []);
+});
+
+test('R3 autonomous glance precedes a short route and a book', { timeout: 30_000 }, async (t) => {
+  const { page, errors } = await idleFixture(t);
+  await publishInterest(page, { initiative: 'event', tone: 'calm', walk_auto: true, idle_activities: true });
+  const glance = await observeIdleMotion(page, ({ action }) => action === 'look');
+  assert.equal(glance.action, 'look');
+  assert.equal(glance.route, undefined);
+  const routeDrawn = await advanceMotion(page, ({ action, route }) => Boolean(route && action === 'walk'));
+  assert.ok(routeDrawn.route);
+  assert.equal(routeDrawn.route.guardCursor, true);
+  const interest = await advanceMotion(page, ({ action }) => action === 'activity', 4500);
+  assert.equal(interest.variant, 'book');
   const settled = await page.evaluate(() => {
     const app = window.__companionTest;
     return { position: app.walking.origin, home: app.overlay.walk.walk_home,
@@ -1370,17 +1356,9 @@ test('inspection looks towards a safe short route, settles to a book, and respec
   assert.equal(settled.ended, 1);
   assert.equal(settled.home, null);
   assert.equal(settled.requested, 0);
-  await page.evaluate(() => {
-    const app = window.__companionTest;
-    const blocked = structuredClone(app.overlay);
-    blocked.walk.busy = true;
-    blocked.walk.walk_auto = true;
-    blocked.walk.idle_activities = true;
-    app.emit('companion://overlay', blocked);
-    app.emit('companion://walk', { action: 'inspect' });
-  });
+  await publishInterest(page, { busy: true });
   await page.clock.runFor(200);
-  assert.equal(await action(), 'idle');
+  assert.equal((await currentMotion(page)).action, 'idle');
   assert.deepEqual(await page.evaluate(() => window.__companionTest.walking.origin), settled.position);
   assert.deepEqual(errors, []);
 });
@@ -1391,45 +1369,33 @@ test('W02 and W03 require native admission for the displayed full view before st
     ['yoruichi', 'full', ['yoruichi'], true],
     ['yoruichi', 'torso', ['yoruichi'], false],
   ]) {
-    const { page, errors } = await browserFixture(t, '/overlay.html', {
-      overlayWalk: true, controlledClock: true, overlayLook, overlayFraming, admittedLooks,
-    });
-    await page.waitForFunction(() => window.__companionTest.overlayReady
-      && window.__companionTest.walking.rendered.some(({ mask }) => mask?.length));
-    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 100);
-    await page.evaluate(() => window.__companionTest.emit('companion://walk', { action: 'walk' }));
-    await page.clock.runFor(450);
+    const { page, errors } = await idleFixture(t, { overlayLook, overlayFraming, admittedLooks });
+    await publishInterest(page, { initiative: 'event', tone: 'balanced', walk_auto: true });
+    if (allowed) await observeIdleMotion(page, ({ route }) => Boolean(route));
+    else {
+      await chooseAtIdle(page, 0.99);
+      await page.clock.runFor(1000);
+    }
     const begun = await page.evaluate(() => window.__companionTest.walking.begun);
-    assert.equal(begun.length, allowed ? 1 : 0, `${overlayLook}/${overlayFraming}/${admittedLooks.join(',')}`);
+    assert.equal(begun.length, allowed ? 1 : 0, [overlayLook, overlayFraming, admittedLooks].join('/'));
     assert.deepEqual(errors, []);
     await page.close();
   }
 });
 
-test('I05 and I06 inspection keeps a pinned or unapproved look in place', { timeout: 35_000 }, async (t) => {
-  for (const [overlayLook, pinned, variants] of [
-    ['storm', true, ['glove', 'book']],
-    ['yoruichi', false, ['hair', 'book']],
-    ['yoruichi_cat', false, ['groom', 'yarn']],
+test('I05 and I06 a pinned or unapproved look chooses an activity without moving', { timeout: 35_000 }, async (t) => {
+  for (const [overlayLook, pinned, variant] of [
+    ['storm', true, 'book'],
+    ['yoruichi', false, 'book'],
+    ['yoruichi_cat', false, 'yarn'],
   ]) {
-    const { page, errors } = await browserFixture(t, '/overlay.html', { overlayWalk: true, controlledClock: true, overlayLook });
-    await page.waitForFunction(() => window.__companionTest.overlayReady
-      && window.__companionTest.walking.rendered.some(({ mask }) => mask?.length));
-    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 100);
-    const origin = await page.evaluate((pinned) => {
-      const app = window.__companionTest;
-      Math.random = () => 0.99;
-      const scene = structuredClone(app.overlay);
-      Object.assign(scene.walk, { initiative: 'rare', walk_auto: true, walk_pinned: pinned,
-        idle_activities: true, walk_weights: { idle: 5, activity: 100, walk: 100 } });
-      app.emit('companion://overlay', scene);
-      app.emit('companion://walk', { action: 'inspect' });
-      return app.walking.origin;
-    }, pinned);
-    const currentActivity = () => page.evaluate(() => document.querySelector('.avatar canvas[data-action="activity"]')?.dataset.variant);
-    for (let elapsed = 0; elapsed < 2100 && !await currentActivity(); elapsed += 125) await page.clock.runFor(125);
-    assert.ok(variants.includes(await currentActivity()), overlayLook);
-    assert.deepEqual(await page.evaluate(() => window.__companionTest.walking.origin), origin);
+    const { page, errors } = await idleFixture(t, { overlayLook });
+    const origin = (await currentMotion(page)).x;
+    await publishInterest(page, { initiative: 'event', tone: 'balanced', walk_auto: true,
+      walk_pinned: pinned, idle_activities: true });
+    const interest = await observeIdleMotion(page, ({ action }) => action === 'activity');
+    assert.equal(interest.variant, variant, overlayLook);
+    assert.equal(interest.x, origin);
     assert.deepEqual(await page.evaluate(() => window.__companionTest.walking.begun), []);
     assert.deepEqual(errors, []);
     await page.close();
@@ -1988,5 +1954,146 @@ test('overlay attention paints the exact directed glance and revokes stale event
     // Test events bypass the native four-second cooldown. Wait out the renderer's contact cooldown.
     await page.waitForTimeout(clipDuration(directed) + 500);
   }
+  assert.deepEqual(errors, []);
+});
+
+test('R3 desktop settings ask for individual consent and pause existing choices', { timeout: 20_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { stormFocus: true, desktopInitiative: null });
+  await page.evaluate(() => window.__companionTest.emit('companion://surface', { kind: 'settings' }));
+  const settings = page.getByRole('region', { name: 'Рабочий стол', exact: true });
+  const initiative = settings.getByRole('switch', { name: 'Самостоятельность', exact: true });
+  const activity = settings.getByRole('switch', { name: 'Занятия на месте', exact: true });
+  const undecided = settings.getByRole('button', { name: 'Оставить выключенной', exact: true });
+  await undecided.waitFor();
+  assert.equal(await initiative.isChecked(), false);
+  assert.equal(await activity.isChecked(), false);
+  assert.equal(await page.getByRole('button', { name: /Осмотреться|Прогуляться|Стой|Домой|Вернуть в угол|Переместить/ }).count(), 0);
+  assert.equal(await settings.getByText('Привычки в покое', { exact: true }).count(), 0);
+
+  await activity.click();
+  await undecided.waitFor({ state: 'detached' });
+  assert.equal(await initiative.isChecked(), true);
+  assert.equal(await activity.isChecked(), true);
+  for (const name of ['Самостоятельные перемещения', 'Дремать в покое', 'Замечать курсор']) {
+    assert.equal(await settings.getByRole('switch', { name, exact: true }).isChecked(), false);
+  }
+  await initiative.click();
+  await settings.getByRole('switch', { name: 'Самостоятельность', exact: true, checked: false }).waitFor();
+  assert.equal(await activity.isChecked(), true);
+  await initiative.click();
+  await settings.getByRole('switch', { name: 'Самостоятельность', exact: true, checked: true }).waitFor();
+  assert.equal(await activity.isChecked(), true);
+  assert.deepEqual(errors, []);
+});
+
+async function openCompact(page, mode = 'desktop') {
+  await page.evaluate((next) => {
+    const app = window.__companionTest;
+    app.emit('companion://mode', { mode: next, interactive: next === 'desktop' });
+    app.emit('companion://surface', { kind: 'compose' });
+  }, mode);
+  const field = page.getByRole('textbox', { name: 'Вопрос', exact: true });
+  await field.waitFor();
+  return field;
+}
+
+test('R3 violet actions strip keeps the crossing grace period and asks without opening history', { timeout: 25_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { stormFocus: true });
+  const surface = (kind) => page.evaluate((kind) => window.__companionTest.emit('companion://surface', { kind }), kind);
+  await page.evaluate(() => window.__companionTest.emit('companion://mode', { mode: 'desktop', interactive: true }));
+  await surface('closed');
+  await surface('actions');
+  const strip = page.getByRole('group', { name: 'Разговор с героиней', exact: true });
+  const ask = strip.getByRole('button', { name: 'Спросить', exact: true });
+  await ask.waitFor();
+  assert.equal(await strip.evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(40, 35, 55)');
+  assert.equal(await strip.evaluate(node => node.getBoundingClientRect().height), 48);
+  assert.equal(await strip.getByRole('button', { name: 'Читать', exact: true }).count(), 0);
+  await page.clock.install();
+  await surface('dismiss_actions');
+  await page.clock.fastForward(400);
+  assert.equal(await ask.isVisible(), true);
+  await strip.dispatchEvent('pointerenter');
+  await page.clock.fastForward(650);
+  assert.equal(await ask.isVisible(), true);
+  await strip.dispatchEvent('pointerleave');
+  await page.clock.fastForward(650);
+  await ask.waitFor({ state: 'detached' });
+  await surface('actions');
+  await ask.click();
+  await page.getByRole('textbox', { name: 'Вопрос', exact: true }).waitFor();
+  await surface('hide_actions');
+  assert.equal(await page.locator('.near-avatar textarea').count(), 1);
+  assert.equal(await page.locator('.main-grid').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('R3 compact text question accepts IME and repeat safely, reads the answer and follows up in the same topic', { timeout: 25_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { stormFocus: true });
+  await enableCaptions(page);
+  const field = await openCompact(page);
+  assert.equal(await page.locator('.main-grid').count(), 0);
+  await field.fill('Что выбрать?');
+  await field.press('End');
+  await field.press('Shift+Enter');
+  await field.press('End');
+  await page.keyboard.insertText('Коротко, пожалуйста.');
+  await field.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  await field.dispatchEvent('keydown', { key: 'Enter', repeat: true });
+  assert.equal(await page.evaluate(() => window.__companionTest.requests.length), 0);
+  await field.press('Enter');
+  await field.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => window.__companionTest.overlay.reply_ready);
+  const first = await page.evaluate(() => window.__companionTest.requests[0]);
+  assert.deepEqual(first.images, []);
+  assert.equal(first.messages.at(-1).content, 'Что выбрать?\nКоротко, пожалуйста.');
+  assert.equal(await page.evaluate(() => window.__companionTest.captures.started.length), 0);
+  assert.equal(await page.locator('.main-grid').count(), 0);
+  await page.evaluate(() => window.__companionTest.emit('companion://surface', { kind: 'read' }));
+  await page.getByLabel('Полный ответ', { exact: true }).getByText('Защита +3, вес +2.').waitFor();
+  await page.getByRole('button', { name: 'Уточнить', exact: true }).click();
+  await field.fill('А что с весом?');
+  await field.press('Enter');
+  await page.waitForFunction(() => window.__companionTest.requests.length === 2);
+  const second = await page.evaluate(() => window.__companionTest.requests[1]);
+  assert.equal(second.thread_id, first.thread_id);
+  assert.deepEqual(second.messages.map(({ role }) => role), ['user', 'assistant', 'user']);
+  assert.equal(await page.locator('.main-grid').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('R3 closing, cancellation and repeated opening preserve the draft without holding the avatar', { timeout: 25_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { stormFocus: true });
+  const field = await openCompact(page, 'observe');
+  await field.fill('Ждать и отменить');
+  await field.press('Escape');
+  await field.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => !window.__companionTest.overlay.walk.speech_busy);
+  await page.evaluate(() => window.__companionTest.emit('companion://surface', { kind: 'compose' }));
+  await field.waitFor();
+  assert.equal(await field.inputValue(), 'Ждать и отменить');
+  await field.press('Enter');
+  await page.waitForFunction(() => window.__companionTest.overlay.question_busy);
+  await page.evaluate(() => window.__companionTest.emit('companion://surface', { kind: 'stop' }));
+  await page.waitForFunction(() => window.__companionTest.overlay.question_retry);
+  assert.equal(await page.evaluate(() => window.__companionTest.overlay.reply_ready), false);
+  await page.evaluate(() => window.__companionTest.emit('companion://surface', { kind: 'retry' }));
+  await field.waitFor();
+  assert.equal(await field.inputValue(), 'Ждать и отменить');
+  assert.equal(await page.evaluate(() => window.__companionTest.requests.length), 1);
+  assert.equal(await page.locator('.main-grid').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('R3 a local answer without an acceptance message remains readable without a model', { timeout: 25_000 }, async (t) => {
+  const { page, errors } = await browserFixture(t, '/', { stormFocus: true, modelAvailable: false });
+  const field = await openCompact(page);
+  await field.fill('вцфв');
+  await field.press('Enter');
+  await page.waitForFunction(() => window.__companionTest.overlay.reply_ready);
+  await page.evaluate(() => window.__companionTest.emit('companion://surface', { kind: 'read' }));
+  await page.getByText('Не разобрала. Можешь повторить?', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.__companionTest.requests[0].model), '');
+  assert.equal(await page.locator('.main-grid').count(), 0);
   assert.deepEqual(errors, []);
 });

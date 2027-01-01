@@ -5,7 +5,7 @@ import type { Diagnostics, Settings, Vision } from './types';
 const props = defineProps<{ settings: Settings; diagnostics?: Diagnostics; hasModel: boolean; vision: Vision }>();
 const emit = defineEmits<{
   close: []; scale: [number]; shortcut: [string]; refresh: []; quit: []; verify: [];
-  vision: ['supported' | 'unsupported']; move: ['up' | 'down' | 'left' | 'right'];
+  vision: ['supported' | 'unsupported'];
 }>();
 const combination = ref(props.settings.shortcut);
 const overlaySupport = {
@@ -30,11 +30,6 @@ watch(() => props.settings.shortcut, (value) => { combination.value = value; });
           && diagnostics.overlay.scale_limit + 0.005 < settings.overlay_scale" class="subtle" role="status">
           На текущем мониторе героиня помещается при масштабе {{ Math.round(diagnostics.overlay.scale_limit * 100) }}%.
         </p>
-        <div class="inline-controls">
-          <button v-for="(mark, direction) in { left: '←', up: '↑', down: '↓', right: '→' }" :key="direction" class="quiet" type="button"
-            :aria-label="`Переместить ${ { left: 'влево', up: 'вверх', down: 'вниз', right: 'вправо' }[direction] }`"
-            @click="emit('move', direction)">{{ mark }}</button>
-        </div>
       </section>
       <slot />
       <form class="settings-group" @submit.prevent="emit('shortcut', combination)">

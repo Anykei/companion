@@ -15,13 +15,13 @@
     "allow-update-settings", "allow-chat-start", "allow-chat-cancel",
     "allow-service-restart", "allow-desktop-diagnostics", "allow-set-window-mode",
     "allow-publish-overlay", "allow-publish-utterance", "allow-clear-utterance",
-    "allow-move-overlay", "allow-get-overlay-space", "allow-walk-overlay-action", "allow-capture-once",
+    "allow-desktop-surface", "allow-get-overlay-space", "allow-walk-overlay-action", "allow-capture-once",
     "allow-capture-sources", "allow-capture-crop", "allow-capture-cancel",
     "allow-game-session-status", "allow-game-session-sources", "allow-game-session-select",
     "allow-game-session-probe", "allow-game-session-start", "allow-game-session-configure",
     "allow-game-session-pause", "allow-game-session-stop",
     "allow-game-auto-catalog", "allow-game-auto-authorize", "allow-game-auto-start",
     "allow-game-auto-stop", "allow-game-auto-configure", "allow-game-auto-preview",
-    "allow-configure-shortcut", "allow-quit-app"
+    "allow-configure-shortcut", "allow-configure-question-shortcut", "allow-quit-app"
   ]
 }

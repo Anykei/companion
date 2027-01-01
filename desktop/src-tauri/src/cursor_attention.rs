@@ -175,6 +175,7 @@ fn authorized(app: &AppHandle, desktop: &Desktop, request: AttentionRequest) -> 
     }
     let state = desktop.window.lock().unwrap();
     state.mode.mode == Mode::Desktop && state.mode.interactive && state.overlay_ready
+        && !state.input_locked && !state.surface.kind.is_open()
         && state.mode.revision == request.revision && !state.walk.motion_active()
         && state.overlay.as_ref().is_some_and(|snapshot| {
             snapshot["animation"]["epoch"].as_u64().unwrap_or(0) == request.scene_epoch

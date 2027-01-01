@@ -19,7 +19,7 @@ use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
 };
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tokio_util::sync::CancellationToken;
 
 #[path = "capture.rs"]
@@ -32,6 +32,8 @@ mod edge_attachment;
 mod game_detector;
 #[path = "game_session.rs"]
 pub(crate) mod game_session;
+#[path = "surface.rs"]
+mod surface;
 #[path = "utterance.rs"]
 mod utterance;
 #[path = "walk.rs"]
@@ -65,9 +67,11 @@ struct WindowMode {
 #[derive(Default)]
 struct WindowState {
     mode: WindowMode,
+    surface: surface::Surface,
     overlay: Option<Value>,
     overlay_ready: bool,
     overlay_creation_failed: bool,
+    input_locked: bool,
     desktop_placed: bool,
     walk: walk::WalkState,
     edge: Option<edge_attachment::Lease>,
@@ -91,8 +95,10 @@ struct ShortcutStatus {
 struct Desktop {
     window: Mutex<WindowState>,
     reply_menu: Mutex<Option<MenuItem<tauri::Wry>>>,
+    question_menu: Mutex<Option<MenuItem<tauri::Wry>>>,
     utterance: Mutex<utterance::BubbleState>,
     shortcut: Mutex<ShortcutStatus>,
+    question_shortcut: Mutex<ShortcutStatus>,
     shortcut_update: tokio::sync::Mutex<()>,
     capture: capture::CaptureState,
     attention: cursor_attention::Attention,
@@ -124,6 +130,8 @@ pub struct Diagnostics {
     capture_detail: String,
     shortcut: Option<String>,
     shortcut_detail: String,
+    question_shortcut: Option<String>,
+    question_shortcut_detail: String,
     service_ready: bool,
     service_error: Option<String>,
 }
@@ -181,7 +189,7 @@ fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
             screen.connect_composited_changed(move |screen| {
                 let mode = handle.state::<Desktop>().window.lock().unwrap().mode.mode;
                 if matches!(mode, Mode::Observe | Mode::Desktop) && !screen.is_composited() {
-                    let _ = set_mode(&handle, mode, false);
+                    let _ = set_mode(&handle, mode);
                 }
             });
         }
@@ -310,6 +318,15 @@ mod observation_tests {
     use super::*;
 
     #[test]
+    fn question_shortcut_cannot_replace_the_mode_binding_or_capture_typing() {
+        assert!(!valid_question_key("Ctrl+Shift+Space"));
+        assert!(!valid_question_key("Shift+Ctrl+Space"));
+        assert!(!valid_question_key("A"));
+        assert!(!valid_question_key("Shift+Enter"));
+        assert!(valid_question_key("Ctrl+Alt+Q"));
+    }
+
+    #[test]
     fn overlay_size_keeps_proportions_and_clamps_to_the_work_area() {
         for requested in [0.5, 1.0, 1.5, 2.0] {
             assert_eq!(fit_overlay_scale(requested, 1920.0, 1080.0), requested);
@@ -374,9 +391,7 @@ fn show_panel(app: &AppHandle, main: &WebviewWindow) -> tauri::Result<()> {
     if let Some(overlay) = app.get_webview_window("overlay") {
         overlay.hide()?;
     }
-    main.show()?;
-    main.unminimize()?;
-    main.set_focus()
+    surface::hide(main)
 }
 
 fn show_observation(app: &AppHandle, main: &WebviewWindow) -> Result<(), &'static str> {
@@ -417,19 +432,21 @@ fn show_observation(app: &AppHandle, main: &WebviewWindow) -> Result<(), &'stati
     overlay
         .show()
         .map_err(|_| "Не удалось показать прозрачное окно героини.")?;
-    main.minimize()
-        .map_err(|_| "Не удалось свернуть основную панель.")?;
+    surface::hide(main).map_err(|_| "Не удалось скрыть служебное окно.")?;
     Ok(())
 }
 
-fn set_mode(app: &AppHandle, mode: Mode, restore: bool) -> Result<WindowMode, String> {
+fn set_mode(app: &AppHandle, mode: Mode) -> Result<WindowMode, String> {
     let state = app.state::<Desktop>();
+    if matches!(mode, Mode::Hidden | Mode::Observe) && !surface::recovery_available(app) {
+        return Err("Для возврата приложения нужен трей или назначенное сочетание.".into());
+    }
     if mode == Mode::Hidden {
         game_session::stop(app, None);
     } else if mode != Mode::Panel {
         game_session::discard_configuration(app);
     }
-    if !restore && !state.capture.is_running() && matches!(mode, Mode::Observe | Mode::Desktop) {
+    if !state.capture.is_running() && matches!(mode, Mode::Observe | Mode::Desktop) {
         let current = {
             let window = state.window.lock().unwrap();
             (window.mode.mode == mode && window.overlay_ready && !window.overlay_creation_failed
@@ -440,14 +457,13 @@ fn set_mode(app: &AppHandle, mode: Mode, restore: bool) -> Result<WindowMode, St
                 && platform::overlay_support(app).can_observe()
                 && (mode == Mode::Observe || platform::selective_overlay_input(app))
             {
+                surface::dismiss(app);
                 return Ok(current);
             }
         }
     }
     utterance::clear(app);
-    if !restore {
-        state.capture.invalidate();
-    }
+    state.capture.invalidate();
     let main = main_window(app)?;
     let revision = {
         let mut window = state.window.lock().unwrap();
@@ -489,11 +505,14 @@ fn set_mode(app: &AppHandle, mode: Mode, restore: bool) -> Result<WindowMode, St
                         }
                     }
                     next.interactive = true;
-                } else {
+                } else if surface::recovery_available(app) {
                     next.mode = Mode::Observe;
                     next.detail = Some(
                         "В этом сеансе доступно наблюдение. Нативный ввод по силуэту недоступен.",
                     );
+                } else {
+                    next.mode = Mode::Panel;
+                    show_panel(app, &main).map_err(|e| e.to_string())?;
                 }
                 Ok(())
             }
@@ -507,19 +526,20 @@ fn set_mode(app: &AppHandle, mode: Mode, restore: bool) -> Result<WindowMode, St
             if let Some(overlay) = app.get_webview_window("overlay") {
                 let _ = overlay.hide();
             }
-            main.minimize()
+            surface::hide(&main)
         }
     };
     result.map_err(|error| format!("Не удалось переключить окно ({error})."))?;
     state.window.lock().unwrap().mode = next;
     let _ = app.emit_to("main", MODE_EVENT, next);
     let _ = app.emit_to("overlay", MODE_EVENT, next);
+    surface::dismiss(app);
     Ok(next)
 }
 
 #[tauri::command]
 fn set_window_mode(app: AppHandle, mode: Mode) -> Result<WindowMode, String> {
-    set_mode(&app, mode, false)
+    set_mode(&app, mode)
 }
 
 #[tauri::command]
@@ -555,14 +575,16 @@ fn publish_overlay(app: AppHandle, window: WebviewWindow, mut state: Value) -> R
             matches!(
                 key.as_str(),
                 "avatar" | "name" | "scale" | "mood" | "animation" | "walk"
-            ) || key == "reply_ready"
+            ) || matches!(key.as_str(), "reply_ready" | "question_busy" | "question_retry" | "actions_suppressed")
         });
-        if payload.get("reply_ready").is_some_and(|value| !value.is_boolean()) {
-            payload.remove("reply_ready");
+        for key in ["reply_ready", "question_busy", "question_retry", "actions_suppressed"] {
+            if payload.get(key).is_some_and(|value| !value.is_boolean()) {
+                payload.remove(key);
+            }
         }
     }
     let desktop = app.state::<Desktop>();
-    let (view, clear_input, geometry_changed, resize, reply_changed) = {
+    let (view, clear_input, geometry_changed, resize, reply_changed, question_changed) = {
         let mut window = desktop.window.lock().unwrap();
         let WindowState {
             overlay,
@@ -581,9 +603,18 @@ fn publish_overlay(app: AppHandle, window: WebviewWindow, mut state: Value) -> R
         let reply_ready = state["reply_ready"] == true;
         let reply_changed = (overlay.as_ref().is_some_and(|view| view["reply_ready"] == true) != reply_ready)
             .then_some(reply_ready);
+        let question = surface::question_action(&state);
+        let question_changed = (overlay.as_ref().map(surface::question_action) != Some(question)).then_some(question.1);
+        if overlay.as_ref().is_some_and(|old| old["avatar"]["id"] != state["avatar"]["id"]) {
+            desktop.capture.invalidate();
+        }
         window.overlay = Some(state);
-        (snapshot(&window), clear_input, geometry_changed, resize, reply_changed)
+        (snapshot(&window), clear_input, geometry_changed, resize, reply_changed, question_changed)
     };
+    if let Some(title) = question_changed {
+        let item = desktop.question_menu.lock().unwrap().clone();
+        if let Some(item) = item { let _ = item.set_text(title); }
+    }
     if let Some(enabled) = reply_changed {
         let item = desktop.reply_menu.lock().unwrap().clone();
         if let Some(item) = item { let _ = item.set_enabled(enabled); }
@@ -626,54 +657,47 @@ fn refresh_overlay_revision(app: &AppHandle) {
 fn maintain_overlay(app: &AppHandle) {
     let desktop = app.state::<Desktop>();
     if desktop.capture.is_running() { return; }
-    let requested = {
+    let (mode, requested) = {
         let window = desktop.window.lock().unwrap();
         if !matches!(window.mode.mode, Mode::Observe | Mode::Desktop) {
             return;
         }
-        requested_overlay_scale(window.overlay.as_ref())
+        (window.mode.mode, requested_overlay_scale(window.overlay.as_ref()))
     };
+    if mode == Mode::Desktop {
+        let locked = !walk::input_available();
+        let changed = {
+            let mut state = desktop.window.lock().unwrap();
+            if state.input_locked != locked {
+                state.input_locked = locked;
+                state.walk.invalidate();
+                true
+            } else {
+                false
+            }
+        };
+        // A fresh revision drops all old pointer leases and restarts the
+        // existing idle interval after unlock, without another polling loop.
+        if changed {
+            if locked { surface::clear_actions(app); }
+            refresh_overlay_revision(app);
+        }
+        if locked { return; }
+    }
     if let Ok(overlay) = overlay_window(app) {
         let _ = resize_overlay(&overlay, requested);
     }
     if walk::refresh_display(app) {
         refresh_overlay_revision(app);
+        let surface = desktop.window.lock().unwrap().surface;
+        if surface.kind == surface::Kind::Actions {
+            surface::clear_actions(app);
+        } else if surface.kind.is_open() {
+            if let Ok(main) = main_window(app) {
+                let _ = surface::layout(app, &main, surface);
+            }
+        }
     }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Direction {
-    Left,
-    Right,
-    Up,
-    Down,
-}
-
-#[tauri::command]
-fn move_overlay(app: AppHandle, direction: Direction, step: i32) -> Result<(), String> {
-    if platform::wayland() {
-        return Err("В этой среде положение компактного окна назначает рабочий стол.".into());
-    }
-    let window = overlay_window(&app)?;
-    app.state::<Desktop>()
-        .window
-        .lock()
-        .unwrap()
-        .walk
-        .invalidate();
-    let current = window.outer_position().map_err(|error| error.to_string())?;
-    let factor = window.scale_factor().unwrap_or(1.0);
-    let step = (f64::from(step.clamp(1, 200)) * factor).round() as i32;
-    let next = match direction {
-        Direction::Left => PhysicalPosition::new(current.x.saturating_sub(step), current.y),
-        Direction::Right => PhysicalPosition::new(current.x.saturating_add(step), current.y),
-        Direction::Up => PhysicalPosition::new(current.x, current.y.saturating_sub(step)),
-        Direction::Down => PhysicalPosition::new(current.x, current.y.saturating_add(step)),
-    };
-    keep_on_monitor(&window, Some(next));
-    refresh_overlay_revision(&app);
-    Ok(())
 }
 
 #[tauri::command]
@@ -690,6 +714,7 @@ async fn desktop_diagnostics(app: AppHandle) -> Diagnostics {
         )
     };
     let shortcut = desktop.shortcut.lock().unwrap().clone();
+    let question_shortcut = desktop.question_shortcut.lock().unwrap().clone();
     #[cfg(target_os = "linux")]
     let shortcut = if let Some(portal) = desktop.portal_shortcut.lock().unwrap().as_ref() {
         let assigned = portal.assignment();
@@ -744,6 +769,8 @@ async fn desktop_diagnostics(app: AppHandle) -> Diagnostics {
         capture_detail: info.detail,
         shortcut: shortcut.assigned,
         shortcut_detail: shortcut.detail,
+        question_shortcut: question_shortcut.assigned,
+        question_shortcut_detail: question_shortcut.detail,
         service_ready: service_error.is_none(),
         service_error,
     }
@@ -800,45 +827,7 @@ async fn apply_shortcut(app: &AppHandle, shortcut: Option<String>, prompt: bool)
         *desktop.shortcut.lock().unwrap() = status;
         return;
     }
-    let previous = desktop.shortcut.lock().unwrap().assigned.clone();
-    if previous != shortcut {
-        let handle = app.clone();
-        let applied = tokio::task::spawn_blocking(move || {
-            let manager = handle.global_shortcut();
-            if let Some(proposed) = shortcut.as_deref() {
-                manager
-                    .register(proposed)
-                    .map_err(|_| "Сочетание некорректно, занято или недоступно.")?;
-            }
-            if let Some(old) = previous.as_deref() {
-                if manager.unregister(old).is_err() {
-                    if let Some(proposed) = shortcut.as_deref() {
-                        let _ = manager.unregister(proposed);
-                    }
-                    return Err("Не удалось освободить прежнее сочетание.".into());
-                }
-            }
-            Ok(shortcut)
-        })
-        .await
-        .unwrap_or_else(|_| Err("Системная регистрация сочетания недоступна.".into()));
-        match applied {
-            Ok(assigned) => {
-                let detail = if assigned.is_some() {
-                    "Глобальное сочетание назначено."
-                } else {
-                    "Глобальное сочетание выключено."
-                };
-                *desktop.shortcut.lock().unwrap() = ShortcutStatus {
-                    assigned,
-                    detail: detail.into(),
-                };
-            }
-            Err(error) => {
-                desktop.shortcut.lock().unwrap().detail = error;
-            }
-        }
-    }
+    register_shortcut(app, &desktop.shortcut, &desktop.question_shortcut, shortcut).await;
     #[cfg(not(target_os = "linux"))]
     let _ = prompt;
 }
@@ -846,6 +835,100 @@ async fn apply_shortcut(app: &AppHandle, shortcut: Option<String>, prompt: bool)
 #[tauri::command]
 async fn configure_shortcut(app: AppHandle, shortcut: Option<String>) -> Diagnostics {
     apply_shortcut(&app, shortcut, true).await;
+    desktop_diagnostics(app).await
+}
+
+// Register the replacement before releasing the old binding. Both entry points
+// hold shortcut_update, so a failed reassignment never steals the other action.
+async fn register_shortcut(
+    app: &AppHandle,
+    slot: &Mutex<ShortcutStatus>,
+    other: &Mutex<ShortcutStatus>,
+    shortcut: Option<String>,
+) -> bool {
+    let previous = slot.lock().unwrap().assigned.clone();
+    let occupied = other.lock().unwrap().assigned.clone();
+    let handle = app.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let manager = handle.global_shortcut();
+        let proposed = shortcut.as_deref().map(str::parse::<Shortcut>).transpose()
+            .map_err(|_| "Некорректное сочетание клавиш.")?;
+        let old = previous.as_deref().and_then(|s| s.parse::<Shortcut>().ok());
+        if proposed != old {
+            if let Some(key) = proposed {
+                if occupied.as_deref().and_then(|s| s.parse::<Shortcut>().ok()) == Some(key) {
+                    return Err("Сочетание уже занято другой командой.");
+                }
+                manager.register(key).map_err(|_| "Сочетание некорректно, занято или недоступно.")?;
+            }
+            if let Some(key) = old {
+                if manager.unregister(key).is_err() {
+                    if let Some(key) = proposed { let _ = manager.unregister(key); }
+                    return Err("Не удалось освободить прежнее сочетание.");
+                }
+            }
+        }
+        Ok(shortcut)
+    }).await.unwrap_or_else(|_| Err("Системная регистрация сочетания недоступна."));
+    let mut status = slot.lock().unwrap();
+    match result {
+        Ok(assigned) => {
+            status.detail = if assigned.is_some() {
+                "Глобальное сочетание назначено."
+            } else {
+                "Глобальное сочетание выключено."
+            }.into();
+            status.assigned = assigned;
+            true
+        }
+        Err(error) => {
+            status.detail = error.into();
+            false
+        }
+    }
+}
+
+fn question_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    std::env::var_os("COMPANION_DATA_DIR").filter(|p| !p.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| app.path().app_config_dir().ok())
+        .map(|dir| dir.join("question-shortcut.txt"))
+}
+
+fn valid_question_key(text: &str) -> bool {
+    text.len() <= 100 && text.parse::<Shortcut>().is_ok_and(|key| {
+        key.mods.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER)
+            && Some(key) != "Ctrl+Shift+Space".parse::<Shortcut>().ok()
+    })
+}
+
+async fn apply_question_shortcut(app: &AppHandle, shortcut: Option<String>, save: bool) {
+    let desktop = app.state::<Desktop>();
+    let _update = desktop.shortcut_update.lock().await;
+    let slot = &desktop.question_shortcut;
+    let shortcut = shortcut.filter(|s| !s.trim().is_empty());
+    if platform::wayland() {
+        slot.lock().unwrap().detail = "Для вопроса используй системное меню.".into();
+        return;
+    }
+    if shortcut.as_deref().is_some_and(|text| !valid_question_key(text)) {
+        slot.lock().unwrap().detail = "Нужно свободное сочетание с Ctrl, Alt или системной клавишей. Ctrl+Shift+Space зарезервировано.".into();
+        return;
+    }
+    if register_shortcut(app, slot, &desktop.shortcut, shortcut.clone()).await && save {
+        let saved = question_path(app).is_some_and(|path| {
+            path.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+                && std::fs::write(path, shortcut.unwrap_or_default()).is_ok()
+        });
+        if !saved {
+            slot.lock().unwrap().detail = "Изменение действует до перезапуска. Не удалось сохранить сочетание.".into();
+        }
+    }
+}
+
+#[tauri::command]
+async fn configure_question_shortcut(app: AppHandle, shortcut: Option<String>) -> Diagnostics {
+    apply_question_shortcut(&app, shortcut, true).await;
     desktop_diagnostics(app).await
 }
 
@@ -858,30 +941,27 @@ fn toggle_from_system(app: &AppHandle) {
         } else {
             Mode::Panel
         };
-        let _ = set_mode(&handle, next, false);
+        let _ = set_mode(&handle, next);
     });
 }
 
 fn menu_action(app: &AppHandle, id: &str) {
-    if utterance::menu_action(app, id) || game_session::menu_action(app, id) {
+    if game_session::menu_action(app, id) {
         return;
     }
-    let action = match id {
-        "walk-run" => Some(walk::Action::Walk),
-        "walk-inspect" => Some(walk::Action::Inspect),
-        "walk-stop" => Some(walk::Action::Stop),
-        "walk-home" => Some(walk::Action::Home),
-        "walk-pin" => Some(walk::Action::Pin),
-        "walk-auto" => Some(walk::Action::Auto),
-        "walk-corner" => Some(walk::Action::Corner),
-        _ => None,
-    };
-    if let Some(action) = action {
-        let _ = walk::dispatch(app, action);
-        return;
+    match id {
+        "question" => {
+            let desktop = app.state::<Desktop>();
+            let kind = desktop.window.lock().unwrap().overlay.as_ref()
+                .map_or("compose", |view| surface::question_action(view).0);
+            surface::request(app, kind);
+            return;
+        }
+        "compose" | "settings" | "stop" => return surface::request(app, id),
+        "read" if utterance::reply_ready(app) => return surface::request(app, "read"),
+        _ => {}
     }
     let mode = match id {
-        "panel" => Mode::Panel,
         "observe" => Mode::Observe,
         "desktop" => Mode::Desktop,
         "hide" => Mode::Hidden,
@@ -891,26 +971,19 @@ fn menu_action(app: &AppHandle, id: &str) {
         }
         _ => return,
     };
-    let _ = set_mode(app, mode, false);
+    let _ = set_mode(app, mode);
 }
 
 fn install_menu(app: &AppHandle) -> tauri::Result<()> {
     let command = |id, title| MenuItem::with_id(app, id, title, true, None::<&str>);
-    let panel = command("panel", "Открыть панель")?;
-    let observe = command("observe", "Компактный режим")?;
+    let question = command("question", "Спросить")?;
+    let reply = MenuItem::with_id(app, "read", "Читать ответ", false, None::<&str>)?;
+    let settings = command("settings", "Настройки")?;
+    let observe = command("observe", "Наблюдение")?;
     let desktop = command("desktop", "Рабочий стол")?;
     let hide = command("hide", "Скрыть героиню")?;
     let quit = MenuItem::with_id(app, "quit", "Выйти", true, Some("CmdOrCtrl+Q"))?;
-    let speech_commands = utterance::MENU
-        .into_iter()
-        .map(|(id, title)| command(id, title))
-        .collect::<Result<Vec<_>, _>>()?;
-    let reply = MenuItem::with_id(app, "open-reply", "Ответ готов", false, None::<&str>)?;
-    let tray_menu = Menu::with_items(app, &[&panel, &desktop, &observe, &hide])?;
-    for item in &speech_commands {
-        tray_menu.append(item)?;
-    }
-    tray_menu.append(&reply)?;
+    let tray_menu = Menu::with_items(app, &[&question, &reply, &settings, &desktop, &observe, &hide])?;
     game_session::configure_tray(app, &tray_menu)?;
     tray_menu.append(&quit)?;
     #[cfg(target_os = "macos")]
@@ -920,12 +993,8 @@ fn install_menu(app: &AppHandle) -> tauri::Result<()> {
             app,
             "Companion Lab",
             true,
-            &[&panel, &desktop, &observe, &hide],
+            &[&question, &reply, &settings, &desktop, &observe, &hide],
         )?;
-        for item in &speech_commands {
-            application.append(item)?;
-        }
-        application.append(&reply)?;
         application.append(&quit)?;
         let undo = PredefinedMenuItem::undo(app, None)?;
         let redo = PredefinedMenuItem::redo(app, None)?;
@@ -941,8 +1010,7 @@ fn install_menu(app: &AppHandle) -> tauri::Result<()> {
         )?;
         app.set_menu(Menu::with_items(app, &[&application, &edit])?)?;
     }
-    #[cfg(not(target_os = "macos"))]
-    app.set_menu(tray_menu.clone())?;
+    *app.state::<Desktop>().question_menu.lock().unwrap() = Some(question);
     *app.state::<Desktop>().reply_menu.lock().unwrap() = Some(reply);
     app.on_menu_event(|app, event| menu_action(app, event.id().as_ref()));
     if let Some(icon) = app.default_window_icon().cloned() {
@@ -1064,6 +1132,8 @@ async fn start(app: AppHandle) {
             apply_shortcut(&app, configured, false).await;
         }
     }
+    let question = question_path(&app).and_then(|path| std::fs::read_to_string(path).ok());
+    apply_question_shortcut(&app, question, false).await;
     let _ = app.emit_to("main", SERVICE_EVENT, result.err());
 }
 
@@ -1075,15 +1145,22 @@ pub fn run() {
     let can_register_instance = true;
     if can_register_instance {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            let _ = set_mode(app, Mode::Panel, false);
+            surface::reopen(app);
         }));
     }
     if !platform::wayland() {
         builder = builder.plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _, event| {
+                .with_handler(|app, key, event| {
                     if event.state() == ShortcutState::Pressed {
-                        toggle_from_system(app);
+                        let question = app.state::<Desktop>().question_shortcut.lock().unwrap()
+                            .assigned.as_deref().and_then(|s| s.parse::<Shortcut>().ok());
+                        if question.as_ref() == Some(key) {
+                            let handle = app.clone();
+                            let _ = app.run_on_main_thread(move || surface::request(&handle, "compose"));
+                        } else {
+                            toggle_from_system(app);
+                        }
                     }
                 })
                 .build(),
@@ -1137,7 +1214,7 @@ pub fn run() {
             edge_attachment::attach_overlay_edge,
             edge_attachment::present_overlay_edge,
             edge_attachment::detach_overlay_edge,
-            move_overlay,
+            surface::desktop_surface,
             walk::get_overlay_space,
             walk::begin_overlay_motion,
             walk::present_overlay_frame,
@@ -1145,6 +1222,7 @@ pub fn run() {
             walk::restore_overlay_home,
             walk::walk_overlay_action,
             walk::walk_overlay_menu,
+            walk::walk_overlay_actions,
             walk::walk_overlay_profile,
             capture::capture_once,
             capture::capture_sources,
@@ -1165,6 +1243,7 @@ pub fn run() {
             game_session::auto::game_auto_configure,
             game_session::auto::game_auto_preview,
             configure_shortcut,
+            configure_question_shortcut,
             quit_app
         ])
         .setup(|app| {
@@ -1181,7 +1260,6 @@ pub fn run() {
             if let Err(error) = utterance::create(app.handle()) {
                 eprintln!("Companion Lab: utterance: {error}");
             }
-            main_window(app.handle())?.show()?;
             tauri::async_runtime::spawn(start(app.handle().clone()));
             tauri::async_runtime::spawn(cursor_attention::run(app.handle().clone()));
             tauri::async_runtime::spawn(edge_attachment::run(app.handle().clone()));
@@ -1208,7 +1286,7 @@ pub fn run() {
             if window.label() == "overlay" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    let _ = set_mode(window.app_handle(), Mode::Panel, false);
+                    let _ = set_mode(window.app_handle(), Mode::Panel);
                 }
                 if matches!(event, WindowEvent::Moved(_)) {
                     let app = window.app_handle().clone();
@@ -1222,20 +1300,9 @@ pub fn run() {
                     utterance::clear(window.app_handle());
                 }
             } else if window.label() == "main" {
-                match event {
-                    WindowEvent::CloseRequested { api, .. } => {
-                        api.prevent_close();
-                        window.app_handle().exit(0);
-                    }
-                    WindowEvent::Focused(true) => {
-                        let app = window.app_handle();
-                        let desktop = app.state::<Desktop>();
-                        let mode = desktop.window.lock().unwrap().mode.mode;
-                        if mode != Mode::Panel && !desktop.capture.is_running() {
-                            let _ = set_mode(app, Mode::Panel, false);
-                        }
-                    }
-                    _ => {}
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    surface::dismiss(window.app_handle());
                 }
             }
         })
@@ -1289,7 +1356,7 @@ pub fn run() {
         }
         #[cfg(target_os = "macos")]
         if let RunEvent::Reopen { .. } = event {
-            let _ = set_mode(handle, Mode::Panel, false);
+            surface::reopen(handle);
         }
     });
 }

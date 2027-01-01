@@ -25,7 +25,6 @@ export async function verifyDesktopEdge({ panel, python, fixtures, root, appProc
   await setMotionPreference(panel, 'no-preference');
   const testAttention = process.env.COMPANION_TEST_EDGE_ATTENTION === '1';
   if (testAttention) {
-    await button(panel, '.topbar button', 'Настройки');
     await until('cursor attention setting', () => panel.js(`(() => {
       const label = [...document.querySelectorAll('label')].find(item => item.textContent.trim() === 'Замечать курсор');
       const checkbox = label?.querySelector('input');

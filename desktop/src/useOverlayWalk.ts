@@ -10,12 +10,12 @@ import type { FrameDrawing, Silhouette } from './silhouette';
 import { windowPoint } from './silhouette';
 import { useOverlayEdge } from './useOverlayEdge';
 import type { Mode, OverlayFrame, OverlaySpace, OverlayState, ScreenPoint, WalkAction } from './types';
-import { chooseDesktopInterest, idleActivities, idleDelay, pickIdleActivity, planWalk, routeClearAhead, sampleWalk, usesNativeSupportLine, walkingSeries } from './walk-plan';
-import type { IdleActivity, InterestWalk, WalkOptions, WalkPoint, WalkRoute } from './walk-plan';
+import { chooseDesktopInterest, idleActivities, idleDelay, planWalk, routeClearAhead, sampleWalk, usesNativeSupportLine, walkingSeries } from './walk-plan';
+import type { IdleActivity, InterestPlan, WalkOptions, WalkPoint, WalkRoute } from './walk-plan';
 
 type WalkLease = {
   route: WalkRoute; sceneEpoch: number; space: OverlaySpace; dx: number; y: number;
-  lastSample: number; automatic: boolean; pursue: boolean;
+  lastSample: number; plan: LocalPlan; history: InterestHistory; places: InterestPlaces;
 };
 type DragLease = { routeId: string; epoch: number; sceneEpoch: number; origin: ScreenPoint; space: OverlaySpace };
 type PointerHit = { zone: string | null; canvas: Silhouette };
@@ -36,12 +36,22 @@ type Grip = {
   dragging?: Promise<void>;
   motion?: DragLease;
 };
-type Activity = { clips: AtelierClip[]; start: number; initiative?: boolean; finished?: () => void };
-type WalkCommand = 'walk' | 'home' | 'inspect';
+type Activity = { clips: AtelierClip[]; start: number; initiative?: boolean; shown?: () => void; finished?: () => void };
+type LocalPlan = {
+  summary: InterestPlan;
+  activity?: IdleActivity;
+  route?: WalkRoute;
+};
+type InterestHistory = { recent: (string | null)[]; lastMoved: boolean };
+type InterestPlaces = {
+  geometry: string; visited: (string | null)[]; explored: Set<string>; favorite?: string;
+};
+type InterestMemory = { history: InterestHistory; places?: InterestPlaces };
 type FramePacket = { frame: OverlayFrame; visible: Silhouette['mask']; edge?: Silhouette;
   accepted?: () => void; settled?: (accepted: boolean) => void };
 export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<Mode>, visible: Ref<boolean>,
-  revision?: Ref<number | undefined>, prepareReaction?: (clip: AtelierClip) => Promise<boolean>) {
+  revision?: Ref<number | undefined>, prepareReaction?: (clip: AtelierClip) => Promise<boolean>,
+  conversationBusy?: Ref<boolean>, now = sceneNow, random = Math.random) {
   const localAnimation = shallowRef<AnimationFrame>();
   const currentView = shallowRef<AtelierView>();
   const attentionBlocked = shallowRef(true);
@@ -61,8 +71,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   let preparingContact: object | undefined;
   let contactUntil = -Infinity;
   let activity: Activity | undefined;
-  let previousIdle: 'rest' | 'activity' | 'walk' = 'rest';
-  let previousActivity: string | undefined;
+  const memories = new Map<string, InterestMemory>();
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let reactionTimer: ReturnType<typeof setTimeout> | undefined;
   let polling: ReturnType<typeof setInterval> | undefined;
@@ -76,13 +85,10 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   let restoring: string | undefined;
   let failedRestore: { key: string; attempts: number } | undefined;
   let restoreRetry: ReturnType<typeof setTimeout> | undefined;
-  const firstAnchor = new Map<string, ScreenPoint>();
   let menuOpen = false;
-  let menuSelection: WalkCommand | undefined;
   let lastSentMask: Silhouette['mask'] | undefined;
   let lastSentEpoch: number | undefined;
   let lastSentBase: ScreenPoint | undefined;
-  let earlyCommand: { command: WalkCommand; expires: number } | undefined;
   let viewport = { width: window.innerWidth, height: window.innerHeight, ratio: window.devicePixelRatio };
 
   const sceneEpoch = () => state.value?.animation?.epoch ?? 0;
@@ -90,20 +96,30 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     state.value?.avatar.id, state.value?.avatar.look, state.value?.avatar.framing, state.value?.scale]);
   const inOverlay = () => visible.value && (mode.value === 'desktop' || mode.value === 'observe');
   const inDesktop = () => mode.value === 'desktop' && visible.value;
-  const canAct = () => inDesktop() && !menuOpen && state.value?.walk && !state.value.walk.busy && !state.value.walk.reduced;
+  const busy = () => Boolean(conversationBusy?.value || state.value?.walk?.busy || state.value?.walk?.speech_busy);
+  const canAct = () => inDesktop() && !menuOpen && state.value?.walk && !busy() && !state.value.walk.reduced;
   const canWalkSettings = () => canAct() && !edge.active.value && !state.value?.walk?.walk_pinned && !state.value?.walk?.quiet
     && state.value?.avatar.id === 'yoruichi' && state.value.avatar.framing === 'full';
-  const canWalk = () => Boolean(canWalkSettings() && state.value?.avatar.look
+  const canWalk = () => Boolean(canInitiate() && canWalkSettings() && state.value?.walk?.walk_auto && state.value?.avatar.look
     && room?.walk_admitted_looks?.includes(state.value.avatar.look));
-  const canInitiate = () => canAct() && state.value?.walk?.initiative !== 'off' && !state.value?.walk?.quiet;
+  const canInitiate = () => {
+    const settings = state.value?.walk;
+    return Boolean(canAct() && settings && settings.initiative && settings.initiative !== 'off'
+      && !settings.quiet && settings.mood !== 'focus' && settings.mood !== 'low');
+  };
   const neutral = () => {
     const clip = silhouette?.frame.clip;
     return Boolean(silhouette?.mask.length && (!clip
       || clip.action === 'idle' && clip.from === 'neutral' && clip.to === 'neutral'));
   };
-  const readyForInterest = () => Boolean(canInitiate() && room?.interactive && neutral() && !grip && !route && !starting
-    && !activity && !localAnimation.value && !preparingContact && !edge.active.value);
-  const canAttendEdge = () => canInitiate() && edge.seated.value && !edge.glancing.value && !grip;
+  const atRest = () => !grip && !route && !starting
+    && !activity && !localAnimation.value && !preparingContact;
+  const readyForInterest = () => Boolean(canInitiate() && room?.interactive && neutral() && atRest()
+    && state.value?.avatar.framing === 'full' && !edge.active.value);
+  const canAttend = () => Boolean(canAct() && state.value?.walk?.attention && !state.value.walk.quiet
+    && room?.interactive && neutral() && atRest() && !edge.active.value);
+  const canAttendEdge = () => Boolean(canAct() && state.value?.walk?.attention && !state.value.walk.quiet
+    && edge.seated.value && !edge.glancing.value && !grip);
   const idleAllowed = () => {
     const settings = state.value?.walk;
     return settings && (settings.walk_auto || settings.idle_activities || settings.idle_sleep);
@@ -113,7 +129,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     console.warn('Прогулка Йоруичи:', errorText(error));
   }
 
-  function noticeAvailability() { attentionBlocked.value = !readyForInterest() && !canAttendEdge(); }
+  function noticeAvailability() { attentionBlocked.value = !canAttend() && !canAttendEdge(); }
 
   function cancelLocalContact() {
     preparingContact = undefined;
@@ -149,8 +165,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   function suspend() {
     void edge.cancel();
     generation++;
-    earlyCommand = undefined;
-    menuSelection = undefined;
+    starting = false;
     clearTimeout(idleTimer);
     stopLease();
     activity = undefined;
@@ -169,12 +184,13 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     noticeAvailability();
     if (!canInitiate() || !idleAllowed() || grip || route || starting || activity || localAnimation.value
         || preparingContact || edge.active.value) return;
-    const delay = idleDelay(Math.random);
-    const deadline = sceneNow() + delay;
+    const delay = idleDelay(random);
+    const deadline = now() + delay;
     idleTimer = setTimeout(async () => {
-      if (sceneNow() - deadline > 1000) { idle(); return; }
+      if (now() - deadline > 1000) { idle(); return; }
       if (!readyForInterest() || !idleAllowed()) { idle(); return; }
-      await inspect(false);
+      if (state.value?.walk?.initiative === 'rare' && random() < 0.5) { idle(); return; }
+      await inspect();
     }, delay);
   }
 
@@ -204,14 +220,14 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   const sceneGeometry = [mode, visible, sceneEpoch, () => state.value?.avatar.id,
     () => state.value?.avatar.look, () => state.value?.avatar.framing, () => state.value?.scale];
   watch(revision ? [...sceneGeometry, revision] : sceneGeometry, resetTransport, { flush: 'sync' });
-  watch([() => state.value?.walk?.busy, () => state.value?.walk?.reduced, () => state.value?.walk?.quiet,
+  watch([busy, () => state.value?.walk?.reduced, () => state.value?.walk?.quiet,
     () => state.value?.walk?.walk_pinned, () => state.value?.walk?.walk_auto, () => state.value?.walk?.overlay_drag,
-    () => state.value?.walk?.idle_activities, () => state.value?.walk?.idle_sleep, () => state.value?.walk?.initiative],
+    () => state.value?.walk?.idle_activities, () => state.value?.walk?.idle_sleep, () => state.value?.walk?.initiative,
+    () => state.value?.walk?.tone, () => state.value?.walk?.mood, () => state.value?.walk?.attention,
+    () => JSON.stringify(state.value?.walk?.walk_obstacles), () => JSON.stringify(state.value?.walk?.walk_weights)],
   () => {
     if (!canAct() && !grip) stop();
-    else if (route?.automatic && (!canWalk() || !state.value?.walk?.walk_auto)
-        || activity?.initiative && (!canInitiate() || !idleAllowed()) || starting && !canInitiate()) suspend();
-    else if (route && !canWalk()) stopLease();
+    else if (route || activity?.initiative || starting) suspend();
     if (grip && !state.value?.walk?.overlay_drag && grip.trace.intent() === 'drag') cancelGrip();
     idle();
   }, { flush: 'sync' });
@@ -268,14 +284,14 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     if (!entered) return;
     void getRoom();
     polling = setInterval(async () => {
-      if (!route && room?.interactive) return;
+      if (!route && (room?.interactive || busy())) return;
       const active = route;
       const current = await getRoom();
       if (active && route === active && (
         !current?.interactive || current.epoch !== active.space.epoch || current.monitor !== active.space.monitor
         || !routeClearAhead(active.route, sceneNow(), current.work,
           state.value?.walk?.walk_obstacles.filter(({ monitor }) => monitor === current.monitor),
-          active.automatic && current.cursor ? [current.cursor.x, current.cursor.y] : undefined)
+          current.cursor ? [current.cursor.x, current.cursor.y] : undefined)
       )) {
         stopLease();
         idle();
@@ -306,7 +322,6 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     if (!id || !matchesViewport(context) || grip || route || starting || restoring || restoreRetry !== undefined) return;
     const slot = `${id}/${context.monitor}`;
     const baseOffset = windowPoint(shown.layout, shown.placementBase ?? shown.base);
-    if (!firstAnchor.has(slot)) firstAnchor.set(slot, { x: context.origin.x + baseOffset.x, y: context.origin.y + baseOffset.y });
     const pinned = source.walk?.walk_pinned;
     const home = pinned ? source.walk?.pinned_anchor ?? source.walk?.walk_home : source.walk?.walk_home;
     if (!home || (!pinned && (!inDesktop() || homed.has(slot)))
@@ -340,43 +355,40 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     }
   }
 
-  function surroundings(context: OverlaySpace, shown: Silhouette, view: AtelierView, automatic: boolean) {
-    const stored = state.value?.walk?.walk_home;
-    const home = stored?.monitor === context.monitor ? stored
-      : firstAnchor.get(`${state.value?.avatar.id}/${context.monitor}`);
+  function surroundings(context: OverlaySpace, shown: Silhouette, view: AtelierView): WalkOptions {
     const { x, scale, width } = shown.layout;
     const base = windowPoint(shown.layout, shown.placementBase ?? shown.base);
     const right = Math.max(0, context.size.width - x - width * scale);
     const area = { ...context.work, x: context.work.x + x, width: context.work.width - x - right };
     const start: WalkPoint = [context.origin.x + base.x, context.origin.y + base.y];
-    const cursor: WalkPoint | undefined = automatic && context.cursor ? [context.cursor.x, context.cursor.y] : undefined;
+    const cursor: WalkPoint | undefined = context.cursor ? [context.cursor.x, context.cursor.y] : undefined;
     const obstacles = state.value?.walk?.walk_obstacles.filter(({ monitor }) => monitor === context.monitor) ?? [];
     const walkingView = state.value?.avatar.look === 'storm' && context.walk_sources?.storm === 'legacy_x11'
       ? { ...view, clips: legacyStormClips ?? [] } : view;
-    const paths: WalkOptions = { series: walkingSeries(walkingView).filter(usesNativeSupportLine), area, obstacles, cursor, start, scale,
-      routeId: crypto.randomUUID(), sceneEpoch: sceneEpoch(), startedAt: sceneNow() + 120 };
-    return { home, paths };
+    return { series: walkingSeries(walkingView).filter(usesNativeSupportLine), area, obstacles, cursor, start, scale,
+      routeId: crypto.randomUUID(), sceneEpoch: sceneEpoch(), startedAt: now() + 120 };
   }
 
-  async function walk(home = false, automatic = false, interest?: InterestWalk) {
-    if (!canWalk() || grip || route || starting || activity || !currentView.value || !silhouette) return;
+  async function beginWalk(plan: LocalPlan, previous: OverlaySpace, history: InterestHistory, places: InterestPlaces,
+    token: number) {
+    if (!plan.route || !canWalk() || grip || route || starting || activity || !silhouette || token !== generation) return;
+    const prepared = plan.route;
     starting = true;
-    const token = ++generation;
-    const view = currentView.value;
     noticeAvailability();
     try {
       const context = await getRoom();
       const shown = silhouette;
-      if (!context?.interactive || !shown || token !== generation || !canWalk() || grip
-          || automatic && (!canInitiate() || !state.value?.walk?.walk_auto)) return;
-      const { home: target, paths } = surroundings(context, shown, view, automatic);
-      if (home && (!target || Math.abs(target.y - paths.start[1]) > 3)) return;
+      if (!context?.interactive || !shown || shown.view !== currentView.value
+          || token !== generation || !canWalk() || grip || !matchesViewport(context)
+          || context.epoch !== previous.epoch || context.monitor !== previous.monitor
+          || context.origin.x !== previous.origin.x || context.origin.y !== previous.origin.y
+          || placeGeometry(context) !== places.geometry) return;
+      const proposal = { ...prepared, startedAt: now() + 120 };
+      const cursor = context.cursor ? [context.cursor.x, context.cursor.y] as const : undefined;
+      if (!routeClearAhead(proposal, proposal.startedAt, proposal.area, proposal.obstacles, cursor)
+          || plan.activity && !activityCandidates(currentView.value, shown, context, proposal.end)
+            .some(({ clips }) => clips[0] === plan.activity?.clips[0])) return;
       const { x } = shown.layout;
-      const proposal = planWalk({ ...paths, homeX: interest?.homeX ?? (home ? target?.x : undefined),
-        direction: interest?.direction, cycles: interest?.cycles ?? (state.value?.walk?.mood === 'joy' ? 4 : 2),
-        maxCycles: interest?.cycles });
-      if (interest && proposal && proposal.cycles > interest.cycles) return;
-      if (!proposal) return;
       const positions = proposal.parts.flatMap((part) => [0, part.lengthMs,
         ...(part.clip.motion?.map(([at]) => at) ?? []), ...(part.clip.geometry?.map(({ atMs }) => atMs) ?? [])]
         .filter((at) => at <= part.lengthMs)
@@ -385,54 +397,113 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
       const minX = Math.max(context.work.x, Math.floor(Math.min(...positions)));
       const maxX = Math.min(context.work.x + context.work.width - context.size.width, Math.ceil(Math.max(...positions)));
       await ipc.beginOverlayMotion(context.epoch, proposal.routeId, sceneEpoch(), 'walk',
-        { minX, maxX }, automatic);
-      if (token !== generation || !canWalk()) {
+        { minX, maxX }, true);
+      if (token !== generation || !canWalk() || room?.epoch !== context.epoch) {
         await ipc.endOverlayMotion(context.epoch, proposal.routeId);
         return;
       }
-      route = { route: proposal, sceneEpoch: sceneEpoch(), space: context, dx: x,
-        y: context.origin.y, lastSample: sceneNow(), automatic, pursue: Boolean(interest) };
+      route = { route: { ...proposal, startedAt: now() }, sceneEpoch: sceneEpoch(), space: context, dx: x,
+        y: context.origin.y, lastSample: now(), plan, history, places };
     } catch (error) { showError(error); }
     finally {
-      starting = false;
-      if (!route && interest && token === generation && readyForInterest()) activityHere();
-      idle();
+      if (token === generation) {
+        starting = false;
+        idle();
+      }
     }
   }
 
-  function activityCandidates(view = currentView.value, shown = silhouette, context = room, destination?: WalkPoint) {
+  function activityCandidates(view = currentView.value, shown = silhouette, context = room, destination?: WalkPoint,
+    clearance = 0) {
     const settings = state.value?.walk;
-    if (!view || !shown || !context || !settings || state.value?.avatar.framing !== 'full') return [];
+    if (!view || shown?.view !== view || !context || !settings || state.value?.avatar.framing !== 'full') return [];
     const base = windowPoint(shown.layout, shown.placementBase ?? shown.base);
     const cursor = context.cursor;
+    const work = { ...context.work, x: context.work.x + clearance, width: context.work.width - clearance * 2 };
+    const obstacles = settings.walk_obstacles.filter(({ monitor }) => monitor === context.monitor)
+      .map((rect) => ({ ...rect, x: rect.x - clearance, width: rect.width + clearance * 2 }));
     return idleActivities(view, destination ?? [context.origin.x + base.x, context.origin.y + base.y],
-      shown.layout.scale, context.work,
-      settings.walk_obstacles.filter(({ monitor }) => monitor === context.monitor),
-      { activities: settings.idle_activities, sleep: settings.idle_sleep, quiet: settings.quiet,
-        joy: settings.mood === 'joy', tone: settings.tone }, cursor ? [cursor.x, cursor.y] : undefined);
+      shown.layout.scale, work, obstacles, { activities: settings.idle_activities, sleep: settings.idle_sleep },
+      cursor ? [cursor.x, cursor.y] : undefined);
   }
 
-  function startActivity(selected: IdleActivity) {
-    previousActivity = selected.id;
-    const [enter, hold, out] = selected.clips;
-    activity = { clips: [enter, hold, hold, out], start: sceneNow(), initiative: true };
+  async function startActivity(selected: IdleActivity, history: InterestHistory, places: InterestPlaces,
+    sector: string, token: number) {
+    if (!canInitiate() || grip || token !== generation) return;
+    starting = true;
     noticeAvailability();
+    const [enter, hold, out] = selected.clips;
+    try {
+      if (prepareReaction && !(await Promise.all(selected.clips.map(prepareReaction))).every(Boolean)) return;
+      if (token !== generation || !canInitiate() || grip
+          || !activityCandidates().some(({ clips }) => clips[0] === enter)) return;
+      activity = { clips: [enter, hold, hold, out], start: now(), initiative: true,
+        shown: () => { history.recent[0] = selected.id; },
+        finished: () => {
+          if (selected.id === 'activity.book' && history.recent[0] === selected.id) places.favorite = sector;
+        },
+      };
+    } finally {
+      if (token === generation) {
+        starting = false;
+        idle();
+      }
+    }
   }
 
-  function activityHere() {
-    const candidates = activityCandidates().filter(({ id }) => id.startsWith('activity.') && id !== previousActivity);
-    const selected = pickIdleActivity(candidates);
-    if (selected) startActivity(selected);
+  function placeGeometry(context: OverlaySpace) {
+    return JSON.stringify([context.monitor, context.work, context.scale]);
+  }
+
+  function placeSector(context: OverlaySpace, position: WalkPoint) {
+    const fraction = (position[0] - context.work.x) / context.work.width;
+    return fraction < 1 / 3 ? 'left' : fraction < 2 / 3 ? 'middle' : 'right';
+  }
+
+  function localPlans(context: OverlaySpace, shown: Silhouette, view: AtelierView, paths: WalkOptions,
+    places: InterestPlaces, here: string) {
+    const plans: LocalPlan[] = [];
+    const add = (interest: string, selected?: IdleActivity, route?: WalkRoute, place?: string,
+      motive?: InterestPlan['motive']) => {
+      plans.push({ summary: {
+        id: String(plans.length), epoch: context.epoch, approved: true, interest,
+        route: route ? 'horizontal' : 'here', place, motive, released: Boolean(route),
+        sameLevel: route?.start[1] === route?.end[1], reachable: Boolean(route),
+        newToAvatar: Boolean(place && !places.explored.has(place)), moreRoom: motive === 'settle',
+      }, activity: selected, route });
+    };
+    for (const candidate of activityCandidates(view, shown, context)) add(candidate.id, candidate);
+    if (!canWalk() || !context.cursor) return plans;
+
+    const ampleHere = new Set(activityCandidates(view, shown, context, paths.start, 16).map(({ id }) => id));
+    for (const direction of ['left', 'right'] as const) {
+      const route = planWalk({ ...paths, routeId: crypto.randomUUID(), direction, cycles: 2, maxCycles: 2 });
+      if (!route) continue;
+      const place = placeSector(context, route.end);
+      if (place === here || places.visited.includes(place)) continue;
+      const unvisited = !places.explored.has(place);
+      if (unvisited) add('walk', undefined, route, place, 'explore');
+      const ampleThere = new Set(activityCandidates(view, shown, context, route.end, 16).map(({ id }) => id));
+      for (const candidate of activityCandidates(view, shown, context, route.end)) {
+        if (!candidate.id.startsWith('activity.')) continue;
+        if (place === places.favorite && candidate.id === 'activity.book' && state.value?.walk?.mood === 'warm') {
+          add(candidate.id, candidate, route, place, 'return');
+        } else if (ampleThere.has(candidate.id) && !ampleHere.has(candidate.id)) {
+          add(candidate.id, candidate, route, place, 'settle');
+        } else if (unvisited) add(candidate.id, candidate, route, place, 'explore');
+      }
+    }
+    return plans;
   }
 
   function glanceClip(direction: LookDirection) {
-    return neutralLook(currentView.value, direction);
+    return neutralLook(silhouette?.view, direction);
   }
 
   function attend(direction: LookDirection) {
     if (canAttendEdge()) return edge.attend(direction);
     const clip = glanceClip(direction);
-    if (!readyForInterest() || !clip) return false;
+    if (!canAttend() || !clip) return false;
     const time = sceneNow();
     const duration = clipDuration(clip);
     if (!reaction.touch(reactionEpoch, time, 'think', duration, direction, true)) return false;
@@ -443,54 +514,64 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     return true;
   }
 
-  async function inspect(immediate: boolean) {
+  async function inspect() {
     if (!readyForInterest()) return;
     clearTimeout(idleTimer);
     starting = true;
     const token = ++generation;
     noticeAvailability();
-    let finished: (() => void) | undefined;
+    let begin: (() => void) | undefined;
     try {
       const context = await getRoom();
       const shown = silhouette;
-      const settings = state.value?.walk;
+      const current = state.value;
+      const settings = current?.walk;
       const view = currentView.value;
-      if (token !== generation || !context?.interactive || !shown || !neutral() || !settings || !view || !canInitiate() || grip) return;
-      const { home, paths } = surroundings(context, shown, view, true);
-      const weights = settings.walk_weights;
-      const activities = activityCandidates(view, shown, context);
-      const choice = chooseDesktopInterest({
-        ...paths, home: home ? [home.x, home.y] : undefined,
-        paths: settings.walk_auto && canWalk() && (!immediate || settings.idle_activities) ? paths : undefined,
-        activities: immediate ? activities.filter(({ id }) => !id.startsWith('sleep.')) : activities,
-        fitsDestination: settings.idle_activities ? (point) => activityCandidates(view, shown, context, point)
-          .some(({ id }) => id.startsWith('activity.') && id !== previousActivity) : undefined,
-        weights: { rest: weights.idle, activity: weights.activity, walk: weights.walk },
-        previousIdle, previousActivity, inspect: immediate,
-      });
-      if (choice.kind !== 'look') previousIdle = choice.kind;
+      if (token !== generation || !context?.interactive || !matchesViewport(context)
+          || !view || shown?.view !== view || !neutral() || !current || !settings || !canInitiate() || grip) return;
+      const paths = surroundings(context, shown, view);
+      const here = placeSector(context, paths.start);
+      const geometry = placeGeometry(context);
+      const memory: InterestMemory = memories.get(current.avatar.id) ?? { history: { recent: [], lastMoved: false } };
+      memories.set(current.avatar.id, memory);
+      if (memory.places?.geometry !== geometry) {
+        memory.places = { geometry, visited: [], explored: new Set() };
+      }
+      const { places, history } = memory;
+      places.explored.add(here);
+      const plans = localPlans(context, shown, view, paths, places, here);
+      const choice = chooseDesktopInterest({ ...settings, mode: mode.value, visible: visible.value,
+        interactive: context.interactive, initiativeAllowed: canInitiate(), unlocked: context.interactive,
+        busy: busy(), gameActive: settings.busy, pose: 'neutral', framing: current.avatar.framing ?? 'full',
+        look: current.avatar.look ?? '', epoch: context.epoch, plans: plans.map(({ summary }) => summary),
+        here, favorite: places.favorite, visited: places.visited, ...history }, random);
+      history.recent = [null, ...history.recent.slice(0, 2)];
+      history.lastMoved = false;
+      places.visited = [null, ...places.visited.slice(0, 2)];
       if (choice.kind === 'rest') return;
-      if (choice.kind === 'activity') {
-        finished = () => {
-          if (token !== generation || !canInitiate() || grip) return;
-          const current = activityCandidates().find(({ id }) => id === choice.activity.id);
-          if (current) startActivity(current);
-        };
+      const plan = plans.find(({ summary }) => summary.id === choice.id);
+      if (!plan) return;
+      if (!plan.route) {
+        const selected = plan.activity;
+        if (selected) begin = () => void startActivity(selected, history, places, here, token);
+        return;
       }
-      if (choice.kind === 'walk') {
-        finished = () => {
-          if (token === generation && canInitiate() && !grip) void walk(false, true, choice.path);
-        };
-      }
-      const glance = choice.kind !== 'activity' || immediate ? glanceClip(choice.direction) : undefined;
+      begin = () => void beginWalk(plan, context, history, places, token);
+      const glance = glanceClip(plan.route.direction);
       if (glance) {
-        activity = { clips: [glance], start: sceneNow(), initiative: true, finished };
-        finished = undefined;
+        const ready = !prepareReaction || await prepareReaction(glance);
+        if (token !== generation || !canWalk() || grip) return;
+        if (ready) {
+          activity = { clips: [glance], start: now(), initiative: true, finished: begin };
+          begin = undefined;
+        }
       }
     } finally {
-      starting = false;
-      finished?.();
-      idle();
+      if (token === generation) {
+        starting = false;
+        begin?.();
+        idle();
+      }
     }
   }
 
@@ -591,7 +672,10 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
       if (current !== roomGeneration) return;
       lastSentMask = undefined;
       lastSentBase = undefined;
-      if (frame.routeId && route?.route.routeId === frame.routeId) stopLease();
+      if (frame.routeId && route?.route.routeId === frame.routeId) {
+        stopLease();
+        idle();
+      }
       if (inDesktop() && frame.epoch === room?.epoch) {
         void getRoom();
       }
@@ -601,6 +685,10 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   function present(shown: Silhouette) {
     if (!inOverlay()) return;
     silhouette = shown;
+    if (activity?.shown && shown.frame.clip && activity.clips.includes(shown.frame.clip)) {
+      activity.shown();
+      activity.shown = undefined;
+    }
     noticeAvailability();
     if (grip?.released) return;
     const context = room;
@@ -617,31 +705,30 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
       visible: shown.mask,
       edge: shown.frame.edge ? shown : undefined,
     };
-    if (moves?.done) packet.accepted = () => {
+    if (moves) packet.accepted = () => {
       const active = route;
       if (active?.route.routeId !== moves.routeId) return;
+      if (Math.abs(moves.origin.x - active.space.origin.x) >= 1) active.history.lastMoved = true;
+      if (!moves.done) return;
       stopLease();
-      if (!active.pursue) {
-        void getRoom().then(() => idle());
-        return;
+      const place = active.plan.summary.place;
+      if (place) {
+        active.places.explored.add(place);
+        active.places.visited[0] = place;
       }
+      if (active.plan.summary.interest === 'walk' && active.history.lastMoved) active.history.recent[0] = 'walk';
       const token = generation;
       starting = true;
       noticeAvailability();
       void getRoom().then((context) => {
+        if (token !== generation) return;
         starting = false;
-        if (context?.interactive && context.epoch === active.space.epoch
-            && token === generation && canInitiate() && !grip) activityHere();
+        if (place && context?.interactive && context.epoch === active.space.epoch && !grip
+            && placeGeometry(context) === active.places.geometry && active.plan.activity) {
+          void startActivity(active.plan.activity, active.history, active.places, place, token);
+        }
         idle();
       });
-    };
-    else if (!moves && shown.mask.length && earlyCommand) packet.accepted = () => {
-      const request = earlyCommand;
-      earlyCommand = undefined;
-      if (request && sceneNow() < request.expires) {
-        if (request.command === 'inspect') void inspect(true);
-        else void walk(request.command === 'home');
-      }
     };
     queued = packet;
     drain();
@@ -747,6 +834,8 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     if (pressed !== grip) return;
     const character = state.value?.avatar.id;
     try {
+      const memory = character && memories.get(character);
+      if (accepted && memory) memory.places = undefined;
       if (accepted && canAct() && revision?.value !== undefined && currentView.value && state.value?.avatar.look
           && await edge.attach(currentView.value, state.value.avatar.look, shown,
             { epoch: motion.epoch, sceneEpoch: motion.sceneEpoch, revision: revision.value }, motion.routeId)) {
@@ -759,11 +848,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
       const home = { monitor: motion.space.monitor, x: origin.x + baseOffset.x, y: origin.y + baseOffset.y };
       await ipc.walkProfile(character, { walk_home: home });
       if (pressed !== grip || !inDesktop()) return;
-      if (!state.value?.walk?.walk_pinned) {
-        const slot = `${character}/${home.monitor}`;
-        homed.add(slot);
-        firstAnchor.set(slot, home);
-      }
+      if (!state.value?.walk?.walk_pinned) homed.add(`${character}/${home.monitor}`);
       if (pressed.carry && canAct()) {
         const { enter, hold, out } = pressed.carry;
         if (shown.frame.clip === hold) activity = { clips: [out], start: sceneNow() };
@@ -834,33 +919,13 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     catch (error) { showError(error); }
     finally {
       menuOpen = false;
-      const selected = menuSelection;
-      menuSelection = undefined;
-      if (selected) void action(selected);
-      else idle();
+      idle();
     }
   }
 
-  async function action(command: WalkAction) {
+  function action(command: WalkAction) {
     if (command === 'suspend') { suspend(); return; }
-    if (command === 'stop' || command === 'corner' || command === 'anchor') { stop(); idle(); return; }
-    if (command === 'walk' || command === 'home' || command === 'inspect') {
-      if (menuOpen) { menuSelection = command; return; }
-      const allowed = command === 'inspect' ? canInitiate() : room ? canWalk() : canWalkSettings();
-      if (!allowed) return;
-      if (!lastSentMask?.length || lastSentEpoch !== room?.epoch) {
-        earlyCommand = { command, expires: sceneNow() + 4000 };
-      } else if (command === 'inspect') await inspect(true);
-      else await walk(command === 'home');
-      return;
-    }
-    const current = state.value;
-    if (!current?.walk || !inDesktop()) return;
-    try {
-      if (command === 'auto') {
-        await ipc.walkProfile(current.avatar.id, { walk_auto: !current.walk.walk_auto });
-      }
-    } catch (error) { showError(error); }
+    if (command === 'stop') { stop(); idle(); }
   }
 
   onBeforeUnmount(() => {

@@ -1,4 +1,4 @@
-use super::{Desktop, Mode, game_detector::Classification};
+use super::{Desktop, game_detector::Classification};
 use serde::{Deserialize, Serialize};
 use std::{
     sync::{
@@ -351,12 +351,12 @@ fn panel(window: &WebviewWindow) -> Result<(), String> {
 fn configuration_window(window: &WebviewWindow) -> Result<(), String> {
     panel(window)?;
     let desktop = window.state::<Desktop>();
-    if desktop.window.lock().unwrap().mode.mode != Mode::Panel
+    if desktop.window.lock().unwrap().surface.kind != super::surface::Kind::Settings
         || !window.is_visible().unwrap_or(false)
         || window.is_minimized().unwrap_or(true)
         || desktop.capture.is_running()
     {
-        return Err("Открой панель и заверши разовый захват перед выбором окна.".into());
+        return Err("Открой настройки и заверши разовый захват перед выбором окна.".into());
     }
     Ok(())
 }
@@ -1030,7 +1030,7 @@ fn indicator_available(app: &AppHandle, desktop: &Desktop) -> bool {
     if desktop.game.tray_available.load(Ordering::Acquire) {
         return true;
     }
-    if desktop.window.lock().unwrap().mode.mode != Mode::Panel {
+    if desktop.window.lock().unwrap().surface.kind != super::surface::Kind::Settings {
         return false;
     }
     app.get_webview_window("main").is_some_and(|window| {

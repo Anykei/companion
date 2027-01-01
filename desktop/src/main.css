@@ -16,6 +16,8 @@
 }
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; min-width: 325px; }
+body:has(.compact-host) { min-width: 0; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 button, select, input, textarea { font: inherit; color: inherit; }
 button, select { cursor: pointer; }
 button { font-weight: 600; }
@@ -41,6 +43,10 @@ button.quiet, .primary, .example, .tabs button, .segment button, .cast button {
 .subtle, small { color: var(--subtle); }
 #app { min-height: 100dvh; }
 .app-shell { margin: 0 auto; max-width: 1480px; min-height: 100dvh; display: flex; flex-direction: column; }
+.compact-host { width: 100%; background: var(--surface); }
+.compact-host--actions { background: #282337; border-radius: 24px; }
+.compact-restart { margin: 0 12px 10px; }
+.app-shell--service .main-grid { grid-template-columns: minmax(0, 1fr); }
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 25px; border-bottom: 1px solid #263739; }
 .brand { display: inline-flex; gap: 9px; align-items: center; white-space: nowrap; color: var(--text); text-decoration: none; font-weight: 720; font-size: 1.06rem; letter-spacing: -.025em; }
 .brand-mark { display: grid; place-items: center; width: 31px; height: 31px; border-radius: 9px; color: var(--mint); background: #263d38; font-size: 20px; }

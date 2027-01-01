@@ -25,7 +25,6 @@ def main(pid, steps):
     get_cursor = api(user, "GetCursorPos", [ctypes.POINTER(point)], boolean)
     set_cursor = api(user, "SetCursorPos", [ctypes.c_int, ctypes.c_int], boolean)
     mouse = api(user, "mouse_event", [number, number, number, number, wintypes.WPARAM], None)
-
     reference = point()
     initial = point()
     check(visible(hwnd) and origin(hwnd, ctypes.byref(reference)) and get_cursor(ctypes.byref(initial)),
@@ -41,6 +40,28 @@ def main(pid, steps):
             if action == "sleep":
                 time.sleep(arguments[0] / 1000)
                 continue
+            if action == "panel_click":
+                main_window = owned_window(user, "Companion Lab", pid)
+                base = point()
+                check(visible(main_window) and origin(main_window, ctypes.byref(base)), "The owned panel is unavailable.")
+                x, y = arguments
+                panel_scale = dpi(main_window) / 96
+                target = point(round(base.x + x * panel_scale), round(base.y + y * panel_scale))
+                actual = point()
+                for attempt in range(12):
+                    target_window = ancestor(at_point(target), 2)
+                    if (target_window == main_window and set_cursor(target.x, target.y)
+                            and get_cursor(ctypes.byref(actual)) and (actual.x, actual.y) == (target.x, target.y)
+                            and ancestor(at_point(actual), 2) == main_window):
+                        mouse(0x0002, 0, 0, 0, 0)
+                        mouse(0x0004, 0, 0, 0, 0)
+                        break
+                    time.sleep(0.015)
+                else:
+                    check(False, f"The click must belong to the owned panel at ({target.x}, {target.y}). "
+                                 f"Visible {bool(visible(main_window))}, hit owned panel {target_window == main_window}, "
+                                 f"cursor ({actual.x}, {actual.y}).")
+                continue
             check(visible(hwnd), "The owned overlay hid during the gesture.")
             if action == "move":
                 x, y = arguments
@@ -54,7 +75,7 @@ def main(pid, steps):
                         time.sleep(0.025)
                 else:
                     check(False, f"The test pointer was clipped at requested fixture offset ({x}, {y}).")
-            elif action == "down":
+            elif action in {"down", "right"}:
                 position = point()
                 check(not held and get_cursor(ctypes.byref(position)), "The test pointer is unavailable.")
                 deadline = time.monotonic() + 0.30
@@ -62,8 +83,12 @@ def main(pid, steps):
                     time.sleep(0.01)
                 check(get_cursor(ctypes.byref(position)) and ancestor(at_point(position), 2) == hwnd,
                       "The input point must belong exclusively to the fixture overlay.")
-                mouse(0x0002, 0, 0, 0, 0)
-                held = True
+                if action == "down":
+                    mouse(0x0002, 0, 0, 0, 0)
+                    held = True
+                else:
+                    mouse(0x0008, 0, 0, 0, 0)
+                    mouse(0x0010, 0, 0, 0, 0)
             elif action == "up":
                 check(held, "A pointer release requires a guarded press.")
                 mouse(0x0004, 0, 0, 0, 0)

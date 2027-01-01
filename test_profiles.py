@@ -51,11 +51,12 @@ class ProfileTests(unittest.TestCase):
             "id name address tone detail notes hair eyes outfit style accessory motion "
             "view framing look score level stage auto romance show_score "
             "walk_auto walk_pinned walk_home walk_obstacles walk_weights overlay_touch overlay_drag "
-            "pinned_anchor idle_activities idle_sleep overlay_attention".split()))
+            "pinned_anchor idle_activities idle_sleep overlay_attention desktop_initiative".split()))
 
     def test_walking_preferences_are_opt_in_and_partial_profile_updates_preserve_the_anchor(self):
         yoruichi = URL + "/yoruichi"
         initial = next(profile for profile in self.client.get(URL).json() if profile["id"] == "yoruichi")
+        self.assertIsNone(initial["desktop_initiative"])
         self.assertFalse(initial["walk_auto"])
         self.assertFalse(initial["walk_pinned"])
         self.assertIsNone(initial["walk_home"])
@@ -85,6 +86,7 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(updated.json()["score"], initial["score"])
         for invalid in (
             {"walk_weights": {"idle": 0}}, {"walk_auto": "yes"}, {"overlay_attention": "yes"},
+            {"desktop_initiative": "yes"},
             {"walk_home": anchor | {"y": -10}}, {"walk_obstacles": [obstacle | {"width": 0}]},
         ):
             self.assertEqual(self.client.put(yoruichi, json=invalid).status_code, 422)
@@ -98,6 +100,32 @@ class ProfileTests(unittest.TestCase):
             self.assertTrue(profiles_by_id["yoruichi"]["overlay_attention"])
             self.assertFalse(profiles_by_id["nika"]["overlay_attention"])
             self.assertIsNone(profiles_by_id["nika"]["walk_home"])
+
+    def test_self_direction_pauses_existing_permissions_and_preserves_legacy_choices(self):
+        yoruichi = URL + "/yoruichi"
+        saved = self.client.put(yoruichi, json={
+            "idle_activities": True, "walk_auto": False, "walk_weights": {"walk": 0},
+        })
+        self.assertEqual(saved.status_code, 200, saved.text)
+        with closing(sqlite3.connect(Path(self.home) / "profiles.sqlite3")) as db, db:
+            row, = db.execute("SELECT settings FROM walk_settings WHERE character='yoruichi'").fetchone()
+            legacy = json.loads(row)
+            del legacy["desktop_initiative"]
+            db.execute("UPDATE walk_settings SET settings=? WHERE character='yoruichi'", (json.dumps(legacy),))
+
+        profile = next(person for person in self.client.get(URL).json() if person["id"] == "yoruichi")
+        self.assertTrue(profile["desktop_initiative"])
+        self.assertTrue(profile["idle_activities"])
+        self.assertFalse(profile["walk_auto"])
+        self.assertEqual(profile["walk_weights"]["walk"], 0)
+        for enabled in (False, True):
+            update = self.client.put(yoruichi, json={"desktop_initiative": enabled})
+            self.assertEqual(update.status_code, 200, update.text)
+            profile = next(person for person in self.client.get(URL).json() if person["id"] == "yoruichi")
+            self.assertIs(profile["desktop_initiative"], enabled)
+            self.assertTrue(profile["idle_activities"])
+            self.assertFalse(profile["walk_auto"])
+            self.assertEqual(profile["walk_weights"]["walk"], 0)
 
     def test_atelier_looks_belong_to_independent_profiles(self):
         roster = self.client.get("/api/characters").json()

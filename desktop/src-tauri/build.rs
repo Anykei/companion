@@ -46,7 +46,7 @@ fn main() {
         "attach_overlay_edge",
         "present_overlay_edge",
         "detach_overlay_edge",
-        "move_overlay",
+        "desktop_surface",
         "get_overlay_space",
         "begin_overlay_motion",
         "present_overlay_frame",
@@ -54,6 +54,7 @@ fn main() {
         "restore_overlay_home",
         "walk_overlay_action",
         "walk_overlay_menu",
+        "walk_overlay_actions",
         "walk_overlay_profile",
         "capture_once",
         "capture_sources",
@@ -74,6 +75,7 @@ fn main() {
         "game_auto_configure",
         "game_auto_preview",
         "configure_shortcut",
+        "configure_question_shortcut",
         "quit_app",
     ];
     let app = tauri_build::AppManifest::new().commands(commands);

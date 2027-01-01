@@ -13,7 +13,6 @@ use tauri::{
 
 pub(super) const WINDOW: &str = "utterance";
 const VIEW_EVENT: &str = "companion://utterance";
-const ACTION_EVENT: &str = "companion://desktop-action";
 const DISPOSITION_EVENT: &str = "companion://utterance-disposition";
 const WIDTH: f64 = 268.0;
 const HEIGHT: f64 = 94.0;
@@ -22,14 +21,6 @@ const GAP: f64 = 16.0;
 const FACE_MARGIN: f64 = 28.0;
 const SEEN_LIMIT: usize = 96;
 
-pub(super) const MENU: [(&str, &str); 6] = [
-    ("match-victory", "Победа"),
-    ("match-defeat", "Поражение"),
-    ("match-next", "Следующий матч"),
-    ("speech-quiet", "Тишина"),
-    ("speech-stop", "Остановить реплику"),
-    ("answer-stop", "Остановить ответ"),
-];
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -379,24 +370,6 @@ pub(super) fn create(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-pub(super) fn menu_action(app: &AppHandle, id: &str) -> bool {
-    let action = match id {
-        "match-victory" => "victory",
-        "match-defeat" => "defeat",
-        "match-next" => "next_match",
-        "speech-quiet" => "quiet",
-        "speech-stop" => "stop_utterance",
-        "answer-stop" => "stop_answer",
-        "open-reply" if reply_ready(app) => "open_reply",
-        "open-reply" => return true,
-        _ => return false,
-    };
-    if matches!(action, "stop_utterance" | "stop_answer" | "quiet") {
-        clear_id(app, None);
-    }
-    let _ = app.emit_to("main", ACTION_EVENT, serde_json::json!({"action": action}));
-    true
-}
 
 pub(super) fn reply_ready(app: &AppHandle) -> bool {
     app.state::<Desktop>().window.lock().unwrap().overlay.as_ref()
