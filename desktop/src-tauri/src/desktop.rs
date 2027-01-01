@@ -1247,6 +1247,12 @@ pub fn run() {
             quit_app
         ])
         .setup(|app| {
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                // Tao's undecorated shadow adds non-client insets to the HWND
+                // that the action strip uses as its clipped client surface.
+                window.set_shadow(false)?;
+            }
             install_menu(app.handle())?;
             // Tauri requires window construction outside synchronous event and IPC handlers on WebView2.
             if let Err(error) = create_overlay(app.handle()) {

@@ -1383,8 +1383,9 @@ async function waitForDesktop() {
 
 function desktopActions(overlay) {
   async function pointer(steps) {
-    await run(resolve(python), [join(fixtures, 'windows_desktop_life.py'), String(appProcessId),
+    const { stdout } = await run(resolve(python), [join(fixtures, 'windows_desktop_life.py'), String(appProcessId),
       JSON.stringify(steps)], { windowsHide: true, timeout: 7_000 });
+    return JSON.parse(stdout);
   }
 
   async function openActions() {
@@ -1405,6 +1406,20 @@ function desktopActions(overlay) {
     await waitFor(panel, 'native violet actions strip', has('.avatar-actions'));
     const observed = await panel.js("({ focus: document.hasFocus(), width: innerWidth, height: innerHeight, color: getComputedStyle(document.querySelector('.avatar-actions')).backgroundColor })");
     assert.deepEqual(observed, { focus: false, width: 270, height: 48, color: 'rgb(40, 35, 55)' });
+    if (process.env.COMPANION_TEST_ACTION_PAINT === '1') {
+      const { panelPaint } = await pointer([['panel_paint']]);
+      assert.ok(panelPaint.client.every((size, axis) =>
+        Math.abs(size - [observed.width, observed.height][axis] * panelPaint.scale) <= 1),
+      `Unexpected action strip client size: ${JSON.stringify(panelPaint)}`);
+      assert.deepEqual(panelPaint.frame, [0, 0, 0, 0], `Unexpected action strip frame: ${JSON.stringify(panelPaint)}`);
+      assert.deepEqual(panelPaint.region, [0, 0, ...panelPaint.client],
+        `Action strip region does not match the client: ${JSON.stringify(panelPaint)}`);
+      for (const edge of ['top', 'left']) {
+        assert.ok(panelPaint[edge].samples >= 6, `Could not inspect the owned ${edge} edge: ${JSON.stringify(panelPaint)}`);
+        assert.equal(panelPaint[edge].light, 0, `Light pixels on the ${edge} edge: ${JSON.stringify(panelPaint)}`);
+      }
+      console.log('PASS native action strip edge pixels', JSON.stringify(panelPaint));
+    }
   }
 
   async function pickAction(label) {
