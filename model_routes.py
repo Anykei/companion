@@ -28,6 +28,7 @@ class ModelRoute(BaseModel):
 class Selection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     backend: BackendId
+    require_route: bool = False
     lm_studio: str | None = Field(default=None, max_length=512)
     radxa_ssh: str = Field(default=RADXA_MODEL, max_length=512)
     radxa_vision_overrides: dict[str, Literal["supported", "unsupported"]] = Field(
@@ -66,6 +67,9 @@ class ModelRoutes:
             path = self.path
             try:
                 self.selection = Selection.model_validate_json(path.read_bytes())
+                if "require_route" not in self.selection.model_fields_set:
+                    # Older files were written only by settings changes.
+                    self.selection.require_route = True
             except FileNotFoundError:
                 self.selection = Selection(backend=self.default_backend)
         return self.selection
@@ -86,6 +90,8 @@ class ModelRoutes:
             choice.backend = backend
         if model is not None:
             setattr(choice, choice.backend, model)
+        if backend is not None or model is not None:
+            choice.require_route = True
         if radxa_vision is not None:
             choice.radxa_vision_overrides = radxa_vision
         if choice != before:
@@ -127,6 +133,10 @@ class ModelRoutes:
             backend_id=backend, endpoint=f"http://127.0.0.1:{self.ports[backend]}/v1",
             connection_revision=self.revision,
         )
+
+    def requires_revision(self):
+        choice = self.preferences()
+        return choice.require_route or choice.backend == "radxa_ssh"
 
     def provider(self, route):
         self.resolve(route, explicit=True)

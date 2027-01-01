@@ -471,7 +471,7 @@ async def _chat_response(request, body, *, desktop=False):
     try:
         if desktop:
             legacy_model = (await run_in_threadpool(profiles.read_app_settings)).model
-            route = routes.resolve(body.route, explicit=bool(body.images) or routes.path.is_file())
+            route = routes.resolve(body.route, explicit=bool(body.images) or routes.requires_revision())
         elif routes is not None:
             route = routes.resolve(body.route, explicit=True)
         if route is not None:

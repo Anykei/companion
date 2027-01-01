@@ -111,6 +111,7 @@ class DesktopServiceTests(unittest.TestCase):
         return [json.loads(line) for line in response.iter_lines()]
 
     def verified_images(self, api, model, expected="supported"):
+        api.put("/api/settings", json={"model": model}).raise_for_status()
         route = api.get("/api/models").json()["route"]
         response = api.post("/api/model-capabilities/verify", json={"model": model, "route": route})
         response.raise_for_status()
@@ -320,11 +321,16 @@ class DesktopServiceTests(unittest.TestCase):
         self.assertEqual(self.mock.disconnections.get(timeout=3), "[wait-middle]")
 
     def test_truncated_and_unauthorized_upstream(self):
+        self.mock.models = (*self.mock.models, {"id": "fixture-denied"})
         api = self.start_service()
-        for chat in (self.chat("[drop]"), self.chat(model="fixture-denied")):
-            events = self.events(api.post("/api/chat", json=chat))
-            self.assert_terminal(events, chat, "error")
-            self.assertNotIn("mock-private-error", events[-1]["error"])
+        chat = self.chat("[drop]")
+        self.assert_terminal(self.events(api.post("/api/chat", json=chat)), chat, "error")
+        selected = api.put("/api/settings", json={"model": "fixture-denied"}).json()
+        chat = self.chat(model="fixture-denied") | {"route": selected["route"]}
+        events = self.events(api.post("/api/chat", json=chat))
+        self.assert_terminal(events, chat, "error")
+        self.assertIn("LM_API_TOKEN", events[-1]["error"])
+        self.assertNotIn("mock-private-error", events[-1]["error"])
 
     def test_two_confirmed_fragments_and_supported_file_formats(self):
         api = self.start_service()
@@ -356,17 +362,18 @@ class DesktopServiceTests(unittest.TestCase):
         self.mock.models = (*self.mock.models, {"id": "fixture-unknown-no-vision",
                                              "capabilities": {"vision": True}})
         api = self.start_service()
-        route = api.get("/api/models").json()["route"]
+        image = encoded_image(Image.new("RGB", (6, 8)))
         for model, declared in (("fixture-vision", "supported"), ("fixture-text", "unsupported"),
                                 ("fixture-unknown", "unknown")):
+            api.put("/api/settings", json={"model": model}).raise_for_status()
+            route = api.get("/api/models").json()["route"]
             capability = api.get("/api/model-capabilities", params={"model": model, "route": json.dumps(route)}).json()
             self.assertEqual(capability, {"vision": "unknown", "declared": declared, "route": route})
-        image = encoded_image(Image.new("RGB", (6, 8)))
-        for model in ("fixture-vision", "fixture-text", "fixture-unknown"):
             request = self.chat(model=model, images=[image]) | {"route": route, "images_confirmed": True}
             response = api.post("/api/chat", json=request)
             self.assertGreaterEqual(response.status_code, 400)
-        api.put("/api/settings", json={"vision_overrides": {"fixture-vision": "supported"}}).raise_for_status()
+        api.put("/api/settings", json={"model": "fixture-vision",
+                                       "vision_overrides": {"fixture-vision": "supported"}}).raise_for_status()
         self.assertEqual(api.get("/api/model-capabilities", params={"model": "fixture-vision"}).json()["vision"], "unknown")
         self.assertTrue(self.mock.generations.empty())
         self.verified_images(api, "fixture-unknown-no-vision", expected="unsupported")
@@ -430,7 +437,11 @@ class DesktopServiceTests(unittest.TestCase):
             self.assertEqual(old.execute("SELECT applied FROM ratings").fetchone()[0], 5)
         old.close()
         second = self.start_service()
-        self.assertEqual(second.get("/api/settings").json(), saved)
+        restored = second.get("/api/settings").json()
+        old_route, restored_route = saved.pop("route"), restored.pop("route")
+        self.assertEqual(restored, saved)
+        self.assertNotEqual(restored_route.pop("connection_revision"), old_route.pop("connection_revision"))
+        self.assertEqual(restored_route, old_route)
         profiles = second.get("/api/profiles").json()
         self.assertEqual([(p["id"], p["score"]) for p in profiles],
                          [("nika", 10), ("rin", 10), ("mira", 65), ("yoruichi", 10), ("blair", 10)])

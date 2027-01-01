@@ -81,12 +81,14 @@ class DesktopRoutesTests(unittest.IsolatedAsyncioTestCase):
             original_provider = routes.provider(original_route)
             self.assertEqual(await routes.models(original_route, refresh=True), ["shared-model"])
             self.assertEqual(ModelRoutes().settings("")["model"], "shared-model")
+            self.assertFalse(ModelRoutes().requires_revision())
             original_provider.ids = ["new-model"]
             self.assertEqual(await routes.models(original_route, refresh=True), ["new-model"])
             for model in ("shared-model", "new-model"):
                 with self.assertRaises(RouteError):
                     await routes.admit(original_route, model)
             routes.select(None, "new-model", "")
+            self.assertTrue(ModelRoutes().requires_revision())
             updated_route = routes.current()
             self.assertNotEqual(original_route.connection_revision, updated_route.connection_revision)
             self.assertEqual(original_route.endpoint, updated_route.endpoint)
@@ -96,3 +98,9 @@ class DesktopRoutesTests(unittest.IsolatedAsyncioTestCase):
                 await routes.admit(original_route, "shared-model")
             with self.assertRaises(RouteError):
                 await routes.admit(updated_route, "shared-model")
+
+    def test_existing_selection_file_requires_explicit_revision(self):
+        with TemporaryDirectory() as home, patch.dict(os.environ, {"COMPANION_DATA_DIR": home}):
+            routes = ModelRoutes()
+            routes.path.write_text('{"backend":"lm_studio","lm_studio":"shared-model"}', encoding="utf-8")
+            self.assertTrue(routes.requires_revision())
