@@ -85,6 +85,9 @@ async function prepare() {
     const installed = await npm('ci', '--no-audit', '--no-fund');
     if (!stopping && installed) throw new Error('Install npm with Node.js or inspect the dependency installation output above.');
   }
+  if (stopping) return;
+  const assetStatus = await npm('run', 'assets:restore');
+  if (!stopping && assetStatus) throw new Error('Atelier assets could not be restored.');
 }
 
 async function main() {

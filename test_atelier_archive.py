@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr
+from io import StringIO
 import os
 from pathlib import Path
 import tempfile
@@ -36,7 +38,10 @@ class AtelierArchiveTests(unittest.TestCase):
             self.assertEqual((destination / "look" / "README.md").read_bytes(), b"artist guide")
             self.assertFalse((destination / ".local-marker").exists())
             frame.write_bytes(b"artist update")
-            restore(destination, archive)
+            diagnostics = StringIO()
+            with redirect_stderr(diagnostics):
+                restore(destination, archive)
+            self.assertIn("local assets differ from the release ZIP", diagnostics.getvalue())
             self.assertEqual(frame.read_bytes(), b"artist update")
 
     def test_rejects_nonportable_paths_and_leaves_no_partial_pack(self):

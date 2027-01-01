@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import shutil
 import stat
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -132,18 +133,33 @@ def publish_restored_pack(candidate, packs):
 
 
 def restore(packs, archive):
-    if (packs / CATALOG).is_file():
-        return
-    if packs.exists() or packs.is_symlink():
+    local = (packs / CATALOG).is_file()
+    if not local and (packs.exists() or packs.is_symlink()):
         raise ValueError(f"Local Atelier directory has no {CATALOG}: {packs}. Move it aside before restoring.")
     if not archive.is_file():
+        if local:
+            print("Atelier: using local assets. The release ZIP is unavailable for comparison.", file=sys.stderr)
+            return
         raise ValueError(f"Missing Atelier ZIP: {archive}. Obtain it with git lfs pull.")
     with archive.open("rb") as stream:
         if stream.read(len(LFS_POINTER_PREFIX)) == LFS_POINTER_PREFIX:
+            if local:
+                print("Atelier: using local assets. Run git lfs pull to retrieve the release ZIP.", file=sys.stderr)
+                return
             raise ValueError(f"Atelier ZIP is a Git LFS pointer: {archive}. Run git lfs pull.")
 
     with zipfile.ZipFile(archive) as source:
         members = archive_members(source)
+        if local:
+            names = set(local_assets(packs))
+            different = names != members.keys() or any(
+                (packs / name).stat().st_size != member.file_size
+                or (Path(name).suffix == ".json" and (packs / name).read_bytes() != source.read(member))
+                for name, member in members.items()
+            )
+            if different:
+                print("Atelier: local assets differ from the release ZIP. The local directory was preserved.", file=sys.stderr)
+            return
         packs.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".atelier-restore-", dir=packs.parent) as temp:
             candidate = Path(temp) / "packs"
