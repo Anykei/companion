@@ -1,8 +1,8 @@
-use super::{Desktop, Mode, WindowState, game_session, overlay_window, refresh_overlay_revision, set_mode, utterance};
+use super::{Desktop, Mode, WindowState, edge_attachment, game_session, overlay_window, set_mode, utterance};
 use crate::platform;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::time::{Duration, Instant};
+use std::{collections::BTreeMap, time::{Duration, Instant}};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow, window::Monitor};
 
 const WALK_EVENT: &str = "companion://walk";
@@ -112,6 +112,8 @@ pub(super) struct Space {
     size: Size,
     cursor: Option<Point>,
     interactive: bool,
+    walk_admitted_looks: Vec<&'static str>,
+    walk_sources: BTreeMap<&'static str, &'static str>,
 }
 
 pub(super) fn monitor_id(monitor: &Monitor) -> String {
@@ -176,11 +178,14 @@ pub(super) fn lower_corner(window: &WebviewWindow, preferred: Option<&str>) -> R
     let factor = window.scale_factor().map_err(|error| error.to_string())?;
     let size = window.outer_size().map_err(|error| error.to_string())?;
     let scale = monitor.scale_factor();
-    let extent = |pixels: u32| ((f64::from(pixels) / factor + 20.0) * scale).ceil() as u32;
+    let extent = |pixels: u32, margin: f64| ((f64::from(pixels) / factor + margin) * scale).ceil() as u32;
+    // Reserve room only during the initial placement. Opening a control never
+    // adjusts the avatar, and saved pins and drag anchors remain authoritative.
+    let bottom = if cfg!(windows) && extent(size.height, 64.0) <= work.size.height { 64.0 } else { 20.0 };
     let x =
-        i64::from(work.position.x) + i64::from(work.size.width.saturating_sub(extent(size.width)));
+        i64::from(work.position.x) + i64::from(work.size.width.saturating_sub(extent(size.width, 20.0)));
     let y = i64::from(work.position.y)
-        + i64::from(work.size.height.saturating_sub(extent(size.height)));
+        + i64::from(work.size.height.saturating_sub(extent(size.height, bottom)));
     window
         .set_position(PhysicalPosition::new(x as i32, y as i32))
         .map_err(|error| error.to_string())
@@ -203,6 +208,38 @@ fn cursor(window: &WebviewWindow, monitor: &Display) -> Option<Point> {
         .map(|p| monitor.logical(p.x, p.y))
 }
 
+#[derive(Clone)]
+pub(super) struct AttentionGeometry {
+    display: Display,
+}
+
+pub(super) fn attention_geometry(window: &WebviewWindow) -> Result<AttentionGeometry, String> {
+    let (display, _) = display(window)?;
+    Ok(AttentionGeometry { display })
+}
+
+impl AttentionGeometry {
+    pub(super) fn contains_face(&self, x: f64, y: f64) -> bool {
+        (0.0..=self.display.size.width).contains(&x)
+            && (0.0..=self.display.size.height).contains(&y)
+    }
+
+    pub(super) fn cursor_delta(&self, window: &WebviewWindow, x: f64, y: f64) -> Option<(f64, f64)> {
+        if (window.scale_factor().ok()? - self.display.scale).abs() > 0.001 {
+            return None;
+        }
+        let pointer = cursor(window, &self.display)?;
+        if !(self.display.work.x..self.display.work.right()).contains(&pointer.x)
+            || !(self.display.work.y..self.display.work.bottom()).contains(&pointer.y)
+        {
+            return None;
+        }
+        let origin = window.outer_position().ok()?;
+        let origin = self.display.logical(origin.x.into(), origin.y.into());
+        Some((pointer.x - origin.x - x, pointer.y - origin.y - y))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum MotionKind {
@@ -223,7 +260,6 @@ struct Motion {
     display: Display,
     line_y: f64,
     limits: Option<Limits>,
-    blind_cursor: bool,
     last_frame: Option<u64>,
     last_update: Instant,
     last_origin: Point,
@@ -243,6 +279,30 @@ pub(super) struct WalkState {
 }
 
 impl WalkState {
+    pub(super) fn edge_epoch(&self, epoch: u64) -> bool {
+        self.epoch == epoch
+    }
+
+    pub(super) fn edge_drag(&self, id: &str) -> bool {
+        self.active.as_ref().is_some_and(|route| {
+            route.kind == MotionKind::Drag && route.id == id && route.last_frame.is_some()
+                && route.last_update.elapsed() <= STALE_AFTER
+        })
+    }
+
+    pub(super) fn finish_edge_drag(&mut self) {
+        self.active = None;
+        self.last_drag = None;
+    }
+
+    pub(super) fn motion_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub(super) fn dragging(&self) -> bool {
+        self.active.as_ref().is_some_and(|route| route.kind == MotionKind::Drag)
+    }
+
     pub(super) fn invalidate(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.active = None;
@@ -290,6 +350,41 @@ impl WalkState {
     }
 }
 
+pub(super) struct EdgeBounds(Display);
+
+impl EdgeBounds {
+    pub(super) fn anchor(&self, point: edge_attachment::Point) -> bool {
+        offset_fits(Point { x: point.x, y: point.y }, self.0.size)
+    }
+
+    pub(super) fn origin(&self, point: edge_attachment::Point) -> bool {
+        self.0.work.contains(self.0.window_at(Point { x: point.x, y: point.y }))
+    }
+}
+
+pub(super) fn edge_window(window: &WebviewWindow) -> Result<(edge_attachment::Point, EdgeBounds), String> {
+    let (display, origin) = display(window)?;
+    let desktop = window.state::<Desktop>();
+    desktop.window.lock().unwrap().walk.refresh(&display);
+    Ok((edge_attachment::Point { x: origin.x, y: origin.y }, EdgeBounds(display)))
+}
+
+pub(super) fn move_edge(window: &WebviewWindow, origin: edge_attachment::Point, restore: bool) -> Result<(), String> {
+    let (display, current) = display(window)?;
+    let mut origin = Point { x: origin.x, y: origin.y };
+    if restore {
+        origin.x = origin.x.clamp(0.0, (display.work.width - display.size.width).max(0.0));
+        origin.y = origin.y.clamp(0.0, (display.work.height - display.size.height).max(0.0));
+    } else if !display.work.contains(display.window_at(origin)) {
+        return Err(STALE.into());
+    }
+    if display.position(origin) != display.position(current) || !window.is_visible().unwrap_or(false) {
+        window.set_position(display.position(origin)).map_err(|error| error.to_string())?;
+        utterance::refresh(window.app_handle());
+    }
+    Ok(())
+}
+
 fn style(state: &Value) -> [&Value; 6] {
     [
         &state["avatar"]["id"],
@@ -327,9 +422,11 @@ fn permits(style: &Value, kind: MotionKind) -> bool {
     match kind {
         MotionKind::Walk => {
             style["avatar"]["id"] == "yoruichi"
-                && style["avatar"]["look"] == "storm"
+                && style["avatar"]["look"].as_str().is_some_and(|look| admitted_walks().any(|entry| entry == look))
                 && style["avatar"]["framing"] == "full"
                 && style["avatar"]["motion"] == true
+                && options["walk_auto"] == true
+                && matches!(options["initiative"].as_str(), Some("rare" | "event"))
                 && options["busy"] == false
                 && options["reduced"] == false
                 && options["quiet"] != true
@@ -339,11 +436,27 @@ fn permits(style: &Value, kind: MotionKind) -> bool {
     }
 }
 
+fn admitted_walks() -> impl Iterator<Item = &'static str> {
+    walk_sources().map(|(look, _)| look)
+}
+
+fn walk_sources() -> impl Iterator<Item = (&'static str, &'static str)> {
+    env!("COMPANION_ADMITTED_WALKS").split(',').filter_map(|entry| entry.split_once(':'))
+}
+
 #[derive(Deserialize)]
 struct Obstacle {
     monitor: String,
     #[serde(flatten)]
     area: Rect,
+}
+
+pub(super) fn exclusions(style: &Value, monitor: &str) -> Vec<[f64; 4]> {
+    style["walk"]["walk_obstacles"].as_array().into_iter().flatten()
+        .filter_map(|value| serde_json::from_value::<Obstacle>(value.clone()).ok())
+        .filter(|obstacle| obstacle.monitor == monitor)
+        .map(|Obstacle { area, .. }| [area.x, area.y, area.width, area.height])
+        .collect()
 }
 
 fn clear_path(style: &Value, display: &Display, bounds: Rect) -> bool {
@@ -411,6 +524,13 @@ fn desktop_window(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn input_available() -> bool {
+    #[cfg(windows)]
+    { platform::input_desktop() }
+    #[cfg(not(windows))]
+    { true }
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -437,7 +557,6 @@ fn presentation_current(
         (Some(id), Some(route)) => {
             route.id == id
                 && permits(style, route.kind)
-                && (!route.blind_cursor || style["walk"]["walk_auto"] == true)
                 && route.last_frame.is_none_or(|previous| previous < frame)
         }
         (None, None) => state
@@ -458,7 +577,7 @@ fn restore_current_input(window: &WebviewWindow, desktop: &Desktop) {
             let _ = platform::set_overlay_input(window, mask.as_deref().unwrap_or_default());
         }
         Mode::Observe => {
-            if platform::enable_overlay_passthrough(window).is_ok() {
+            if !desktop.capture.is_running() && platform::enable_overlay_passthrough(window).is_ok() {
                 let _ = window.show();
             }
         }
@@ -473,15 +592,21 @@ pub(super) fn get_overlay_space(app: AppHandle) -> Result<Space, String> {
     let overlay = overlay_window(&app)?;
     let (display, origin) = display(&overlay)?;
     let monitors = overlay.available_monitors().unwrap_or_default().iter().map(monitor_id).collect();
-    let cursor = cursor(&overlay, &display);
-    let input = platform::selective_overlay_input(&app);
+    let input = input_available() && platform::selective_overlay_input(&app);
     let desktop = app.state::<Desktop>();
+    let interactive = {
+        let state = desktop.window.lock().unwrap();
+        input && state.mode.mode == Mode::Desktop && !state.input_locked
+    };
+    let cursor = if interactive { cursor(&overlay, &display) } else { None };
     let mut state = desktop.window.lock().unwrap();
     state.walk.refresh(&display);
     Ok(Space {
         epoch: state.walk.epoch,
-        interactive: state.mode.mode == Mode::Desktop && input,
+        interactive,
         cursor,
+        walk_admitted_looks: admitted_walks().collect(),
+        walk_sources: walk_sources().collect(),
         monitor: display.monitor,
         monitors,
         scale: display.scale,
@@ -503,7 +628,7 @@ pub(super) fn begin_overlay_motion(
     guard_cursor: Option<bool>,
 ) -> Result<(), String> {
     desktop_window(&window)?;
-    if kind == MotionKind::Walk && game_session::game_active(window.app_handle()) {
+    if kind == MotionKind::Walk && game_session::blocks_desktop_initiative(window.app_handle()) {
         return Err(GAME_BUSY.into());
     }
     if !valid_id(&route_id) {
@@ -513,14 +638,14 @@ pub(super) fn begin_overlay_motion(
     let desktop = window.state::<Desktop>();
     let mut window_state = desktop.window.lock().unwrap();
     window_state.walk.refresh(&display);
-    if window_state.mode.mode != Mode::Desktop {
+    if window_state.mode.mode != Mode::Desktop || window_state.input_locked || !input_available() {
         return Err(NOT_DESKTOP.into());
     }
     let style = window_state.overlay.as_ref().ok_or(STALE)?;
     if window_state.walk.epoch != epoch
         || style["animation"]["epoch"].as_u64() != Some(scene_epoch)
         || !permits(style, kind)
-        || window_state.walk.active.is_some()
+        || window_state.walk.active.is_some() || window_state.edge.is_some()
         || window_state
             .walk
             .cursor_mask
@@ -529,10 +654,9 @@ pub(super) fn begin_overlay_motion(
     {
         return Err(STALE.into());
     }
-    let blind_cursor = guard_cursor.unwrap_or(false);
     if kind == MotionKind::Walk {
-        if blind_cursor && style["walk"]["walk_auto"] != true {
-            return Err("Самостоятельные прогулки выключены.".into());
+        if guard_cursor != Some(true) || window_state.surface.kind.is_open() {
+            return Err(STALE.into());
         }
         let limits = limits.ok_or("Для прогулки нужны границы маршрута.")?;
         if !limits.min_x.is_finite()
@@ -562,16 +686,14 @@ pub(super) fn begin_overlay_motion(
         {
             return Err("Маршрут выходит за границы рабочей области.".into());
         }
-        if blind_cursor
-            && cursor(&window, &display).is_some_and(|cursor| {
-                path.overlaps(Rect {
-                    x: cursor.x - 32.0,
-                    y: cursor.y - 32.0,
-                    width: 64.0,
-                    height: 64.0,
-                })
+        if cursor(&window, &display).is_none_or(|cursor| {
+            path.overlaps(Rect {
+                x: cursor.x - 32.0,
+                y: cursor.y - 32.0,
+                width: 64.0,
+                height: 64.0,
             })
-        {
+        }) {
             return Err("Указатель находится возле маршрута.".into());
         }
     }
@@ -582,7 +704,6 @@ pub(super) fn begin_overlay_motion(
         display,
         line_y: origin.y,
         limits,
-        blind_cursor,
         last_frame: None,
         last_update: Instant::now(),
         last_origin: origin,
@@ -606,6 +727,10 @@ pub(super) fn present_overlay_frame(
     let desktop = window.state::<Desktop>();
     let mut state = desktop.window.lock().unwrap();
     state.walk.refresh(&display);
+    if state.input_locked || route_id.is_some() && !input_available() {
+        state.walk.active = None;
+        return Err(STALE.into());
+    }
     if state.mode.mode != Mode::Desktop {
         return Err(NOT_DESKTOP.into());
     }
@@ -630,7 +755,6 @@ pub(super) fn present_overlay_frame(
         let route = state.walk.active.as_ref().ok_or(STALE)?;
         if route.id != id
             || !permits(style, route.kind)
-            || (route.blind_cursor && style["walk"]["walk_auto"] != true)
             || route.display != display
             || route.last_frame.is_some_and(|previous| previous >= frame)
         {
@@ -660,8 +784,8 @@ pub(super) fn present_overlay_frame(
                 .unwrap_or_default();
             let shape = visible_bounds(mask, display.size);
             let swept = path_bounds(shape, route.last_origin, proposed);
-            let pointer = cursor(&window, &display).is_some_and(|cursor| {
-                let margin = if route.blind_cursor { 32.0 } else { 1.0 };
+            let pointer = cursor(&window, &display).is_none_or(|cursor| {
+                let margin = 32.0;
                 let area = Rect {
                     x: cursor.x - margin,
                     y: cursor.y - margin,
@@ -716,7 +840,9 @@ pub(super) fn present_overlay_frame(
                 }
             };
             if fallback {
-                let _ = set_mode(window.app_handle(), Mode::Observe, false);
+                if set_mode(window.app_handle(), Mode::Observe).is_err() {
+                    let _ = set_mode(window.app_handle(), Mode::Panel);
+                }
             } else {
                 restore_current_input(&window, &desktop);
             }
@@ -799,7 +925,8 @@ pub(super) fn end_overlay_motion(
         return Err(STALE.into());
     }
     let motion = state.walk.active.take().unwrap();
-    if commit == Some(true) && motion.kind == MotionKind::Drag && motion.last_frame.is_some() {
+    if commit == Some(true) && motion.kind == MotionKind::Drag && motion.last_frame.is_some()
+        && !state.input_locked && input_available() {
         let character = state
             .overlay
             .as_ref()
@@ -816,82 +943,87 @@ pub(super) fn end_overlay_motion(
     Ok(())
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Action {
-    Walk,
-    Stop,
-    Home,
+pub(super) enum Preference {
     Pin,
-    Auto,
-    Anchor,
-    Corner,
-    Panel,
 }
 
-pub(super) fn dispatch(app: &AppHandle, action: Action) -> Result<(), String> {
-    if matches!(action, Action::Walk) && game_session::game_active(app) {
-        return Err(GAME_BUSY.into());
-    }
-    if matches!(action, Action::Panel) {
-        set_mode(app, Mode::Panel, false)?;
-        return Ok(());
-    }
-    if matches!(action, Action::Pin) {
-        return toggle_pin(app);
-    }
+pub(super) fn suspend_initiative(app: &AppHandle) {
     let desktop = app.state::<Desktop>();
     let mut state = desktop.window.lock().unwrap();
-    if matches!(action, Action::Stop | Action::Corner) {
+    if state.walk.active.as_ref().is_some_and(|motion| motion.kind == MotionKind::Walk) {
         state.walk.active = None;
     }
     drop(state);
-    if matches!(action, Action::Corner) {
-        let window = overlay_window(app)?;
-        if !platform::selective_overlay_input(app) {
-            return Err(UNSUPPORTED.into());
-        }
-        lower_corner(&window, None)?;
-        app.state::<Desktop>().window.lock().unwrap().walk.invalidate();
-        refresh_overlay_revision(app);
-    }
-    app.emit_to(
-        "overlay",
-        WALK_EVENT,
-        serde_json::json!({ "action": action }),
-    )
-    .map_err(|error| error.to_string())
+    let _ = app.emit_to("overlay", WALK_EVENT, serde_json::json!({ "action": "suspend" }));
 }
 
 #[tauri::command]
-pub(super) fn walk_overlay_action(window: WebviewWindow, action: Action) -> Result<(), String> {
-    dispatch(window.app_handle(), action)
+pub(super) fn walk_overlay_action(window: WebviewWindow, action: Preference) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err(UNSUPPORTED.into());
+    }
+    match action {
+        Preference::Pin => toggle_pin(window.app_handle()),
+    }
+}
+
+#[tauri::command]
+pub(super) fn walk_overlay_actions(
+    window: WebviewWindow,
+    visible: bool,
+    immediate: Option<bool>,
+) -> Result<bool, String> {
+    desktop_window(&window)?;
+    if !cfg!(windows) { return Ok(false); }
+    let app = window.app_handle();
+    let kind = if visible {
+        let desktop = app.state::<Desktop>();
+        let suppressed = desktop.window.lock().unwrap().overlay.as_ref()
+            .is_some_and(|view| view["actions_suppressed"] == true);
+        if suppressed || game_session::blocks_desktop_initiative(app)
+            || !super::surface::can_show_actions(app) {
+            return Ok(false);
+        }
+        "actions"
+    } else if immediate == Some(true) {
+        "hide_actions"
+    } else {
+        "dismiss_actions"
+    };
+    app.emit_to("main", "companion://surface", serde_json::json!({ "kind": kind }))
+        .map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 #[tauri::command]
 pub(super) fn walk_overlay_menu(window: WebviewWindow) -> Result<(), String> {
-    use tauri::menu::{Menu, MenuItem};
-
     desktop_window(&window)?;
     let app = window.app_handle();
-    let menu = Menu::new(app).map_err(|error| error.to_string())?;
-    for (id, title) in [
-        ("walk-run", "Прогуляться"),
-        ("walk-stop", "Стой"),
-        ("walk-home", "Домой"),
-        ("walk-pin", "Закрепить здесь"),
-        ("walk-auto", "Гулять самостоятельно"),
-        ("walk-corner", "Вернуть в угол"),
-        ("panel", "Открыть панель"),
-    ].into_iter().chain(super::utterance::MENU) {
-        let item = MenuItem::with_id(app, id, title, true, None::<&str>)
+    let desktop = app.state::<Desktop>();
+    if !input_available() || desktop.capture.is_running() {
+        return Err(NOT_DESKTOP.into());
+    }
+    let (question, ready) = {
+        let state = desktop.window.lock().unwrap();
+        if state.mode.mode != Mode::Desktop || !state.mode.interactive || state.input_locked || state.walk.dragging() {
+            return Err(NOT_DESKTOP.into());
+        }
+        let view = state.overlay.as_ref().ok_or(STALE)?;
+        (super::surface::question_action(view), view["reply_ready"] == true)
+    };
+    if super::surface::can_show_actions(app) {
+        return app.emit_to("main", "companion://surface", serde_json::json!({ "kind": "actions" }))
+            .map_err(|error| error.to_string());
+    }
+    // Retain a keyboard-accessible native fallback when passive placement isn't safe.
+    let menu = tauri::menu::Menu::new(app).map_err(|error| error.to_string())?;
+    let actions = [Some(question), ready.then_some(("read", "Читать")), Some(("settings", "Настройки"))];
+    for (id, title) in actions.into_iter().flatten() {
+        let item = tauri::menu::MenuItem::with_id(app, id, title, true, None::<&str>)
             .map_err(|error| error.to_string())?;
         menu.append(&item).map_err(|error| error.to_string())?;
-    }
-    if super::utterance::reply_ready(app) {
-        let reply = MenuItem::with_id(app, "open-reply", "Ответ готов", true, None::<&str>)
-            .map_err(|error| error.to_string())?;
-        menu.append(&reply).map_err(|error| error.to_string())?;
     }
     window.popup_menu(&menu).map_err(|error| error.to_string())
 }
@@ -937,7 +1069,7 @@ fn toggle_pin(app: &AppHandle) -> Result<(), String> {
         };
         (character, changes)
     };
-    app.emit_to("overlay", WALK_EVENT, serde_json::json!({ "action": Action::Stop }))
+    app.emit_to("overlay", WALK_EVENT, serde_json::json!({ "action": "stop" }))
         .map_err(|error| error.to_string())?;
     emit_profile(app, &character, changes)
 }
@@ -947,8 +1079,6 @@ fn toggle_pin(app: &AppHandle) -> Result<(), String> {
 pub(super) struct ProfileChanges {
     #[serde(skip_serializing_if = "Option::is_none")]
     walk_home: Option<Home>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    walk_auto: Option<bool>,
 }
 
 #[tauri::command]
@@ -1020,9 +1150,10 @@ pub(super) fn restore_overlay_home(
     let walk = &snapshot["walk"];
     let pinned = walk["walk_pinned"] == true;
     if !matches!(mode, Mode::Desktop | Mode::Observe)
+        || state.input_locked || !input_available()
         || state.walk.epoch != epoch
         || (!pinned && (state.walk.restored || mode != Mode::Desktop))
-        || state.walk.active.is_some()
+        || state.walk.active.is_some() || state.edge.is_some()
         || snapshot["animation"]["epoch"].as_u64() != Some(scene_epoch)
     {
         return Err(STALE.into());
@@ -1056,7 +1187,7 @@ pub(super) fn restore_overlay_home(
         window.set_position(display.position(origin)).map_err(|error| error.to_string())?;
     }
     let mut state = desktop.window.lock().unwrap();
-    if state.mode.mode != mode || state.walk.epoch != epoch || state.walk.active.is_some()
+    if state.mode.mode != mode || state.walk.epoch != epoch || state.walk.active.is_some() || state.edge.is_some()
         || state.overlay.as_ref().is_none_or(|snapshot| snapshot["animation"]["epoch"].as_u64() != Some(scene_epoch))
     {
         return Err(STALE.into());
@@ -1107,8 +1238,21 @@ mod tests {
             "avatar": {"id":"yoruichi","look":"storm","framing":"full","motion":true},
             "animation":{"epoch":3},
             "scale":1.0,
-            "walk":{"busy":false,"reduced":false,"walk_pinned":false,"overlay_drag":true,"walk_obstacles":[]}
+            "walk":{"initiative":"event","walk_auto":true,"busy":false,"reduced":false,"walk_pinned":false,"overlay_drag":true,"walk_obstacles":[]}
         })
+    }
+
+    #[test]
+    fn walk_permissions_come_from_the_build_instead_of_the_webview_command() {
+        let mut scene = storm();
+        assert_eq!(permits(&scene, MotionKind::Walk), admitted_walks().any(|look| look == "storm"));
+        scene["walk"]["walk_admitted_looks"] = json!(["unapproved-look"]);
+        scene["avatar"]["look"] = json!("unapproved-look");
+        assert!(!permits(&scene, MotionKind::Walk));
+        scene["avatar"]["look"] = json!("storm");
+        scene["avatar"]["framing"] = json!("head");
+        assert!(!permits(&scene, MotionKind::Walk));
+        assert!(permits(&scene, MotionKind::Drag));
     }
 
     #[test]
@@ -1160,6 +1304,22 @@ mod tests {
         assert!(!permits(&scene, MotionKind::Drag));
         scene["walk"]["walk_pinned"] = json!(false);
         scene["avatar"]["framing"] = json!("torso");
+        assert!(!permits(&scene, MotionKind::Walk));
+    }
+
+    #[test]
+    fn obsolete_motion_commands_cannot_be_deserialized_as_preferences() {
+        for action in ["walk", "inspect", "home", "corner", "stop", "anchor", "suspend", "auto", "panel"] {
+            assert!(serde_json::from_value::<Preference>(json!(action)).is_err());
+        }
+        assert!(serde_json::from_value::<Preference>(json!("pin")).is_ok());
+        assert!(serde_json::from_value::<ProfileChanges>(json!({"walk_auto":true})).is_err());
+        let mut scene = storm();
+        scene["walk"]["initiative"] = json!("off");
+        assert!(!permits(&scene, MotionKind::Walk));
+        assert!(permits(&scene, MotionKind::Drag));
+        scene["walk"]["initiative"] = json!("event");
+        scene["walk"]["walk_auto"] = json!(false);
         assert!(!permits(&scene, MotionKind::Walk));
     }
 

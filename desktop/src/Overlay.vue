@@ -5,6 +5,7 @@ import Avatar from './Avatar.vue';
 import { ipc } from './ipc';
 import type { Mode, OverlayState } from './types';
 import type { Silhouette } from './silhouette';
+import { useOverlayAttention } from './useOverlayAttention';
 import { useOverlayWalk } from './useOverlayWalk';
 
 const state = ref<OverlayState>();
@@ -12,7 +13,9 @@ const mode = ref<Mode>('panel');
 const visible = ref(document.visibilityState === 'visible');
 const revision = ref<number>();
 const avatar = ref<InstanceType<typeof Avatar>>();
-const walk = useOverlayWalk(state, mode, visible, revision);
+const walk = useOverlayWalk(state, mode, visible, revision, (clip) => avatar.value?.prepareReaction(clip) ?? Promise.resolve(false));
+const attention = useOverlayAttention(state, mode, visible, revision, walk.attend, walk.attentionBlocked,
+  { tracking: walk.edgeSeated, update: walk.edgeSector });
 let disposed = false;
 let receivedState = false;
 let receivedMode = false;
@@ -20,6 +23,12 @@ const listeners: Array<() => void> = [];
 let lastShown: Silhouette | undefined;
 let anchorKey = '';
 let anchorInFlight = '';
+let suppressContext = false;
+let overAvatar = false;
+let hoverTimer: ReturnType<typeof setTimeout> | undefined;
+let hintTimer: ReturnType<typeof setTimeout> | undefined;
+const hintKey = 'companion-desktop-question-hint';
+let hinted = localStorage.getItem(hintKey) === 'shown';
 
 function nativeRevision(next?: number) {
   if (next !== undefined && (revision.value === undefined || next > revision.value)) revision.value = next;
@@ -59,30 +68,93 @@ function sendAnchor() {
   });
 }
 
+watch(walk.isCarrying, sendAnchor);
+
 function presented(shown: Silhouette) {
   lastShown = shown;
   walk.present(shown);
+  attention.present(shown);
   sendAnchor();
+  if (!hinted && hintTimer === undefined && actionsAvailable()) {
+    hintTimer = setTimeout(async () => {
+      hintTimer = undefined;
+      if (!actionsAvailable() || overAvatar || walk.pointerBusy()) return;
+      hinted = true;
+      if (await ipc.walkActions(true).catch(() => false)) {
+        localStorage.setItem(hintKey, 'shown');
+        hintTimer = setTimeout(() => {
+          hintTimer = undefined;
+          if (!overAvatar) void ipc.walkActions(false).catch(() => undefined);
+        }, 1200);
+      }
+    }, 750);
+  }
+}
+
+function hitAt(x: number, y: number) {
+  return avatar.value?.silhouetteHit(x, y);
+}
+
+function actionsAvailable() {
+  return mode.value === 'desktop' && visible.value && state.value?.actions_suppressed !== true;
+}
+
+function resetHover() {
+  clearTimeout(hoverTimer);
+  hoverTimer = undefined;
+  overAvatar = false;
+}
+
+function leaveAvatar(immediate = false) {
+  if (!overAvatar && !immediate) return;
+  resetHover();
+  void ipc.walkActions(false, immediate).catch(() => undefined);
+}
+
+function hoverAvatar() {
+  if (overAvatar) return;
+  overAvatar = true;
+  hoverTimer = setTimeout(() => {
+    hoverTimer = undefined;
+    if (actionsAvailable() && overAvatar && !walk.pointerBusy()) void ipc.walkActions(true).catch(() => undefined);
+  }, 400);
 }
 
 function press(event: PointerEvent) {
-  const hit = avatar.value?.silhouetteHit(event.clientX, event.clientY);
-  if (hit) walk.press(event, hit);
+  if (event.button === 2) {
+    suppressContext = walk.pointerBusy() || Boolean(event.buttons & 1);
+    return;
+  }
+  leaveAvatar(true);
+  walk.press(event, hitAt(event.clientX, event.clientY));
 }
 
 function move(event: PointerEvent) {
-  walk.move(event);
+  const hit = hitAt(event.clientX, event.clientY);
+  if (hit && !event.buttons && !walk.pointerBusy() && actionsAvailable()) hoverAvatar();
+  else leaveAvatar();
+  walk.move(event, hit, hitAt);
   sendAnchor();
 }
 
 function release(event: PointerEvent, cancelled = false) {
-  void walk.release(event, cancelled);
+  void walk.release(event, cancelled, hitAt(event.clientX, event.clientY));
   sendAnchor();
 }
 
 function popup(event: MouseEvent) {
-  if (avatar.value?.silhouetteHit(event.clientX, event.clientY)) void walk.menu();
+  const blocked = suppressContext || Boolean(event.buttons & 1) || walk.pointerBusy();
+  suppressContext = false;
+  if (!blocked && avatar.value?.silhouetteHit(event.clientX, event.clientY)) {
+    clearTimeout(hoverTimer);
+    overAvatar = true;
+    void walk.menu();
+  }
 }
+
+watch([mode, visible, () => state.value?.actions_suppressed], () => {
+  if (!actionsAvailable()) leaveAvatar(true);
+});
 
 onMounted(async () => {
   document.addEventListener('visibilitychange', visibility);
@@ -116,6 +188,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  resetHover();
+  clearTimeout(hintTimer);
   document.removeEventListener('visibilitychange', visibility);
   for (const stop of listeners) stop();
 });
@@ -124,7 +198,7 @@ onBeforeUnmount(() => {
 <template>
   <main v-if="(mode === 'observe' || mode === 'desktop') && visible && state?.avatar" class="overlay"
     :class="{ 'overlay--desktop': mode === 'desktop' }" :inert="mode === 'observe' ? true : undefined"
-    @pointerdown="press" @pointermove="move" @pointerup="release($event)"
+    @pointerdown="press" @pointermove="move" @pointerleave="leaveAvatar()" @pointerup="release($event)"
     @pointercancel="release($event, true)" @lostpointercapture="release($event, true)"
     @contextmenu.prevent="popup">
     <div class="overlay-stage">

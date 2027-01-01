@@ -69,6 +69,7 @@ export class AvatarScene {
     this.canvas.dataset.framing = frame;
     this.canvas.dataset.action = clip?.action ?? "still";
     this.canvas.dataset.phase = clip?.phase ?? "";
+    this.canvas.dataset.variant = clip?.variant ?? "";
     this.paint();
   }
 
@@ -102,6 +103,20 @@ export class AvatarScene {
     image.onerror = () => { current.failed = true; wake(); };
     image.src = url;
     return current;
+  }
+
+  async prepareClip(clip) {
+    const current = this.playing;
+    if (!current?.view.clips.includes(clip)) return false;
+    const paths = new Set([frameAt(clip, 0).path, current.view.still]);
+    try {
+      await Promise.all([...paths].map(async path => {
+        const entry = this.image(current.pack.url(path));
+        await entry.image.decode();
+        entry.ready = true;
+      }));
+    } catch { return false; }
+    return this.playing?.view === current.view && this.playing.pack === current.pack;
   }
 
   paint() {
@@ -139,13 +154,18 @@ export class AvatarScene {
     }
   }
 
-  zoneAt(clientX, clientY) {
+  contactAt(clientX, clientY) {
     if (this.canvas.hidden || !this.shown) return null;
     const point = pointOnCanvas(this.canvas, clientX, clientY);
     if (!point) return null;
     if (this.context.getImageData(point[0], point[1], 1, 1).data[3] < 16) return null;
     const {view, clip, elapsed} = this.shown;
-    return zoneAt(geometryAt(view, clip, elapsed).zones, point[0], point[1]);
+    if (clip && (clip.action !== "idle" || clip.from !== "neutral" || clip.to !== "neutral")) return null;
+    const {zones, anchors} = geometryAt(view, clip, elapsed);
+    const zone = zoneAt(zones, point[0], point[1]);
+    if (!zone) return null;
+    const side = anchors.face ? point[0] < anchors.face[0] ? "left" : "right" : undefined;
+    return {zone, side};
   }
 
   effectLayout(effect) {

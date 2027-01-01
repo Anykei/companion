@@ -1,5 +1,7 @@
 // Both clients sample one semantic timeline. No model or renderer owns its timers.
-const allowedGestures = new Set(["wave", "shy", "joy", "point", "think"]);
+const allowedGestures = new Set(["wave", "shy", "joy", "point", "think", "touch"]);
+const lookDirections = new Set(["left", "right", "up", "down"]);
+const contactVariants = new Set(["stroke", "ear", "tail"]);
 const attendAt = 350;
 const attendEnd = 930;
 const thinkAt = 4000;
@@ -17,7 +19,7 @@ export function createDirector() {
   let epoch = 0, serial = 0, previous = "", previousAt = 0;
   let turn, gesture, transition, sound;
   const spoken = new Set();
-  let cooldown = 0, hidden = false, reduced = false, quiet = false;
+  let cooldown = 0, previousInitiative = false, hidden = false, reduced = false, quiet = false;
   let waiting = "expressive", effects = true;
 
   function reset() {
@@ -27,6 +29,7 @@ export function createDirector() {
     turn = gesture = transition = sound = undefined;
     spoken.clear();
     cooldown = 0;
+    previousInitiative = false;
     return epoch;
   }
 
@@ -123,12 +126,16 @@ export function createDirector() {
     return true;
   }
 
-  function touch(version, time, clip, duration) {
-    if (version !== epoch || hidden || reduced || (quiet && clip !== "think") || !Number.isFinite(time) || time < cooldown
-        || !allowedGestures.has(clip) || !Number.isFinite(duration) || duration <= 0) return false;
+  function touch(version, time, clip, duration, variant, initiative = false) {
+    if (version !== epoch || hidden || reduced || (quiet && clip !== "think") || !Number.isFinite(time)
+        || (time < cooldown && (initiative || !previousInitiative))
+        || !allowedGestures.has(clip) || !Number.isFinite(duration) || duration <= 0
+        || (clip === "touch" ? !contactVariants.has(variant) || initiative
+          : variant !== undefined && (clip !== "think" || !lookDirections.has(variant)))) return false;
     gesture = { action: clip === "think" ? "look" : clip, legacy: clip, phase: "once", at: time,
-      until: time + Math.min(duration, 3000) };
+      until: time + duration, variant };
     cooldown = gesture.until + 500;
+    previousInitiative = initiative;
     return true;
   }
 
@@ -139,13 +146,14 @@ export function createDirector() {
     if (transition && time >= transition.until) transition = undefined;
 
     let action = "idle", phase = "hold", clip = "idle", cue = "none", stampMs = 0;
-    let nextAt;
+    let nextAt, variant;
     const set = (command) => {
       action = command.action;
       phase = command.phase;
       clip = command.legacy;
       stampMs = command.at;
       nextAt = command.until;
+      variant = command.variant;
     };
 
     if (hidden || reduced) {
@@ -184,14 +192,14 @@ export function createDirector() {
     }
 
     const requestId = turn?.id ?? (sound?.state === "playing" ? sound.utteranceId : null);
-    const key = JSON.stringify([epoch, requestId, action, phase, clip, stampMs]);
+    const key = JSON.stringify([epoch, requestId, action, phase, clip, stampMs, variant]);
     const changed = key !== previous;
     if (changed) {
       serial++;
       previous = key;
       previousAt = stampMs || time;
     }
-    return { epoch, requestId, serial, clip, cue, action, phase, stampMs: previousAt, variant: undefined,
+    return { epoch, requestId, serial, clip, cue, action, phase, stampMs: previousAt, variant,
       changed, nextAt, pointed: turn?.pointed ?? false };
   }
 

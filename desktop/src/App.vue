@@ -2,6 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { stillUrl } from '../../web/atelier/assets.js';
 import Avatar from './Avatar.vue';
+import AvatarActions from './AvatarActions.vue';
+import AvatarConversation from './AvatarConversation.vue';
 import CaptureSourceDialog from './CaptureSourceDialog.vue';
 import ConfirmDialog from './ConfirmDialog.vue';
 import CropDialog from './CropDialog.vue';
@@ -13,10 +15,15 @@ import WalkSettings from './WalkSettings.vue';
 import { avatarSettings, chatModes, moodLabels, scenarioLabels } from './domain';
 import type { Exchange } from './domain';
 import { hasGestureZones } from './gesture-zones';
+import type { Contact } from './director';
 import { useDesktop } from './useDesktop';
-import type { CharacterId, ChatMode, Framing, Profile, ProfilePatch, Scenario, SpeechCorner, WalkAction } from './types';
+import type { CharacterId, ChatMode, DesktopSurface, Framing, Profile, ProfilePatch, Scenario, SpeechCorner } from './types';
 
 const state = reactive(useDesktop());
+const stageAvatar = ref<InstanceType<typeof Avatar>>();
+function gesture(contact: Contact) {
+  void state.gesture(contact, (clip) => stageAvatar.value?.prepareReaction(clip) ?? Promise.resolve(false));
+}
 const page = ref<'chat' | 'profile' | 'persona' | 'system' | 'game'>('chat');
 const draft = ref<Profile>();
 const visibleProfile = computed(() => draft.value ?? state.profile);
@@ -33,6 +40,27 @@ const framingLabels: Record<Framing, string> = { head: 'Голова', torso: '�
 const fileInput = ref<HTMLInputElement>();
 const thread = ref<HTMLElement>();
 const questionInput = ref<HTMLTextAreaElement>();
+const compact = ref<InstanceType<typeof AvatarConversation>>();
+const compactHost = ref<HTMLElement>();
+const questionShortcut = ref('');
+let openGameSettings = false;
+const filePicking = ref(false);
+const clipboardStatus = ref('');
+const compactKind = computed(() => {
+  const kind = state.surface?.kind;
+  return kind === 'home' || kind === 'compose' || kind === 'read' ? kind : undefined;
+});
+const nativeSurface = computed<DesktopSurface | undefined>(() => {
+  const kind = state.surface?.kind;
+  if (kind === 'compose' && state.pendingCrop) return 'crop';
+  if (kind === 'compose' && (state.prompt || state.captureSources || state.captureBusy && lastKind === 'confirm')) return 'confirm';
+  return kind;
+});
+const compactStatus = computed(() => clipboardStatus.value || state.chat.notice || state.actionError || state.serviceError
+  || state.streamStatus || state.modelError);
+const canSendCompact = computed(() => Boolean(state.profile && state.chat.draft.trim() && !state.active && !attachmentBusy.value
+  && !state.profileBusy && !state.serviceError));
+const canAttachCompact = computed(() => Boolean(state.profile && !attachmentBusy.value && state.chat.attachments.length < 2));
 const replacement = ref<number>();
 const busyHere = computed(() => state.active?.character === state.character?.id && state.active !== undefined);
 const attachmentBusy = computed(() => busyHere.value || state.captureBusy || state.inputBusy || state.preparing
@@ -54,21 +82,32 @@ function edit() {
   page.value = 'profile';
 }
 
-function closePage() { page.value = 'chat'; draft.value = undefined; }
+function closePage() {
+  if (state.surface?.kind === 'settings') {
+    if (page.value === 'system') state.closeSurface();
+    else page.value = 'system';
+  } else page.value = 'chat';
+  draft.value = undefined;
+}
 function system() {
   draft.value = undefined;
+  if (state.surface) {
+    if (state.surface.kind === 'settings' && page.value === 'system') state.closeSurface();
+    else state.showSurface('settings');
+    return;
+  }
   page.value = page.value === 'system' ? 'chat' : 'system';
   if (page.value === 'system') void state.refreshOverlaySpace();
 }
 
 function game() {
   draft.value = undefined;
-  page.value = page.value === 'game' ? 'chat' : 'game';
-}
-
-function walkControl(action: WalkAction) {
-  if (action === 'walk' || action === 'home') closePage();
-  void state.walkAction(action);
+  if (state.surface && state.surface.kind !== 'settings') {
+    openGameSettings = true;
+    state.showSurface('settings');
+    return;
+  }
+  page.value = page.value === 'game' ? state.surface?.kind === 'settings' ? 'system' : 'chat' : 'game';
 }
 
 function choose(id: CharacterId) { closePage(); state.choose(id); }
@@ -100,6 +139,7 @@ async function confirmPersona(title: string, text: string, accept: string) {
 function openFiles(index?: number) {
   replacement.value = index;
   if (!fileInput.value) return;
+  filePicking.value = true;
   fileInput.value.multiple = index === undefined;
   fileInput.value.click();
 }
@@ -108,12 +148,14 @@ function fileChange(event: Event) {
   const node = event.target as HTMLInputElement;
   const selected = Array.from(node.files ?? []);
   node.value = '';
+  filePicking.value = false;
   if (selected.length) void state.addFiles(selected, replacement.value, 'import');
   replacement.value = undefined;
 }
 
 function paste(event: ClipboardEvent) {
-  if (page.value !== 'chat' || state.pendingCrop || state.prompt || attachmentBusy.value) return;
+  if (state.surface ? state.surface.kind !== 'compose' : page.value !== 'chat') return;
+  if (state.pendingCrop || state.prompt || attachmentBusy.value) return;
   const files = event.clipboardData?.files;
   if (files?.length) {
     event.preventDefault();
@@ -122,7 +164,15 @@ function paste(event: ClipboardEvent) {
 }
 
 function shortcut(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || event.defaultPrevented || state.pendingCrop || state.captureSources || state.prompt) return;
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229
+      || state.pendingCrop || state.captureSources || state.prompt || filePicking.value) return;
+  if (state.surface) {
+    if (state.surface.kind === 'closed') return;
+    event.preventDefault();
+    if (state.surface.kind === 'settings' && page.value !== 'system') closePage();
+    else state.closeSurface();
+    return;
+  }
   event.preventDefault();
   if (page.value === 'persona') page.value = 'profile';
   else if (page.value !== 'chat') closePage();
@@ -130,14 +180,30 @@ function shortcut(event: KeyboardEvent) {
 }
 
 function submitKey(event: KeyboardEvent) {
-  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
-  void state.submit();
+  if (!event.repeat) void state.submit();
+}
+
+function submitCompact() { if (canSendCompact.value) void state.submit(false, false, true); }
+
+function followUp() {
+  if (state.readItem) state.replyTo(state.readItem);
+  state.showSurface('compose');
+}
+
+async function copyAnswer() {
+  const item = state.readItem;
+  if (!item) return;
+  try { await navigator.clipboard.writeText(item.answer); }
+  catch { if (state.readItem === item) clipboardStatus.value = 'Не удалось скопировать ответ.'; return; }
+  if (state.readItem === item) clipboardStatus.value = 'Ответ скопирован.';
 }
 
 function discussChoice() {
   state.discussChoice();
-  questionInput.value?.focus();
+  if (state.surface) state.showSurface('compose');
+  else questionInput.value?.focus();
 }
 
 function example(value: string) {
@@ -149,12 +215,14 @@ function example(value: string) {
 
 function compare() {
   state.startCompare();
-  questionInput.value?.focus();
+  if (state.surface) state.showSurface('compose');
+  else questionInput.value?.focus();
 }
 
 function reply(item: Exchange) {
   state.replyTo(item);
-  questionInput.value?.focus();
+  if (state.surface) state.showSurface('compose');
+  else questionInput.value?.focus();
 }
 
 async function changeScenario(event: Event) {
@@ -185,17 +253,94 @@ watch(() => state.revealConversation, async () => {
   if (thread.value) thread.value.scrollTop = thread.value.scrollHeight;
 });
 watch(() => state.mode, (mode) => {
-  if (mode !== 'panel' && page.value === 'game') closePage();
+  if (!state.surface && mode !== 'panel' && page.value === 'game') closePage();
 });
-onMounted(() => { document.addEventListener('keydown', shortcut); document.addEventListener('paste', paste); });
-onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); document.removeEventListener('paste', paste); });
+watch(() => state.surface, (shown) => {
+  clipboardStatus.value = '';
+  if (shown?.kind === 'settings') {
+    page.value = openGameSettings ? 'game' : 'system';
+    openGameSettings = false;
+    draft.value = undefined;
+    void state.refreshOverlaySpace();
+  } else if (shown?.kind === 'history') {
+    page.value = 'chat';
+    draft.value = undefined;
+  }
+});
+watch(() => state.diagnostics?.question_shortcut, (value) => { questionShortcut.value = value ?? ''; });
+
+let lastSurface: typeof state.surface;
+let lastKind: DesktopSurface | undefined;
+let lastHeight: number | undefined;
+let geometryObserver: ResizeObserver | undefined;
+async function syncCompactGeometry() {
+  await nextTick();
+  const kind = nativeSurface.value;
+  const shown = state.surface;
+  if (!kind || !shown) return;
+  const measured = kind === 'compose' || kind === 'home' || kind === 'read';
+  const article = kind === 'read' ? compactHost.value?.querySelector('article') : undefined;
+  const overflow = article ? Math.max(0, article.scrollHeight - article.clientHeight) : 0;
+  const height = measured && compactHost.value
+    ? Math.min(kind === 'read' ? 450 : 520, Math.ceil(compactHost.value.getBoundingClientRect().height) + overflow) : undefined;
+  const activate = shown !== lastSurface && shown.activate;
+  if (kind === lastKind && height === lastHeight && !activate) return;
+  lastSurface = shown;
+  lastKind = kind;
+  lastHeight = height;
+  try { await state.syncSurface(kind, height, activate); }
+  catch { return; }
+  if (activate && state.surface === shown && nativeSurface.value === kind) compact.value?.focus();
+}
+watch([nativeSurface, () => state.surface], () => void syncCompactGeometry(), { flush: 'post' });
+watch(compactHost, (host) => {
+  geometryObserver?.disconnect();
+  if (host) {
+    geometryObserver = new ResizeObserver(() => void syncCompactGeometry());
+    geometryObserver.observe(host);
+  }
+});
+function blurCompact() {
+  const kind = state.surface?.kind;
+  if ((kind !== 'compose' && kind !== 'read') || filePicking.value || state.captureBusy
+      || state.inputBusy || state.pendingCrop || state.prompt || state.captureSources) return;
+  state.closeSurface();
+}
+onMounted(() => {
+  document.addEventListener('keydown', shortcut);
+  document.addEventListener('paste', paste);
+  window.addEventListener('blur', blurCompact);
+});
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', shortcut);
+  document.removeEventListener('paste', paste);
+  window.removeEventListener('blur', blurCompact);
+  geometryObserver?.disconnect();
+});
 watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'sync' });
 </script>
 
 <template>
-  <div class="app-shell">
+  <div v-if="state.surface?.kind === 'actions'" class="compact-host compact-host--actions">
+    <AvatarActions :ready="Boolean(state.currentAnswer)" :busy="busyHere" :retry="Boolean(state.chat.draft.trim() && state.chat.notice)" :loading="!state.profile && state.loading"
+      @ask="state.showSurface('compose')" @read="state.openAnswer" @settings="system" @stop="state.stop"
+      @enter="state.hoverActions(true)" @leave="state.hoverActions(false)" />
+  </div>
+  <div v-else-if="compactKind" class="compact-host" ref="compactHost">
+    <AvatarConversation ref="compact" :kind="compactKind" :name="state.profile?.name ?? state.character?.name ?? 'Companion Lab'"
+      :draft="state.chat.draft" :text="state.readItem?.answer" :status="compactStatus" :busy="Boolean(state.active)"
+      :can-send="canSendCompact" :can-attach="canAttachCompact" :ready="Boolean(state.currentAnswer)"
+      :retry="Boolean(state.chat.draft.trim() && state.chat.notice)" :loading="!state.profile && state.loading"
+      :attachments="state.chat.attachments" :can-capture-window="Boolean(state.diagnostics?.capture_window)"
+      :can-capture-display="Boolean(state.diagnostics?.capture_display)" @update:draft="state.chat.draft = $event"
+      @ask="state.showSurface('compose')" @close="state.closeSurface" @read="state.openAnswer" @stop="state.stop"
+      @capture="state.capture" @settings="system" @send="submitCompact" @follow="followUp" @copy="copyAnswer" @file="openFiles()"
+      @remove="state.chat.attachments.splice($event, 1)" />
+    <button v-if="compactKind === 'home' && state.serviceError" type="button" class="quiet compact-restart" @click="state.initialize(true)">Перезапустить службу</button>
+  </div>
+  <div v-else-if="state.surface?.kind !== 'closed'" class="app-shell" :class="{ 'app-shell--service': state.surface?.kind === 'settings' }">
     <header class="topbar">
-      <a class="brand" href="#dialogue" @click.prevent="closePage()"><span class="brand-mark" aria-hidden="true">✦</span>Companion Lab</a>
+      <a class="brand" href="#dialogue" @click.prevent="state.surface ? state.showSurface('home') : closePage()"><span class="brand-mark" aria-hidden="true">✦</span>Companion Lab</a>
       <div class="topbar-actions">
         <button v-if="state.answerReady" type="button" class="quiet ready-answer" @click="state.openAnswer">Ответ готов</button>
         <button class="quiet" type="button" title="Открыть доступный для взаимодействия оверлей"
@@ -206,6 +351,8 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
         </button>
         <button class="quiet" type="button" title="Скрыть героиню и панель" @click="state.setMode('hidden')">Скрыть</button>
         <button class="quiet" type="button" :aria-pressed="page === 'system'" @click="system">Настройки</button>
+        <button v-if="state.surface?.kind === 'settings'" class="quiet" type="button" :disabled="!state.profile" @click="edit">Героиня</button>
+        <button v-if="state.surface?.kind === 'settings'" class="quiet" type="button" @click="state.showSurface('history')">История</button>
       </div>
     </header>
 
@@ -217,7 +364,7 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
     </div>
 
     <main id="dialogue" class="main-grid">
-      <aside class="character-card" aria-label="Героиня">
+      <aside v-if="state.surface?.kind !== 'settings'" class="character-card" aria-label="Героиня">
         <div class="stage" :class="state.character ? `stage--${state.character.id}` : ''">
           <div class="stage-controls" v-if="visibleProfile">
             <div class="stage-actions">
@@ -227,10 +374,10 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
             </div>
             <button type="button" class="quiet stage-edit" :disabled="busyHere || page === 'profile'" @click="edit">Настроить</button>
           </div>
-          <Avatar v-if="displayAvatar && visibleProfile" :key="state.character?.id" :settings="displayAvatar" :name="visibleProfile.name"
+          <Avatar v-if="displayAvatar && visibleProfile" ref="stageAvatar" :key="state.character?.id" :settings="displayAvatar" :name="visibleProfile.name"
             view="2d" :framing="state.effectiveFraming" :animation="state.animation"
             :interactive="canTouchLook && state.gesturesEnabled" :active="state.mode === 'panel'" effects
-            @gesture="state.gesture" />
+            @gesture="gesture" />
           <p v-else class="stage-placeholder" role="status">{{ state.loading ? 'Запуск локальной службы…' : 'Героини загружаются из локальной службы.' }}</p>
           <p v-if="state.utterance && state.mode === 'panel'" class="stage-utterance" :class="{ 'stage-utterance--thought': state.utterance.kind === 'thought' }"
             role="status">{{ state.utterance.caption }}</p>
@@ -287,8 +434,40 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
         @allowed-games="(games) => state.updateSettings({ game_allowed: games })"
         @auto-start="(enabled) => state.updateSettings({ game_auto_start: enabled })" />
       <SystemSettings v-else-if="page === 'system'" :settings="state.settings" :diagnostics="state.diagnostics" :has-model="Boolean(state.model)"
-        :vision="state.vision" @close="closePage" @scale="state.updateSettings({ overlay_scale: $event })" @move="state.position"
+        :vision="state.vision" @close="closePage" @scale="state.updateSettings({ overlay_scale: $event })"
         @shortcut="state.configureShortcut" @refresh="state.getDiagnostics" @quit="state.quit" @verify="state.verifyVision" @vision="state.markCapability">
+        <section v-if="state.surface?.kind === 'settings'" class="settings-group" aria-labelledby="appearance-and-model">
+          <h3 id="appearance-and-model">Героиня и модель</h3>
+          <label v-if="state.cast.length > 1" class="field">Героиня
+            <select :value="state.character?.id" @change="state.choose(($event.target as HTMLSelectElement).value as CharacterId)">
+              <option v-for="person in state.cast" :key="person.id" :value="person.id">{{ state.profiles[person.id]?.name ?? person.name }}</option>
+            </select>
+          </label>
+          <label v-if="state.availableFramings.length > 1" class="field framing-field">Крупность персонажа
+            <select aria-label="Крупность персонажа" :value="state.effectiveFraming" :disabled="state.profileBusy" @change="changeFraming">
+              <option v-for="framing in state.availableFramings" :key="framing" :value="framing">{{ framingLabels[framing] }}</option>
+            </select>
+          </label>
+          <label class="field">Локальная модель
+            <select aria-label="Локальная модель" :value="state.model" :disabled="Boolean(state.active) || state.preparing || !state.models.length"
+              @change="state.updateSettings({ model: ($event.target as HTMLSelectElement).value })">
+              <option v-if="!state.models.length" value="">{{ state.modelBusy ? 'Поиск моделей…' : 'Нет модели' }}</option>
+              <option v-for="item in state.models" :key="item" :value="item">{{ item }}</option>
+            </select>
+          </label>
+          <button class="quiet" type="button" :disabled="state.modelBusy" @click="state.loadModels">Обновить модели</button>
+          <p v-if="state.modelError" role="status">{{ state.modelError }}</p>
+        </section>
+        <section v-if="state.surface?.kind === 'settings'" class="settings-group" aria-labelledby="question-shortcut-heading">
+          <h3 id="question-shortcut-heading">Быстрый вопрос</h3>
+          <form class="inline-controls" @submit.prevent="state.configureQuestionShortcut(questionShortcut)">
+            <label class="field">Сочетание для вопроса
+              <input v-model="questionShortcut" autocomplete="off" placeholder="Ctrl+Alt+J" />
+            </label>
+            <button type="submit" class="quiet">Сохранить</button>
+          </form>
+          <p v-if="state.diagnostics?.question_shortcut_detail" role="status">{{ state.diagnostics.question_shortcut_detail }}</p>
+        </section>
         <section class="settings-group" aria-labelledby="speech-settings">
           <h3 id="speech-settings">Реплики рядом с героиней</h3>
           <div class="inline-controls" role="group" aria-label="Вид реакции">
@@ -316,7 +495,7 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
             <button type="button" class="quiet" :disabled="!state.utterance" @click="state.stopUtterance()">Остановить реплику</button>
           </div>
         </section>
-        <section class="settings-group" aria-labelledby="match-settings">
+        <section v-if="gameScene" class="settings-group" aria-labelledby="match-settings">
           <h3 id="match-settings">Матч</h3>
           <p v-if="state.match?.outcome" role="status">{{ state.match.outcome === 'win' ? 'Победа отмечена' : 'Поражение отмечено' }}</p>
           <p v-if="state.matchResolutionRequired" role="status">Выбери «Следующий матч», чтобы отметить новый исход.</p>
@@ -327,8 +506,8 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
           </div>
         </section>
         <WalkSettings v-if="state.profile" :profile="state.profile" :diagnostics="state.diagnostics" :space="state.overlaySpace"
-          :busy="state.profileBusy" @action="walkControl" @save="state.saveProfile(state.profile!.id, $event)"
-          :desktop-active="state.mode === 'desktop'" @refresh="state.refreshOverlaySpace" />
+          :busy="state.profileBusy" @pin="state.togglePin" @save="state.saveProfile(state.profile!.id, $event)"
+          :desktop-active="state.mode === 'desktop'" :initiative-reason="state.desktopInitiativeReason" @refresh="state.refreshOverlaySpace" />
       </SystemSettings>
 
       <section v-else class="workspace chat" aria-labelledby="chat-heading">
@@ -413,7 +592,7 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
         </div>
 
         <p v-if="state.chat.notice || state.streamStatus || state.modelError" class="notice chat-notice" role="status">{{ state.chat.notice || state.streamStatus || state.modelError }}</p>
-        <form class="composer" @submit.prevent="state.submit()">
+        <form v-if="!state.surface" class="composer" @submit.prevent="state.submit()">
           <div v-if="state.chat.relatedAnswerId" class="chat-link">
             <span>Ответ на совет</span>
             <button v-if="state.chat.missingAdvice" type="button" class="quiet" @click="state.retryAsNew">Отправить как новый вопрос</button>
@@ -439,7 +618,6 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
           <textarea ref="questionInput" v-model="state.chat.draft" aria-label="Сообщение" rows="2" maxlength="4000"
             :disabled="!state.profile || busyHere || state.preparing || state.clearing" placeholder="Задай вопрос героине…" @keydown="submitKey"></textarea>
           <div class="composer-actions">
-            <input ref="fileInput" type="file" accept="image/png,image/jpeg,image/webp" hidden @change="fileChange" />
             <button class="quiet" type="button" :disabled="!state.profile || attachmentBusy || state.chat.attachments.length >= 2" @click="openFiles()">Добавить файл</button>
             <button v-if="state.character?.id === 'yoruichi' && !state.chat.relatedAnswerId && !state.chat.discussChoice" class="quiet"
               type="button" :disabled="attachmentBusy" @click="discussChoice">Обсудить мой выбор</button>
@@ -465,13 +643,18 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
           </div>
           <p v-if="!state.active && state.chat.attachments.length && state.replyHint" id="reply-hint" class="subtle">{{ state.replyHint }}</p>
         </form>
+        <footer v-else class="workspace-footer">
+          <button type="button" class="primary" @click="state.showSurface('compose')">Спросить</button>
+        </footer>
         <footer class="chat-footer">Локальная модель · Диалоги хранятся до выхода</footer>
       </section>
     </main>
-    <CaptureSourceDialog v-if="state.captureSources" :kind="state.captureSources.kind" :items="state.captureSources.items"
+  </div>
+  <input ref="fileInput" type="file" accept="image/png,image/jpeg,image/webp" hidden @change="fileChange" @cancel="filePicking = false" />
+  <CaptureSourceDialog v-if="state.captureSources" :kind="state.captureSources.kind" :items="state.captureSources.items"
       @select="state.selectCaptureSource" @cancel="state.cancelCapture" />
     <CropDialog v-if="state.pendingCrop" :key="state.pendingCrop.id" :source="state.pendingCrop.data"
       :label="state.pendingCrop.label" :capture="state.pendingCrop.capture" @complete="state.acceptCrop" @cancel="state.cancelCrop" />
     <ConfirmDialog v-if="state.prompt" v-bind="state.prompt" @close="state.answerPrompt" />
-  </div>
+  <span class="visually-hidden" role="status">{{ state.currentAnswer ? 'Ответ готов к чтению.' : '' }}</span>
 </template>

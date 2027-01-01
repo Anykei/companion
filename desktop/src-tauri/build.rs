@@ -1,4 +1,7 @@
+mod build_walk_admission;
+
 fn main() {
+    build_walk_admission::verify();
     let commands = &[
         "get_characters",
         "get_profiles",
@@ -38,7 +41,12 @@ fn main() {
         "utterance_painted",
         "overlay_snapshot",
         "overlay_ready",
-        "move_overlay",
+        "set_cursor_attention",
+        "edge_fixture_available",
+        "attach_overlay_edge",
+        "present_overlay_edge",
+        "detach_overlay_edge",
+        "desktop_surface",
         "get_overlay_space",
         "begin_overlay_motion",
         "present_overlay_frame",
@@ -46,6 +54,7 @@ fn main() {
         "restore_overlay_home",
         "walk_overlay_action",
         "walk_overlay_menu",
+        "walk_overlay_actions",
         "walk_overlay_profile",
         "capture_once",
         "capture_sources",
@@ -66,6 +75,7 @@ fn main() {
         "game_auto_configure",
         "game_auto_preview",
         "configure_shortcut",
+        "configure_question_shortcut",
         "quit_app",
     ];
     let app = tauri_build::AppManifest::new().commands(commands);

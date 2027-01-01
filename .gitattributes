@@ -1,1 +1,2 @@
 start.sh text eol=lf
+/assets/companion-atelier.zip filter=lfs diff=lfs merge=lfs -text

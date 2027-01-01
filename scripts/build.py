@@ -119,7 +119,6 @@ def cargo_env(target):
 
 
 def test_source(target):
-    run(sys.executable, ROOT / "scripts" / "index_atelier_packs.py")
     with tempfile.TemporaryDirectory(prefix="companion-tests-") as temporary:
         env = os.environ | {"COMPANION_DATA_DIR": temporary}
         env.pop("COMPANION_TEST_BINARY", None)
@@ -230,7 +229,6 @@ def collect(bundle, target, label, appimage, version):
 
 
 def package(target, label, appimage):
-    run(sys.executable, ROOT / "scripts" / "index_atelier_packs.py")
     env, build_dir = cargo_env(target)
     version = json.loads((TAURI / "tauri.conf.json").read_text(encoding="utf-8"))["version"]
     formats = {"Windows": "nsis", "Linux": "deb,appimage" if appimage else "deb", "Darwin": "app,dmg"}
@@ -256,6 +254,9 @@ def main():
     if args.reuse_sidecars and args.action != "package":
         parser.error("--reuse-sidecars is available for package")
     target, label = checked_target(args.target)
+    if args.action != "sidecars":
+        run(sys.executable, ROOT / "scripts" / "atelier_archive.py", "restore")
+        run(sys.executable, ROOT / "scripts" / "index_atelier_packs.py")
     if args.action == "test":
         test_source(target)
     else:

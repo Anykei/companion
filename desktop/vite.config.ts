@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFile, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
@@ -14,6 +14,20 @@ const licenses = {
 
 export default defineConfig({
   plugins: [vue(), {
+    name: 'art-j-preview',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/art-j', (request, response, next) => {
+        const path = request.url?.split('?')[0] ?? '';
+        if (!/^\/(?:jumps\/(?:storm|yoruichi|yoruichi_cat)\/[a-z_]+\.json|looks\/(?:storm|yoruichi|yoruichi_cat)\/full\/(?:still\.png|edge1\.png|edge2\.png|life\/edge_2\.png|jumps\/[a-z_]+\/j_\d+\.png))$/.test(path)) return next();
+        readFile(fromHere(`../artifacts/art-j-preview${path}`), (error, data) => {
+          if (error) { response.statusCode = 404; response.end(); return; }
+          response.setHeader('Content-Type', path.endsWith('.json') ? 'application/json' : 'image/png');
+          response.end(data);
+        });
+      });
+    },
+  }, {
     name: 'bundle-licenses',
     apply: 'build',
     generateBundle() {

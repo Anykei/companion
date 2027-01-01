@@ -1,13 +1,17 @@
 {
   "name": "companion-lab-desktop",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.18.0" },
   "scripts": {
+    "assets:restore": "uv run --project .. --locked --python 3.12 python ../scripts/atelier_archive.py restore",
+    "predev": "npm run assets:restore",
     "dev": "vite --configLoader native",
+    "prebuild": "npm run assets:restore",
     "build": "vue-tsc --noEmit && vite build --configLoader native",
-    "test": "node --test tests/domain.test.mjs tests/director.test.mjs tests/atelier-pack.test.mjs tests/walk-plan.test.mjs tests/utterance.test.mjs",
+    "pretest": "npm run assets:restore",
+    "test": "node --test tests/domain.test.mjs tests/director.test.mjs tests/atelier-pack.test.mjs tests/desktop-gesture.test.mjs tests/walk-plan.test.mjs tests/utterance.test.mjs tests/edge-attachment.test.mjs",
     "test:ui": "npm run build && node --test tests/ui.test.mjs",
     "tauri": "tauri"
   },

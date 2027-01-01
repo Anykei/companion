@@ -4,7 +4,7 @@ import type { Attachment } from './domain';
 import type { Rectangle } from './image';
 import type {
   Character, CharacterId, ChatEvent, ChatMode, ChatRequest, CompanionPreferences, CompanionPreview,
-  CompanionPreviewOptions, CompanionState, CurrentMatch, DesktopAction, Diagnostics, Feedback, GameAutoPreview, GameCatalogEntry,
+  CompanionPreviewOptions, CompanionState, CurrentMatch, DesktopAction, DesktopSurface, Diagnostics, Feedback, GameAutoPreview, GameCatalogEntry, SurfaceAction,
   GameDiagnostic, GameId, GamePreview, GameProfile, GameSessionStatus, GameZone, MatchOutcome, MemoryAction, Mode,
   ModeEvent, OverlayFrame, OverlaySpace, OverlayState, PersonaPreview, PersonaRecord, Profile, ProfilePatch, ScreenPoint, Settings, Vision,
   Utterance, UtteranceAnchor, UtteranceDisposition, WalkAction, WalkProfilePatch,
@@ -90,6 +90,8 @@ export const ipc = {
   restart: () => invoke<void>('service_restart'),
   diagnostics: () => invoke<Diagnostics>('desktop_diagnostics'),
   mode: (mode: Mode) => invoke<ModeEvent>('set_window_mode', { mode }),
+  surface: (kind: DesktopSurface, revision: number, height?: number, activate = false) =>
+    invoke<void>('desktop_surface', { kind, revision, height, activate }),
   captureSources: (captureId: string, source: CaptureKind) =>
     invoke<CaptureSourceChoice[]>('capture_sources', { captureId, source }),
   capture: (captureId: string, source: CaptureKind, sourceId?: string) =>
@@ -97,9 +99,8 @@ export const ipc = {
   captureCrop: (captureId: string, rect: Rectangle) =>
     invoke<Omit<Attachment, 'label'>>('capture_crop', { captureId, rect }),
   captureCancel: (captureId: string) => invoke<void>('capture_cancel', { captureId }),
-  move: (direction: 'left' | 'right' | 'up' | 'down', step: number) =>
-    invoke<void>('move_overlay', { direction, step }),
   shortcut: (shortcut: string | null) => invoke<Diagnostics>('configure_shortcut', { shortcut }),
+  questionShortcut: (shortcut: string | null) => invoke<Diagnostics>('configure_question_shortcut', { shortcut }),
   publish: (state: OverlayState) => invoke<void>('publish_overlay', { state }),
   publishUtterance: (utterance: Utterance) => invoke<boolean>('publish_utterance', { utterance }),
   clearUtterance: (utteranceId: string) => invoke<void>('clear_utterance', { utteranceId }),
@@ -115,6 +116,7 @@ export const ipc = {
     invoke<void>('restore_overlay_home', { epoch, sceneEpoch, origin, baseOffset }),
   walkAction: (action: WalkAction) => invoke<void>('walk_overlay_action', { action }),
   walkMenu: () => invoke<void>('walk_overlay_menu'),
+  walkActions: (visible: boolean, immediate = false) => invoke<boolean>('walk_overlay_actions', { visible, immediate }),
   walkProfile: (characterId: CharacterId, changes: WalkProfilePatch) =>
     invoke<void>('walk_overlay_profile', { characterId, changes }),
   reopen: () => invoke<void>('overlay_open_panel'),
@@ -134,6 +136,8 @@ export const ipc = {
     listen<GameSessionStatus>('companion://game-session', ({ payload }) => callback(payload), { target: 'main' }),
   onDesktopAction: (callback: (action: DesktopAction) => void) =>
     listen<{ action: DesktopAction }>('companion://desktop-action', ({ payload }) => callback(payload.action), { target: 'main' }),
+  onSurface: (callback: (kind: SurfaceAction) => void) =>
+    listen<{ kind: SurfaceAction }>('companion://surface', ({ payload }) => callback(payload.kind), { target: 'main' }),
   onUtteranceDisposition: (callback: (disposition: UtteranceDisposition) => void) =>
     listen<UtteranceDisposition>('companion://utterance-disposition', ({ payload }) => callback(payload), { target: 'main' }),
 };

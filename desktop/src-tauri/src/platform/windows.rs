@@ -41,6 +41,7 @@ use windows::{
 
 #[path = "windows_game.rs"]
 mod game;
+pub(crate) use game::input_desktop;
 pub use game::{
     ApprovedClient, AutoTarget, FixtureTarget, GameCapture, GameGeometry, GameWindow,
     approve_client, game_preview, inspect_foreground,

@@ -1,0 +1,861 @@
+{
+  "contractVersion": 1,
+  "baseline": "93a22e870a442ec75d2e21ffdb3bec94915916a8",
+  "characterId": "yoruichi",
+  "schemaVersion": 1,
+  "baseKeys": {
+    "storm/head": [
+      "attend/notice/once",
+      "carry/air/hold",
+      "carry/air/in",
+      "carry/air/out",
+      "explain/brow/once",
+      "idle/blink/micro",
+      "idle/calm/hold",
+      "joy/laugh/once",
+      "look/down/once",
+      "look/left/once",
+      "look/right/once",
+      "look/up/once",
+      "point/left/once",
+      "point/right/once",
+      "react/doubt/once",
+      "react/focus/once",
+      "react/sad/once",
+      "react/sleepy/once",
+      "react/smile/once",
+      "react/surprise/once",
+      "react/tease/once",
+      "react/wink/once",
+      "settle/ease/once",
+      "shy/avert/once",
+      "talk/voice/hold",
+      "think.compare/a/hold",
+      "think.compare/a/in",
+      "think.compare/a/out",
+      "think.compare/a/ready",
+      "think.compare/blink/micro",
+      "think.compare/breath/micro",
+      "think.compare/shift/micro",
+      "think.reflect/a/hold",
+      "think.reflect/a/in",
+      "think.reflect/a/out",
+      "think.reflect/a/ready",
+      "think.reflect/blink/micro",
+      "think.reflect/breath/micro",
+      "think.reflect/shift/micro",
+      "wait_long/compare/micro",
+      "wait_long/reflect/micro",
+      "wave/nod/once"
+    ],
+    "storm/torso": [
+      "attend/focus/once",
+      "carry/a/hold",
+      "carry/a/in",
+      "carry/a/out",
+      "explain/palm/once",
+      "idle/blink/micro",
+      "idle/breeze/micro",
+      "idle/calm/hold",
+      "idle/glance/micro",
+      "joy/fist/once",
+      "look/down/once",
+      "look/left/once",
+      "look/right/once",
+      "look/up/once",
+      "point/left/once",
+      "point/right/once",
+      "react/doubt/once",
+      "react/focus/once",
+      "react/sad/once",
+      "react/sleepy/once",
+      "react/smile/once",
+      "react/surprise/once",
+      "react/tease/once",
+      "react/wink/once",
+      "settle/sigh/once",
+      "shy/cheek/once",
+      "shy/heart/once",
+      "talk/voice/hold",
+      "think.compare/a/hold",
+      "think.compare/a/in",
+      "think.compare/a/out",
+      "think.compare/a/ready",
+      "think.compare/blink/micro",
+      "think.compare/breath/micro",
+      "think.compare/shift/micro",
+      "think.reflect/a/hold",
+      "think.reflect/a/in",
+      "think.reflect/a/out",
+      "think.reflect/a/ready",
+      "think.reflect/blink/micro",
+      "think.reflect/breath/micro",
+      "think.reflect/shift/micro",
+      "wait_long/compare/micro",
+      "wait_long/reflect/micro",
+      "wave/greeting/once"
+    ],
+    "storm/full": [
+      "activity/book/hold",
+      "activity/book/in",
+      "activity/book/out",
+      "activity/book/ready",
+      "activity/glove/hold",
+      "activity/glove/in",
+      "activity/glove/out",
+      "activity/glove/ready",
+      "attend/a/once",
+      "carry/a/hold",
+      "carry/a/in",
+      "carry/a/out",
+      "carry/sway/micro",
+      "edge/swing/hold",
+      "edge/swing/in",
+      "edge/swing/out",
+      "explain/a/once",
+      "idle/a/hold",
+      "idle/blink/micro",
+      "joy/a/once",
+      "look/down/once",
+      "look/left/once",
+      "look/right/once",
+      "look/up/once",
+      "point/a/once",
+      "react/a/once",
+      "react/doubt/once",
+      "react/focus/once",
+      "react/sad/once",
+      "react/sleepy/once",
+      "react/smile/once",
+      "react/wink/once",
+      "settle/a/once",
+      "shy/a/once",
+      "sit/floor/hold",
+      "sit/floor/in",
+      "sit/floor/out",
+      "sleep/doze/hold",
+      "sleep/doze/in",
+      "sleep/doze/out",
+      "talk/a/hold",
+      "think.compare/a/hold",
+      "think.compare/a/in",
+      "think.compare/a/out",
+      "think.compare/a/ready",
+      "think.compare/blink/micro",
+      "think.compare/exhale/micro",
+      "think.compare/gaze/micro",
+      "think.reflect/a/hold",
+      "think.reflect/a/in",
+      "think.reflect/a/out",
+      "think.reflect/a/ready",
+      "think.reflect/blink/micro",
+      "think.reflect/exhale/micro",
+      "think.reflect/gaze/micro",
+      "wait_long/compare/micro",
+      "wait_long/reflect/micro",
+      "walk/left/hold",
+      "walk/left/in",
+      "walk/left/out",
+      "walk/right/hold",
+      "walk/right/in",
+      "walk/right/out",
+      "wave/a/once"
+    ],
+    "yoruichi/head": [
+      "attend/notice/once",
+      "carry/air/hold",
+      "carry/air/in",
+      "carry/air/out",
+      "explain/brow/once",
+      "idle/blink/micro",
+      "idle/calm/hold",
+      "joy/laugh/once",
+      "look/down/once",
+      "look/left/once",
+      "look/right/once",
+      "look/up/once",
+      "point/left/once",
+      "point/right/once",
+      "react/doubt/once",
+      "react/focus/once",
+      "react/sad/once",
+      "react/sleepy/once",
+      "react/smile/once",
+      "react/surprise/once",
+      "react/tease/once",
+      "react/wink/once",
+      "settle/ease/once",
+      "shy/avert/once",
+      "talk/voice/hold",
+      "think.compare/a/hold",
+      "think.compare/a/in",
+      "think.compare/a/out",
+      "think.compare/a/ready",
+      "think.compare/blink/micro",
+      "think.compare/breath/micro",
+      "think.compare/shift/micro",
+      "think.reflect/a/hold",
+      "think.reflect/a/in",
+      "think.reflect/a/out",
+      "think.reflect/a/ready",
+      "think.reflect/blink/micro",
+      "think.reflect/breath/micro",
+      "think.reflect/shift/micro",
+      "wait_long/compare/micro",
+      "wait_long/reflect/micro",
+      "wave/nod/once"
+    ],
+    "yoruichi/torso": [
+      "attend/focus/once",
+      "carry/a/hold",
+      "carry/a/in",
+      "carry/a/out",
+      "explain/index/once",
+      "explain/palm/once",
+      "idle/blink/micro",
+      "idle/breeze/micro",
+      "idle/calm/hold",
+      "idle/glance/micro",
+      "joy/fist/once",
+      "look/down/once",
+      "look/left/once",
+      "look/right/once",
+      "look/up/once",
+      "point/left/once",
+      "point/right/once",
+      "react/doubt/once",
+      "react/focus/once",
+      "react/hair/once",
+      "react/palm/once",
+      "react/sad/once",
+      "react/sleepy/once",
+      "react/smile/once",
+      "react/surprise/once",
+      "react/tease/once",
+      "react/wink/once",
+      "react/yawn/once",
+      "settle/sigh/once",
+      "shy/cheek/once",
+      "shy/giggle/once",
+      "shy/heart/once",
+      "talk/voice/hold",
+      "think.compare/a/hold",
+      "think.compare/a/in",
+      "think.compare/a/out",
+      "think.compare/a/ready",
+      "think.compare/blink/micro",
+      "think.compare/breath/micro",
+      "think.compare/shift/micro",
+      "think.reflect/a/hold",
+      "think.reflect/a/in",
+      "think.reflect/a/out",
+      "think.reflect/a/ready",
+      "think.reflect/blink/micro",
+      "think.reflect/breath/micro",
+      "think.reflect/shift/micro",
+      "wait_long/compare/micro",
+      "wait_long/reflect/micro",
+      "wave/greeting/once"
+    ],
+    "yoruichi/full": [
+      "activity/book/hold",
+      "activity/book/in",
+      "activity/book/out",
+      "activity/book/ready",
+      "activity/hair/hold",
+      "activity/hair/in",
+      "activity/hair/out",
+      "activity/hair/ready",
+      "attend/a/once",
+      "carry/a/hold",
+      "carry/a/in",
+      "carry/a/out",
+      "carry/sway/micro",
+      "edge/swing/hold",
+      "edge/swing/in",
+      "edge/swing/out",
+      "explain/a/once",
+      "idle/a/hold",
+      "idle/blink/micro",
+      "joy/a/once",
+      "look/down/once",
+      "look/left/once",
+      "look/right/once",
+      "look/up/once",
+      "point/a/once",
+      "react/a/once",
+      "react/doubt/once",
+      "react/focus/once",
+      "react/sad/once",
+      "react/sleepy/once",
+      "react/smile/once",
+      "react/wink/once",
+      "settle/a/once",
+      "shy/a/once",
+      "sit/floor/hold",
+      "sit/floor/in",
+      "sit/floor/out",
+      "sleep/doze/hold",
+      "sleep/doze/in",
+      "sleep/doze/out",
+      "talk/a/hold",
+      "think.compare/a/hold",
+      "think.compare/a/in",
+      "think.compare/a/out",
+      "think.compare/a/ready",
+      "think.compare/blink/micro",
+      "think.compare/exhale/micro",
+      "think.compare/gaze/micro",
+      "think.reflect/a/hold",
+      "think.reflect/a/in",
+      "think.reflect/a/out",
+      "think.reflect/a/ready",
+      "think.reflect/blink/micro",
+      "think.reflect/exhale/micro",
+      "think.reflect/gaze/micro",
+      "wait_long/compare/micro",
+      "wait_long/reflect/micro",
+      "walk/left/hold",
+      "walk/left/in",
+      "walk/left/out",
+      "walk/right/hold",
+      "walk/right/in",
+      "walk/right/out",
+      "wave/a/once"
+    ],
+    "yoruichi_cat/head": [
+      "attend/notice/once",
+      "carry/air/hold",
+      "carry/air/in",
+      "carry/air/out",
+      "explain/brow/once",
+      "idle/blink/micro",
+      "idle/calm/hold",
+      "idle/ears/micro",
+      "idle/glance/micro",
+      "joy/laugh/once",
+      "look/down/once",
+      "look/left/once",
+      "look/right/once",
+      "look/up/once",
+      "point/left/once",
+      "point/right/once",
+      "react/doubt/once",
+      "react/focus/once",
+      "react/sad/once",
+      "react/sleepy/once",
+      "react/smile/once",
+      "react/surprise/once",
+      "react/tease/once",
+      "react/wink/once",
+      "settle/ease/once",
+      "shy/avert/once",
+      "talk/voice/hold",
+      "think.compare/a/hold",
+      "think.compare/a/in",
+      "think.compare/a/out",
+      "think.compare/a/ready",
+      "think.compare/blink/micro",
+      "think.compare/breath/micro",
+      "think.compare/shift/micro",
+      "think.reflect/a/hold",
+      "think.reflect/a/in",
+      "think.reflect/a/out",
+      "think.reflect/a/ready",
+      "think.reflect/blink/micro",
+      "think.reflect/breath/micro",
+      "think.reflect/shift/micro",
+      "wait_long/compare/micro",
+      "wait_long/reflect/micro",
+      "wave/nod/once"
+    ],
+    "yoruichi_cat/torso": [
+      "attend/focus/once",
+      "carry/a/hold",
+      "carry/a/in",
+      "carry/a/out",
+      "explain/palm/once",
+      "idle/blink/micro",
+      "idle/breeze/micro",
+      "idle/calm/hold",
+      "idle/glance/micro",
+      "joy/fist/once",
+      "look/down/once",
+      "look/left/once",
+      "look/right/once",
+      "look/up/once",
+      "point/left/once",
+      "point/right/once",
+      "react/doubt/once",
+      "react/focus/once",
+      "react/sad/once",
+      "react/sleepy/once",
+      "react/smile/once",
+      "react/surprise/once",
+      "react/tease/once",
+      "react/wink/once",
+      "settle/sigh/once",
+      "shy/cheek/once",
+      "shy/heart/once",
+      "talk/voice/hold",
+      "think.compare/a/hold",
+      "think.compare/a/in",
+      "think.compare/a/out",
+      "think.compare/a/ready",
+      "think.compare/blink/micro",
+      "think.compare/breath/micro",
+      "think.compare/shift/micro",
+      "think.reflect/a/hold",
+      "think.reflect/a/in",
+      "think.reflect/a/out",
+      "think.reflect/a/ready",
+      "think.reflect/blink/micro",
+      "think.reflect/breath/micro",
+      "think.reflect/shift/micro",
+      "wait_long/compare/micro",
+      "wait_long/reflect/micro",
+      "wave/greeting/once"
+    ],
+    "yoruichi_cat/full": [
+      "activity/groom/hold",
+      "activity/groom/in",
+      "activity/groom/out",
+      "activity/groom/ready",
+      "activity/yarn/hold",
+      "activity/yarn/in",
+      "activity/yarn/out",
+      "activity/yarn/ready",
+      "attend/listen/once",
+      "carry/air/hold",
+      "carry/air/in",
+      "carry/air/out",
+      "carry/sway/micro",
+      "edge/paws/hold",
+      "edge/paws/in",
+      "edge/paws/out",
+      "explain/palm/once",
+      "idle/blink/micro",
+      "idle/calm/hold",
+      "idle/listen/micro",
+      "idle/tail/micro",
+      "joy/happy/once",
+      "look/down/once",
+      "look/left/once",
+      "look/right/once",
+      "look/up/once",
+      "point/left/once",
+      "point/right/once",
+      "react/doubt/once",
+      "react/focus/once",
+      "react/joy/once",
+      "react/sad/once",
+      "react/shy/once",
+      "react/sleepy/once",
+      "react/smile/once",
+      "react/startled/once",
+      "settle/slow_blink/once",
+      "shy/bashful/once",
+      "sit/loaf/hold",
+      "sit/loaf/in",
+      "sit/loaf/out",
+      "sleep/curled/hold",
+      "sleep/curled/in",
+      "sleep/curled/out",
+      "talk/mew/hold",
+      "think.compare/a/hold",
+      "think.compare/a/in",
+      "think.compare/a/out",
+      "think.compare/a/ready",
+      "think.compare/blink/micro",
+      "think.compare/listen/micro",
+      "think.compare/shift/micro",
+      "think.reflect/a/hold",
+      "think.reflect/a/in",
+      "think.reflect/a/out",
+      "think.reflect/a/ready",
+      "think.reflect/blink/micro",
+      "think.reflect/listen/micro",
+      "think.reflect/shift/micro",
+      "wait_long/compare/micro",
+      "wait_long/reflect/micro",
+      "walk/left/hold",
+      "walk/left/in",
+      "walk/left/out",
+      "walk/right/hold",
+      "walk/right/in",
+      "walk/right/out",
+      "wave/paw/once"
+    ]
+  },
+  "units": {
+    "A/storm": [
+      {
+        "key": "storm/full/walk/left/in",
+        "from": "neutral",
+        "to": "walk_left"
+      },
+      {
+        "key": "storm/full/walk/left/hold",
+        "from": "walk_left",
+        "to": "walk_left"
+      },
+      {
+        "key": "storm/full/walk/left/out",
+        "from": "walk_left",
+        "to": "neutral"
+      },
+      {
+        "key": "storm/full/walk/right/in",
+        "from": "neutral",
+        "to": "walk_right"
+      },
+      {
+        "key": "storm/full/walk/right/hold",
+        "from": "walk_right",
+        "to": "walk_right"
+      },
+      {
+        "key": "storm/full/walk/right/out",
+        "from": "walk_right",
+        "to": "neutral"
+      }
+    ],
+    "A/yoruichi": [
+      {
+        "key": "yoruichi/full/walk/left/in",
+        "from": "neutral",
+        "to": "walk_left"
+      },
+      {
+        "key": "yoruichi/full/walk/left/hold",
+        "from": "walk_left",
+        "to": "walk_left"
+      },
+      {
+        "key": "yoruichi/full/walk/left/out",
+        "from": "walk_left",
+        "to": "neutral"
+      },
+      {
+        "key": "yoruichi/full/walk/right/in",
+        "from": "neutral",
+        "to": "walk_right"
+      },
+      {
+        "key": "yoruichi/full/walk/right/hold",
+        "from": "walk_right",
+        "to": "walk_right"
+      },
+      {
+        "key": "yoruichi/full/walk/right/out",
+        "from": "walk_right",
+        "to": "neutral"
+      }
+    ],
+    "A/yoruichi_cat": [
+      {
+        "key": "yoruichi_cat/full/walk/left/in",
+        "from": "neutral",
+        "to": "walk_left"
+      },
+      {
+        "key": "yoruichi_cat/full/walk/left/hold",
+        "from": "walk_left",
+        "to": "walk_left"
+      },
+      {
+        "key": "yoruichi_cat/full/walk/left/out",
+        "from": "walk_left",
+        "to": "neutral"
+      },
+      {
+        "key": "yoruichi_cat/full/walk/right/in",
+        "from": "neutral",
+        "to": "walk_right"
+      },
+      {
+        "key": "yoruichi_cat/full/walk/right/hold",
+        "from": "walk_right",
+        "to": "walk_right"
+      },
+      {
+        "key": "yoruichi_cat/full/walk/right/out",
+        "from": "walk_right",
+        "to": "neutral"
+      }
+    ],
+    "B/storm/left": [
+      {
+        "key": "storm/full/look/left/micro",
+        "from": "edge_swing",
+        "to": "edge_swing",
+        "first": "full/life/edge_2.png",
+        "last": "full/life/edge_2.png"
+      }
+    ],
+    "B/storm/right": [
+      {
+        "key": "storm/full/look/right/micro",
+        "from": "edge_swing",
+        "to": "edge_swing",
+        "first": "full/life/edge_2.png",
+        "last": "full/life/edge_2.png"
+      }
+    ],
+    "B/storm/up": [
+      {
+        "key": "storm/full/look/up/micro",
+        "from": "edge_swing",
+        "to": "edge_swing",
+        "first": "full/life/edge_2.png",
+        "last": "full/life/edge_2.png"
+      }
+    ],
+    "B/storm/down": [
+      {
+        "key": "storm/full/look/down/micro",
+        "from": "edge_swing",
+        "to": "edge_swing",
+        "first": "full/life/edge_2.png",
+        "last": "full/life/edge_2.png"
+      }
+    ],
+    "B/yoruichi/left": [
+      {
+        "key": "yoruichi/full/look/left/micro",
+        "from": "edge_swing",
+        "to": "edge_swing",
+        "first": "full/edge1.png",
+        "last": "full/edge1.png"
+      }
+    ],
+    "B/yoruichi/right": [
+      {
+        "key": "yoruichi/full/look/right/micro",
+        "from": "edge_swing",
+        "to": "edge_swing",
+        "first": "full/edge1.png",
+        "last": "full/edge1.png"
+      }
+    ],
+    "B/yoruichi/up": [
+      {
+        "key": "yoruichi/full/look/up/micro",
+        "from": "edge_swing",
+        "to": "edge_swing",
+        "first": "full/edge1.png",
+        "last": "full/edge1.png"
+      }
+    ],
+    "B/yoruichi/down": [
+      {
+        "key": "yoruichi/full/look/down/micro",
+        "from": "edge_swing",
+        "to": "edge_swing",
+        "first": "full/edge1.png",
+        "last": "full/edge1.png"
+      }
+    ],
+    "B/yoruichi_cat/left": [
+      {
+        "key": "yoruichi_cat/full/look/left/micro",
+        "from": "edge_paws",
+        "to": "edge_paws",
+        "first": "full/edge2.png",
+        "last": "full/edge2.png"
+      }
+    ],
+    "B/yoruichi_cat/right": [
+      {
+        "key": "yoruichi_cat/full/look/right/micro",
+        "from": "edge_paws",
+        "to": "edge_paws",
+        "first": "full/edge2.png",
+        "last": "full/edge2.png"
+      }
+    ],
+    "B/yoruichi_cat/up": [
+      {
+        "key": "yoruichi_cat/full/look/up/micro",
+        "from": "edge_paws",
+        "to": "edge_paws",
+        "first": "full/edge2.png",
+        "last": "full/edge2.png"
+      }
+    ],
+    "B/yoruichi_cat/down": [
+      {
+        "key": "yoruichi_cat/full/look/down/micro",
+        "from": "edge_paws",
+        "to": "edge_paws",
+        "first": "full/edge2.png",
+        "last": "full/edge2.png"
+      }
+    ],
+    "C1/storm": [
+      {
+        "key": "storm/full/transfer/carry_to_edge/once",
+        "from": "carry",
+        "to": "edge_swing",
+        "first": "full/f_air3.png",
+        "last": "full/life/edge_2.png"
+      },
+      {
+        "key": "storm/full/transfer/edge_to_carry/once",
+        "from": "edge_swing",
+        "to": "carry",
+        "first": "full/life/edge_2.png",
+        "last": "full/f_air3.png"
+      }
+    ],
+    "C1/yoruichi": [
+      {
+        "key": "yoruichi/full/transfer/carry_to_edge/once",
+        "from": "carry",
+        "to": "edge_swing",
+        "first": "full/suspended.png",
+        "last": "full/edge1.png"
+      },
+      {
+        "key": "yoruichi/full/transfer/edge_to_carry/once",
+        "from": "edge_swing",
+        "to": "carry",
+        "first": "full/edge1.png",
+        "last": "full/suspended.png"
+      }
+    ],
+    "C1/yoruichi_cat": [
+      {
+        "key": "yoruichi_cat/full/transfer/carry_to_edge/once",
+        "from": "carry_air",
+        "to": "edge_paws",
+        "first": "full/carry2.png",
+        "last": "full/edge2.png"
+      },
+      {
+        "key": "yoruichi_cat/full/transfer/edge_to_carry/once",
+        "from": "edge_paws",
+        "to": "carry_air",
+        "first": "full/edge2.png",
+        "last": "full/carry2.png"
+      }
+    ],
+    "C2/storm/head/stroke": [
+      {
+        "key": "storm/head/touch/stroke/once",
+        "from": "neutral",
+        "to": "neutral",
+        "first": "head/still.png",
+        "last": "head/still.png"
+      }
+    ],
+    "C2/storm/torso/stroke": [
+      {
+        "key": "storm/torso/touch/stroke/once",
+        "from": "neutral",
+        "to": "neutral",
+        "first": "torso/still.png",
+        "last": "torso/still.png"
+      }
+    ],
+    "C2/storm/full/stroke": [
+      {
+        "key": "storm/full/touch/stroke/once",
+        "from": "neutral",
+        "to": "neutral",
+        "first": "full/still.png",
+        "last": "full/still.png"
+      }
+    ],
+    "C2/yoruichi/head/stroke": [
+      {
+        "key": "yoruichi/head/touch/stroke/once",
+        "from": "neutral",
+        "to": "neutral",
+        "first": "head/still.png",
+        "last": "head/still.png"
+      }
+    ],
+    "C2/yoruichi/torso/stroke": [
+      {
+        "key": "yoruichi/torso/touch/stroke/once",
+        "from": "neutral",
+        "to": "neutral",
+        "first": "torso/still.png",
+        "last": "torso/still.png"
+      }
+    ],
+    "C2/yoruichi/full/stroke": [
+      {
+        "key": "yoruichi/full/touch/stroke/once",
+        "from": "neutral",
+        "to": "neutral",
+        "first": "full/still.png",
+        "last": "full/still.png"
+      }
+    ],
+    "C2/yoruichi_cat/head/stroke": [
+      {
+        "key": "yoruichi_cat/head/touch/stroke/once",
+        "from": "neutral",
+        "to": "neutral",
+        "first": "head/still.png",
+        "last": "head/still.png"
+      }
+    ],
+    "C2/yoruichi_cat/head/ear": [
+      {
+        "key": "yoruichi_cat/head/touch/ear/once",
+        "from": "neutral",
+        "to": "neutral",
+        "first": "head/still.png",
+        "last": "head/still.png"
+      }
+    ],
+    "C2/yoruichi_cat/torso/stroke": [
+      {
+        "key": "yoruichi_cat/torso/touch/stroke/once",
+        "from": "neutral",
+        "to": "neutral",
+        "first": "torso/still.png",
+        "last": "torso/still.png"
+      }
+    ],
+    "C2/yoruichi_cat/torso/ear": [
+      {
+        "key": "yoruichi_cat/torso/touch/ear/once",
+        "from": "neutral",
+        "to": "neutral",
+        "first": "torso/still.png",
+        "last": "torso/still.png"
+      }
+    ],
+    "C2/yoruichi_cat/full/stroke": [
+      {
+        "key": "yoruichi_cat/full/touch/stroke/once",
+        "from": "neutral",
+        "to": "neutral",
+        "first": "full/still.png",
+        "last": "full/still.png"
+      }
+    ],
+    "C2/yoruichi_cat/full/ear": [
+      {
+        "key": "yoruichi_cat/full/touch/ear/once",
+        "from": "neutral",
+        "to": "neutral",
+        "first": "full/still.png",
+        "last": "full/still.png"
+      }
+    ],
+    "C2/yoruichi_cat/full/tail": [
+      {
+        "key": "yoruichi_cat/full/touch/tail/once",
+        "from": "neutral",
+        "to": "neutral",
+        "first": "full/still.png",
+        "last": "full/still.png"
+      }
+    ]
+  }
+}

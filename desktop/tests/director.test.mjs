@@ -4,7 +4,7 @@ import { registerHooks } from 'node:module';
 import test from 'node:test';
 import { createRenderer, nextTick, ref } from 'vue';
 import { createAtelierTimeline } from '../src/atelier-playback.ts';
-import { classifyTouch, createDirector, samePlayback, spritePoint } from '../src/director.ts';
+import { classifyTouch, contactReaction, createDirector, samePlayback, spritePoint } from '../src/director.ts';
 
 function start() {
   const director = createDirector();
@@ -12,6 +12,74 @@ function start() {
   assert.ok(director.begin(epoch, 'request-a', 0));
   return { director, epoch };
 }
+
+test('raw contact zones and dispositions choose the same gesture for either renderer', () => {
+  const react = (kind, zone, policy = 'reserved', mood = 'steady', look = 'storm', side = 'left') =>
+    contactReaction(kind, zone, policy, mood, look, side);
+  assert.deepEqual(react('tap', 'hand_l'), { gesture: 'wave' });
+  assert.deepEqual(react('tap', 'hand_r', 'reserved', 'low'), { gesture: 'think', direction: 'down' });
+  assert.deepEqual(react('tap', 'hair'), { gesture: 'think', direction: 'up' });
+  assert.deepEqual(react('tap', 'cheek'), { gesture: 'think', direction: 'right' });
+  assert.deepEqual(react('stroke', 'head', 'friendly'), { gesture: 'wave' });
+  assert.deepEqual(react('stroke', 'head', 'playful'), { gesture: 'joy' });
+  assert.deepEqual(react('hold', 'hair'), { gesture: 'think', direction: 'down' });
+  assert.deepEqual(react('tap', 'ear', 'reserved', 'steady', 'yoruichi_cat'), { gesture: 'think', direction: 'up' });
+  assert.deepEqual(react('tap', 'tail', 'reserved', 'steady', 'yoruichi_cat', 'right'), { gesture: 'think', direction: 'right' });
+  for (const zone of ['tail', 'ear', 'clothes', 'body', 'foot']) assert.equal(react('tap', zone), null);
+  assert.equal(react('tap', 'hand_l', 'off'), null);
+});
+
+test('a directed look keeps the exact clip and never substitutes another direction', () => {
+  const director = createDirector();
+  const epoch = director.reset();
+  const clip = (variant, path, action = 'look', phase = 'once') =>
+    ({ action, phase, variant, from: 'neutral', to: 'neutral', source: { type: 'frames', frames: [[path, 800]] }, safeMs: [] });
+  const timeline = createAtelierTimeline({
+    size: [10, 10], still: 'idle.png', anchors: {}, zones: [],
+    clips: [clip('calm', 'idle.png', 'idle', 'hold'), clip('left', 'left.png'), clip('right', 'right.png')],
+  });
+  assert.equal(director.touch(epoch, 100, 'wave', 800, 'left'), false);
+  assert.equal(director.touch(epoch, 100, 'think', 800, 'right'), true);
+  const direct = director.sample(101);
+  assert.equal(direct.variant, 'right');
+  assert.equal(timeline.draw(direct, 101).frame.path, 'right.png');
+  assert.equal(director.sample(901).variant, undefined);
+  assert.equal(timeline.draw({ ...direct, serial: direct.serial + 1, variant: 'down' }, 1000).frame.path, 'idle.png');
+});
+
+test('direct input overrides a glance without borrowing its cooldown', () => {
+  const director = createDirector();
+  const epoch = director.reset();
+  assert.ok(director.touch(epoch, 100, 'think', 800, 'left', true));
+  assert.ok(director.touch(epoch, 220, 'wave', 500));
+  assert.equal(director.sample(221).action, 'wave');
+  assert.equal(director.touch(epoch, 250, 'wave', 500), false);
+  assert.equal(director.touch(epoch, 250, 'think', 800, 'right', true), false);
+});
+
+test('all 36 authored gaze sequences keep their exact variant and return to neutral', () => {
+  for (const look of ['storm', 'yoruichi', 'yoruichi_cat']) {
+    const manifest = JSON.parse(readFileSync(
+      new URL(`../../web/atelier/packs/storm/looks/${look}/manifest.json`, import.meta.url), 'utf8'));
+    for (const [framing, view] of Object.entries(manifest.views)) {
+      for (const direction of ['left', 'right', 'up', 'down']) {
+        const label = `${look}/${framing}/${direction}`;
+        const clip = view.clips.find((candidate) => candidate.action === 'look' && candidate.variant === direction);
+        assert.ok(clip, label);
+        assert.equal(clip.phase, 'once', label);
+        assert.equal(clip.from, 'neutral', label);
+        assert.equal(clip.to, 'neutral', label);
+        const director = createDirector();
+        const epoch = director.reset();
+        assert.equal(director.touch(epoch, 10, 'think', 900, direction), true, label);
+        const timeline = createAtelierTimeline(view);
+        const drawn = timeline.draw(director.sample(250), 250);
+        assert.equal(drawn.clip, clip, label);
+        assert.notEqual(drawn.frame.path, view.still, label);
+      }
+    }
+  }
+});
 
 test('waiting switches at thresholds and keeps the selected pose for a long wait', () => {
   const { director } = start();
@@ -279,7 +347,7 @@ test('panel and desktop execute the same reserved touch policy, including restra
       await nextTick();
       panel.scenePack.value = pack;
       panel.setGesturesEnabled(true);
-      panel.gesture(hand);
+      panel.gesture({ kind: 'tap', zone: 'hand_l' });
       await nextTick();
       await nextTick();
       desktopApp = createApp({ setup() {
@@ -287,17 +355,26 @@ test('panel and desktop execute the same reserved touch policy, including restra
         return () => null;
       } });
       desktopApp.mount({});
-      const pointer = { pointerId: 1, isPrimary: true, button: 0, screenX: 10, screenY: 10,
+      const pointer = { pointerId: 1, isPrimary: true, button: 0, buttons: 1, screenX: 10, screenY: 10,
+        clientX: 10, clientY: 10, timeStamp: 0,
         currentTarget: { setPointerCapture: noop, hasPointerCapture: () => true, releasePointerCapture: noop } };
-      const hit = { zone: 'hand_l', canvas: { frame: {}, layout: {} } };
+      const hit = { zone: 'hand_l', canvas: {
+        view: pack.views.full,
+        frame: { frame: { path: 'body.png' }, offsetMs: 0 },
+        layout: { x: 0, y: 0, scale: 1, width: 300, height: 360 },
+        base: [150, 350], speech: { x: 150, y: 50 }, mask: [[5, 5, 25, 30]], still: true,
+      } };
+      desktop.present(hit.canvas);
       desktop.press(pointer, hit);
-      await desktop.release(pointer);
+      await desktop.release({ ...pointer, buttons: 0, timeStamp: 80 }, false, hit);
       assert.equal(panel.animation.value.action ?? 'idle', expected, name);
       assert.equal(desktop.localAnimation.value?.action ?? 'idle', expected, name);
+      const prior = desktop.localAnimation.value?.serial;
       desktop.press(pointer, hit);
-      desktop.move({ ...pointer, screenX: 60 });
-      await desktop.release(pointer);
-      assert.equal(desktop.localAnimation.value, undefined, 'a movement did not start a touch animation');
+      desktop.move({ ...pointer, screenX: 60, clientX: 60, timeStamp: 60 }, hit);
+      await desktop.release({ ...pointer, buttons: 0, timeStamp: 130 }, false, hit);
+      assert.ok(!desktop.localAnimation.value || desktop.localAnimation.value.serial === prior,
+        'a movement did not start a touch animation');
     } finally {
       desktopApp?.unmount();
       panelApp.unmount();

@@ -1,8 +1,9 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import { actionDuration, isAnimatedLook } from '../../web/atelier/assets.js';
-import { loadPack } from '../../web/atelier/packages.js';
-import { createDirector, samePlayback, sceneNow, touchReaction } from './director';
-import type { AnimationFrame, Clip, Gesture, PublicTurn } from './director';
+import { clipDuration, loadPack } from '../../web/atelier/packages.js';
+import type { AtelierClip } from '../../web/atelier/packages.js';
+import { createDirector, planContact, samePlayback, sceneNow } from './director';
+import type { AnimationFrame, Clip, Contact, Gesture, LookDirection, PublicTurn } from './director';
 import { avatarSettings, buildMessages, compareExample, greeting, newConversation, newId } from './domain';
 import type { Attachment, Conversation, Exchange } from './domain';
 import { checkImageFile, fromCapturePreview } from './image';
@@ -10,9 +11,9 @@ import { errorText, ipc } from './ipc';
 import type { CaptureKind, CaptureSourceChoice, NativeCapture } from './ipc';
 import { createUtterancePolicy, replyCaption } from './utterance';
 import type {
-  Character, CharacterId, ChatMode, CompanionState, DesktopAction, Diagnostics, Feedback, Framing, GameId, GameSessionStatus, MatchEvent, MatchOutcome,
+  Character, CharacterId, ChatMode, CompanionState, DesktopAction, DesktopSurface, Diagnostics, Feedback, Framing, GameId, GameSessionStatus, MatchEvent, MatchOutcome, SurfaceAction,
   Mode, ModeEvent, Mood, OverlaySpace, OverlayState, PersonaPolicy, Profile, ProfilePatch, Scenario, Settings, Utterance,
-  UtteranceDisposition, UtteranceSource, Vision, WalkAction,
+  UtteranceDisposition, UtteranceSource, Vision,
 } from './types';
 
 type Choice = 'accept' | 'cancel' | 'alternative';
@@ -29,13 +30,14 @@ interface CaptureTask { id: string; character: CharacterId; kind: CaptureKind; p
 interface Run { id: string; character: CharacterId; stopping: boolean; finished: boolean; started: number; publicTurn: PublicTurn; kind: 'compare' | 'reflect' }
 interface MatchOperation { id: string; matchId?: string }
 interface AnswerTicket { profileId: CharacterId; threadId: string; requestId: string; sceneEpoch: number }
+type ConversationSurface = Exclude<DesktopSurface, 'confirm' | 'crop'>;
 interface Presentation { line: Utterance; deadline: number; native: boolean; painted: boolean; answer?: AnswerTicket }
 
 const defaultSettings = (): Settings => ({ character: 'nika', model: '', overlay_scale: 1, shortcut: '' });
 const intervalSeconds = (milliseconds: number) => `${(milliseconds / 1000).toFixed(2).replace('.', ',')} с`;
 const moodForClip: Record<Clip, Mood> = {
   off: 'idle', still: 'idle', idle: 'idle', think: 'thinking', talk: 'talking',
-  point: 'point', wave: 'wave', joy: 'happy', shy: 'warm',
+  point: 'point', wave: 'wave', joy: 'happy', shy: 'warm', touch: 'idle',
 };
 const strictPolicy: PersonaPolicy = { initiative: 'off', touch: 'off', waiting: 'still' };
 const framings: Framing[] = ['head', 'torso', 'full'];
@@ -58,6 +60,9 @@ export function useDesktop() {
   });
   const settings = ref<Settings>(defaultSettings());
   const mode = ref<Mode>('panel');
+  const surface = shallowRef<{ kind: ConversationSurface; activate: boolean }>();
+  const selectedAnswer = shallowRef<AnswerTicket>();
+  let surfaceRevision = 0;
   const character = computed(() => cast.value.find((candidate) => candidate.id === settings.value.character));
   const profile = computed(() => profiles[settings.value.character]);
   const companion = computed(() => companionStates[settings.value.character]);
@@ -123,6 +128,7 @@ export function useDesktop() {
   let serviceListener: (() => void) | undefined;
   let walkProfileListener: (() => void) | undefined;
   let desktopActionListener: (() => void) | undefined;
+  let surfaceListener: (() => void) | undefined;
   let utteranceDispositionListener: (() => void) | undefined;
   let gameSessionListener: (() => void) | undefined;
   let gameRetry: ReturnType<typeof setTimeout> | undefined;
@@ -162,6 +168,17 @@ export function useDesktop() {
     && sceneMotion.value && sceneAnimated.value && touchPolicy.value !== 'off');
   const gameChat = () => chat.value.mode === 'game' || chat.value.mode === 'defeat';
   const playingGame = () => gameChat() || gameActive.value;
+  const gameBlocksDesktop = computed(() => gameChat() || (gameSession.value?.desktop_blocked ?? gameActive.value));
+  const desktopInitiativeReason = computed(() => {
+    if (gameBlocksDesktop.value) return 'Занятия приостановлены игровой сессией.';
+    if (reducedMotion.value) return 'В системе включено уменьшение движения.';
+    if (!sceneMotion.value) return 'Анимация героини выключена.';
+    if (cooler.value || restrainedMood.value) return 'Йоруичи сейчас отдыхает от инициативных действий.';
+    if (profile.value?.desktop_initiative === false) return 'Самостоятельность выключена.';
+    if (policy.value.initiative === 'off') return 'Инициатива выключена в настройках характера.';
+    if (readingReply.value || active.value) return 'Йоруичи занята текущим ответом.';
+    return '';
+  });
   const readingReply = computed(() => Boolean(pendingReply.value || utterance.value?.source.kind === 'reply'));
   const replyHint = computed(() => {
     if (settings.value.speech_mode !== 'speech') return 'Реплики выключены. Ответ будет в диалоге.';
@@ -172,7 +189,53 @@ export function useDesktop() {
 
   function answerBelongs(ticket: AnswerTicket) {
     return !disposed && ticket.profileId === settings.value.character && ticket.threadId === chat.value.id
-      && chat.value.exchanges.some(({ id, state }) => id === ticket.requestId && state === 'complete');
+      && chat.value.exchanges.some(({ id, state }) => id === ticket.requestId && (state === 'complete' || state === 'local'));
+  }
+
+  const readItem = computed(() => {
+    const ticket = selectedAnswer.value;
+    return ticket && answerBelongs(ticket) ? chat.value.exchanges.find(({ id }) => id === ticket.requestId) : undefined;
+  });
+  const currentAnswer = computed(() => answerReady.value && answerBelongs(answerReady.value) ? answerReady.value : undefined);
+  let actionsTimer: ReturnType<typeof setTimeout> | undefined;
+  let actionsHovered = false;
+
+  function showSurface(kind: ConversationSurface, activate = true) {
+    keepActions();
+    actionsHovered = false;
+    if (kind !== 'read') selectedAnswer.value = undefined;
+    surface.value = { kind, activate };
+  }
+
+  function keepActions() {
+    clearTimeout(actionsTimer);
+    actionsTimer = undefined;
+  }
+
+  function lingerActions() {
+    if (surface.value?.kind !== 'actions' || actionsHovered || actionsTimer !== undefined) return;
+    actionsTimer = setTimeout(() => {
+      actionsTimer = undefined;
+      if (surface.value?.kind === 'actions') showSurface('closed', false);
+    }, 600);
+  }
+
+  function hoverActions(inside: boolean) {
+    actionsHovered = inside;
+    if (inside) keepActions();
+    else lingerActions();
+  }
+
+  function syncSurface(kind: DesktopSurface, height?: number, activate = false) {
+    return ipc.surface(kind, ++surfaceRevision, height, activate);
+  }
+
+  function closeSurface() {
+    const kind = surface.value?.kind;
+    if (!kind || kind === 'closed') return;
+    invalidateImages();
+    answerPrompt('cancel');
+    showSurface(mode.value === 'panel' ? 'home' : 'closed', false);
   }
 
   function markAnswerReady(ticket?: AnswerTicket) {
@@ -180,10 +243,35 @@ export function useDesktop() {
   }
 
   function openAnswer() {
-    if (!answerReady.value || !answerBelongs(answerReady.value)) return;
+    const ticket = currentAnswer.value;
+    if (!ticket) return;
+    if (surface.value) {
+      selectedAnswer.value = ticket;
+      stopUtterance();
+      showSurface('read');
+      return;
+    }
     answerReady.value = undefined;
     revealConversation.value++;
     if (mode.value !== 'panel') void setMode('panel');
+  }
+
+  function handleSurface(kind: SurfaceAction) {
+    if ((kind === 'closed' || kind === 'home') && surface.value?.kind === kind) return;
+    if (kind === 'actions') {
+      if (surface.value?.kind === 'actions') keepActions();
+      else if (mode.value === 'desktop' && surface.value?.kind === 'closed') showSurface('actions', false);
+    } else if (kind === 'dismiss_actions') lingerActions();
+    else if (kind === 'hide_actions') {
+      if (surface.value?.kind === 'actions') showSurface('closed', false);
+    } else if (kind === 'stop') void stop();
+    else if (kind === 'read') openAnswer();
+    else if (kind === 'closed') {
+      invalidateImages();
+      answerPrompt('cancel');
+      showSurface('closed', false);
+    } else if (kind === 'retry') showSurface('compose');
+    else if (kind !== 'crop' && kind !== 'confirm') showSurface(kind, kind !== 'home');
   }
 
   function stopUtterance(only?: string, offerUnread = false) {
@@ -248,7 +336,7 @@ export function useDesktop() {
       restrained: cooler.value || restrainedMood.value || profile.value?.tone === 'calm' || chat.value.mode === 'defeat',
       bright: companion.value?.mood.state === 'joy' || profile.value?.tone === 'playful',
       busy: Boolean(active.value || readingReply.value || preparing.value || captureBusy.value || pendingCrop.value
-        || prompt.value || chat.value.draft.trim() || automatic && (inputBusy.value || walkMenuOpen.value)
+        || prompt.value || chat.value.draft.trim() || automatic && (inputBusy.value || mode.value === 'panel' && walkMenuOpen.value)
         || mode.value === 'hidden' || mode.value === 'panel' && !panelVisible.value),
     });
     if (!selected) return;
@@ -320,6 +408,7 @@ export function useDesktop() {
     director.display({ hide, reduce: reducedMotion.value || !sceneMotion.value || !sceneAnimated.value, wait: waiting.value, quiet, effects: !quiet });
     if (!gesturesAvailable.value && gesturesEnabled.value) {
       gesturesEnabled.value = false;
+      pendingContact = undefined;
       director.cancelTouch();
     }
     sampleAnimation();
@@ -327,6 +416,7 @@ export function useDesktop() {
 
   function resetAnimationScene() {
     clearTimeout(thoughtTimer);
+    pendingContact = undefined;
     markAnswerReady(pendingReply.value);
     pendingReply.value = undefined;
     stopUtterance(undefined, true);
@@ -339,19 +429,47 @@ export function useDesktop() {
     animationDisplay();
   }
 
-  function animate(action: Gesture) {
+  function animate(action: Gesture, direction?: LookDirection) {
     if (readingReply.value) return;
-    if (director.touch(epoch, sceneNow(), action, actionDuration(moodForClip[action]))) sampleAnimation();
+    const directed = direction && packageView.value?.clips.find((clip) =>
+      clip.action === 'look' && clip.phase === 'once' && clip.from === 'neutral' && clip.variant === direction);
+    if (direction && !directed) return;
+    const duration = directed ? clipDuration(directed) : actionDuration(moodForClip[action]);
+    if (director.touch(epoch, sceneNow(), action, duration, direction)) sampleAnimation();
   }
 
-  function gesture(action: Gesture) {
-    if (!gesturesEnabled.value || !gesturesAvailable.value) return;
-    const reaction = touchReaction(action, touchPolicy.value, restrainedMood.value);
-    if (reaction) animate(reaction);
+  let pendingContact: object | undefined;
+
+  async function gesture(contact: Contact, prepare?: (clip: AtelierClip) => Promise<boolean>) {
+    if (!gesturesEnabled.value || !gesturesAvailable.value || readingReply.value || active.value || pendingContact) return;
+    const ticket = animation.value;
+    const view = packageView.value;
+    const policy = touchPolicy.value;
+    const mood = companion.value?.mood.state ?? 'steady';
+    const contactPlan = planContact(contact, { policy, mood, look: sceneLook.value, framing: effectiveFraming.value, view });
+    if (!contactPlan) return;
+    if (!contactPlan.clip) {
+      if (contactPlan.gesture !== 'touch' && !contactPlan.variant) animate(contactPlan.gesture);
+      return;
+    }
+    if (prepare) {
+      const request = {};
+      pendingContact = request;
+      const ready = await prepare(contactPlan.clip);
+      if (pendingContact !== request) return;
+      pendingContact = undefined;
+      if (!ready || animation.value !== ticket || packageView.value !== view || policy !== touchPolicy.value
+          || mood !== (companion.value?.mood.state ?? 'steady') || readingReply.value || active.value
+          || !gesturesEnabled.value || !gesturesAvailable.value || disposed) return;
+    }
+    if (contactPlan.duration && director.touch(epoch, sceneNow(), contactPlan.gesture, contactPlan.duration, contactPlan.variant)) {
+      sampleAnimation();
+    }
   }
 
   function setGesturesEnabled(enabled: boolean) {
     if (!enabled && gesturesEnabled.value) {
+      pendingContact = undefined;
       director.cancelTouch();
       sampleAnimation();
     }
@@ -552,7 +670,10 @@ export function useDesktop() {
   }
 
   async function saveProfile(characterId: CharacterId, patch: ProfilePatch): Promise<boolean> {
-    if (profileBusy.value || active.value?.character === characterId) return false;
+    const desktopPreferences = Object.keys(patch).every(key => [
+      'desktop_initiative', 'walk_auto', 'idle_activities', 'idle_sleep', 'overlay_attention',
+    ].includes(key));
+    if (profileBusy.value || (!desktopPreferences && active.value?.character === characterId)) return false;
     profileBusy.value = true;
     try {
       applyProfile(await ipc.updateProfile(characterId, patch));
@@ -955,7 +1076,7 @@ export function useDesktop() {
     void submit();
   }
 
-  async function submit(sendAsIs = false, returnToOverlay = false) {
+  async function submit(sendAsIs = false, returnToOverlay = false, compact = false) {
     const characterId = settings.value.character;
     const conversation = conversations[characterId];
     const question = conversation.draft.trim();
@@ -964,10 +1085,6 @@ export function useDesktop() {
         || inputBusy.value || profileBusy.value || sceneBusy.value || captureBusy.value) return;
     preparing.value = true;
     try {
-      if (returnToOverlay && !modelId) {
-        conversation.notice = 'Для комментария к фрагментам нужна локальная модель. Фрагменты сохранены.';
-        return;
-      }
       let choice: 'images' | 'text' | 'cancel' = 'text';
       if (conversation.attachments.length && modelId) choice = await approveImages(modelId);
       else if (conversation.attachments.length) {
@@ -975,14 +1092,14 @@ export function useDesktop() {
           text: 'Чтобы разобрать фрагменты, выбери модель. Снимки останутся в черновике.', accept: 'Отправить текст' });
         if (answer !== 'accept') choice = 'cancel';
       }
-      if (choice !== 'cancel' && conversation === chat.value && (!returnToOverlay || choice === 'images')) {
-        void runChat(characterId, conversation, question, modelId, choice === 'images', sendAsIs, returnToOverlay);
+      if (choice !== 'cancel' && conversation === chat.value) {
+        void runChat(characterId, conversation, question, modelId, choice === 'images', sendAsIs, returnToOverlay, compact);
       }
     } finally { preparing.value = false; }
   }
 
   async function runChat(characterId: CharacterId, conversation: Conversation, question: string, modelId: string,
-    withImages: boolean, sendAsIs: boolean, returnToOverlay: boolean) {
+    withImages: boolean, sendAsIs: boolean, returnToOverlay: boolean, compact: boolean) {
     const id = newId();
     const attachments = withImages ? conversation.attachments : [];
     const messages = buildMessages(conversation.exchanges, question);
@@ -1011,10 +1128,11 @@ export function useDesktop() {
     scheduleThought(active.value);
     conversation.notice = '';
     conversation.missingAdvice = undefined;
-    conversation.draft = '';
+    if (!compact) conversation.draft = '';
     conversation.bypass = false;
-    if (withImages) conversation.attachments = [];
+    if (withImages && !compact) conversation.attachments = [];
     conversation.exchanges.push(item);
+    if (compact) closeSurface();
     try {
       await ipc.startChat({
         request_id: id, character: characterId, model: modelId, messages,
@@ -1094,6 +1212,10 @@ export function useDesktop() {
       if (withImages) conversation.attachments = attachments;
     } else if (done && item.answer.trim()) {
       item.state = 'complete';
+      if (compact) {
+        conversation.draft = '';
+        if (withImages) conversation.attachments = [];
+      }
       item.timing = `До первого фрагмента ${intervalSeconds((first ?? start) - start)} · Всего ${intervalSeconds(sceneNow() - start)}`;
       conversation.relatedAnswerId = conversation.compareDraft = undefined;
       conversation.discussChoice = undefined;
@@ -1107,9 +1229,13 @@ export function useDesktop() {
       if (conversation.relatedAnswerId && /совет.{0,90}(?:разговор|новый вопрос)/iu.test(failure)) conversation.missingAdvice = true;
       if (withImages) conversation.attachments = attachments;
     }
-    const ticket = returnToOverlay && done && !local && item.state === 'complete'
+    if (compact && item.state === 'local') conversation.draft = '';
+    const ticket = (returnToOverlay || compact) && done && (item.state === 'complete' || compact && item.state === 'local')
       ? { requestId: id, profileId: characterId, threadId: conversation.id, sceneEpoch: epoch } : undefined;
-    if (ticket && answerBelongs(ticket)) pendingReply.value = ticket;
+    if (ticket && answerBelongs(ticket)) {
+      pendingReply.value = ticket;
+      if (compact) markAnswerReady(ticket);
+    }
     if (active.value?.id === id) active.value = undefined;
     if (returnToOverlay && returned) {
       const destination = await returned;
@@ -1124,7 +1250,7 @@ export function useDesktop() {
         const line = !replyHint.value && epoch === ticket.sceneEpoch ? replyCaption(item.answer) : null;
         if (line) caption({ kind: 'reply', requestId: id }, line, 5700, 'speech', ticket);
         else markAnswerReady(ticket);
-      } else if (!ticket) matchReaction(sceneResult, start);
+      } else if (!ticket && !compact) matchReaction(sceneResult, start);
       if (sceneResult?.status === 'conflict') announce('У этого матча уже другой итог. Для нового исхода выбери «Следующий матч».');
       if (sceneResult?.status === 'unresolved') announce('Выбери «Следующий матч», чтобы отметить новый исход.');
     }
@@ -1199,7 +1325,7 @@ export function useDesktop() {
 
   async function capture(kind: CaptureKind) {
     const character = settings.value.character;
-    if (mode.value !== 'panel' || captureBusy.value || pendingCrop.value || inputBusy.value ||
+    if ((mode.value !== 'panel' && surface.value?.kind !== 'compose') || captureBusy.value || pendingCrop.value || inputBusy.value ||
         active.value?.character === character || preparing.value || chat.value.attachments.length >= 2) return;
     const task = { id: newId(), character, kind, picking: false };
     captureTask = task;
@@ -1304,16 +1430,23 @@ export function useDesktop() {
     const current = profile.value;
     if (!current) return;
     const avatar = avatarSettings(current);
+    const compactBusy = Boolean(surface.value && surface.value.kind !== 'closed' && surface.value.kind !== 'home');
     const speechBusy = Boolean(active.value || readingReply.value || preparing.value || captureBusy.value || pendingCrop.value
-      || prompt.value || chat.value.draft.trim());
+      || prompt.value || compactBusy);
+    const initiative = current.desktop_initiative === false ? 'off' : policy.value.initiative;
     return { avatar, name: current.name, view: '2d', mood: mood.value, animation: animation.value,
-      scale: settings.value.overlay_scale, reply_ready: Boolean(answerReady.value),
+      scale: settings.value.overlay_scale, reply_ready: Boolean(currentAnswer.value), question_busy: Boolean(active.value),
+      question_retry: Boolean(!active.value && chat.value.draft.trim() && chat.value.notice),
+      actions_suppressed: gameBlocksDesktop.value || playingGame(),
       walk: {
-        busy: speechBusy || walkMenuOpen.value || chat.value.mode === 'game' || gameActive.value,
+        busy: speechBusy || mode.value === 'panel' && walkMenuOpen.value || gameBlocksDesktop.value,
         speech_busy: speechBusy,
         reduced: reducedMotion.value || !current.motion,
         quiet: cooler.value || restrainedMood.value || chat.value.mode === 'defeat',
         touch: current.overlay_touch ? touchPolicy.value : 'off',
+        attention: current.overlay_attention === true && policy.value.initiative !== 'off',
+        initiative,
+        tone: current.tone,
         mood: companion.value?.mood.state ?? 'steady',
         walk_auto: current.walk_auto === true,
         walk_pinned: current.walk_pinned === true,
@@ -1362,19 +1495,10 @@ export function useDesktop() {
     } catch (error) { announce(errorText(error)); }
   }
 
-  async function walkAction(action: WalkAction) {
-    const current = profile.value;
-    if (!current) return;
-    if (action === 'auto') {
-      await saveProfile(current.id, { walk_auto: !current.walk_auto });
-      return;
-    }
+  async function togglePin() {
+    if (!profile.value) return;
     try {
-      if ((action === 'walk' || action === 'home') && mode.value !== 'desktop') {
-        walkMenuOpen.value = false;
-        if (await setMode('desktop') !== 'desktop') return;
-      }
-      await ipc.walkAction(action);
+      await ipc.walkAction('pin');
     } catch (error) { announce(errorText(error)); }
   }
 
@@ -1385,8 +1509,8 @@ export function useDesktop() {
     } catch (error) { announce(errorText(error)); }
   }
 
-  async function position(direction: Parameters<typeof ipc.move>[0]) {
-    try { await ipc.move(direction, 32); }
+  async function configureQuestionShortcut(value: string) {
+    try { diagnostics.value = await ipc.questionShortcut(value.trim() || null); }
     catch (error) { announce(errorText(error)); }
   }
 
@@ -1449,6 +1573,11 @@ export function useDesktop() {
       if (disposed) listener();
       else modeListener = listener;
     }).catch(() => undefined);
+    void ipc.onSurface(handleSurface).then((listener) => {
+      if (disposed) { listener(); return; }
+      surfaceListener = listener;
+      return syncSurface('closed');
+    }).catch(() => undefined);
     void ipc.onService(() => void healthCheck()).then((listener) => {
       if (disposed) listener();
       else serviceListener = listener;
@@ -1486,8 +1615,10 @@ export function useDesktop() {
 
   onBeforeUnmount(() => {
     disposed = true;
+    keepActions();
     invalidateImages();
     modeListener?.();
+    surfaceListener?.();
     serviceListener?.();
     gameSessionListener?.();
     clearTimeout(gameRetry);
@@ -1506,6 +1637,7 @@ export function useDesktop() {
 
   return {
     cast, profiles, profile, companion, match, matchResolutionRequired, character, chat, settings, diagnostics, mode, models, model, modelError, serviceError, actionError, vision,
+    surface, showSurface, syncSurface, closeSurface, readItem, currentAnswer,
     active, loading, modelBusy, captureBusy, profileBusy, sceneBusy, preparing, inputBusy, clearing, greetingText, mood, animation, pendingCrop, prompt,
     gameSession, gameMatchNotice, setGameCountResults, acceptGameSessionStatus,
     cooler, gesturesAvailable, gesturesEnabled, setGesturesEnabled, gesture, setPreviewLook, streamStatus, utterance,
@@ -1515,7 +1647,7 @@ export function useDesktop() {
     setChatMode, setScenario, reportOutcome, startCompare, replyTo, giveFeedback, resetRelationship, personaUpdated,
     applyCompanion, refreshCompanion,
     addFiles, capture, captureSources, selectCaptureSource, cancelCapture, acceptCrop, cancelCrop, reorder, setMode,
-    updateSettings, markCapability, verifyVision, configureShortcut, position, quit,
-    walkAction, walkMenuOpen, overlaySpace, refreshOverlaySpace,
+    updateSettings, markCapability, verifyVision, configureShortcut, configureQuestionShortcut, quit,
+    togglePin, walkMenuOpen, overlaySpace, refreshOverlaySpace, desktopInitiativeReason, hoverActions,
   };
 }

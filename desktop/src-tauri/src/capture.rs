@@ -1,4 +1,4 @@
-use super::{Desktop, Mode, main_window, on_ui, set_mode};
+use super::{Desktop, Mode, WindowState, main_window, on_ui, surface};
 use crate::platform::{self, CaptureKind};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{DynamicImage, ImageFormat, RgbaImage};
@@ -39,6 +39,24 @@ struct CaptureData {
 struct Operation {
     id: String,
     token: CancellationToken,
+    return_to: Option<ReturnPoint>,
+}
+
+#[derive(Clone, Copy)]
+struct ReturnPoint {
+    mode: Mode,
+    mode_revision: u64,
+    surface_revision: u64,
+    overlay_visible: bool,
+}
+
+impl ReturnPoint {
+    fn editor_current(self, window: &WindowState) -> bool {
+        self.mode == window.mode.mode && self.mode != Mode::Hidden
+            && self.mode_revision == window.mode.revision
+            && self.surface_revision == window.surface.revision
+            && window.surface.kind.editor()
+    }
 }
 
 #[cfg(windows)]
@@ -204,6 +222,30 @@ struct CaptureLock {
     restore: bool,
 }
 
+// Both normal completion and Drop consume this capability. A cancelled OS
+// picker may return to its editor. A superseded editor or profile may not.
+fn restore(app: &AppHandle, id: &str, revision: u64) -> Result<(), String> {
+    let desktop = app.state::<Desktop>();
+    let target = desktop.capture.inner.lock().unwrap().running.as_mut()
+        .filter(|op| op.id == id).and_then(|op| op.return_to.take());
+    let Some(target) = target else { return Ok(()) };
+    if desktop.shutdown.is_cancelled() { return Ok(()); }
+    let (avatar, editor) = {
+        let state = desktop.window.lock().unwrap();
+        (target.overlay_visible && state.mode.mode == target.mode
+            && matches!(target.mode, Mode::Desktop | Mode::Observe), target.editor_current(&state))
+    };
+    if avatar {
+        if let Some(window) = app.get_webview_window("overlay") {
+            window.show().map_err(|error| error.to_string())?;
+        }
+    }
+    if editor && desktop.capture.current(id, revision, true) {
+        surface::show_passive(&main_window(app)?).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 impl Drop for CaptureLock {
     fn drop(&mut self) {
         let app = self.app.clone();
@@ -214,11 +256,7 @@ impl Drop for CaptureLock {
                 .app
                 .run_on_main_thread(move || {
                     let desktop = app.state::<Desktop>();
-                    if desktop.capture.current(&id, revision, true)
-                        && !desktop.shutdown.is_cancelled()
-                    {
-                        let _ = set_mode(&app, Mode::Panel, true);
-                    }
+                    let _ = restore(&app, &id, revision);
                     desktop.capture.finish(&id);
                 })
                 .is_ok()
@@ -240,8 +278,8 @@ pub(super) async fn capture_once(
     let desktop = app.state::<Desktop>();
     let token = desktop.shutdown.child_token();
     let (revision, candidate) = {
-        if desktop.window.lock().unwrap().mode.mode != Mode::Panel {
-            return Err("Открой панель, чтобы выбрать источник захвата.".into());
+        if !desktop.window.lock().unwrap().surface.kind.editor() {
+            return Err("Открой поле вопроса, чтобы выбрать источник захвата.".into());
         }
         let mut data = desktop.capture.inner.lock().unwrap();
         if token.is_cancelled() || data.cancelled.contains(&capture_id) {
@@ -277,6 +315,7 @@ pub(super) async fn capture_once(
         data.running = Some(Operation {
             id: capture_id.clone(),
             token: token.clone(),
+            return_to: None,
         });
         (data.revision, candidate)
     };
@@ -294,30 +333,37 @@ pub(super) async fn capture_once(
     let id = capture_id.clone();
     on_ui(&app, move |handle| {
         let desktop = handle.state::<Desktop>();
-        if desktop.window.lock().unwrap().mode.mode != Mode::Panel
-            || !desktop.capture.current(&id, revision, false)
-        {
+        let main = main_window(handle)?;
+        let overlay = handle.get_webview_window("overlay");
+        let visible = overlay.as_ref().is_some_and(|window| window.is_visible().unwrap_or(false));
+        if !main.is_visible().unwrap_or(false) || !desktop.capture.current(&id, revision, false) {
             return Err(platform::CANCELLED.into());
         }
-        if let Some(overlay) = handle.get_webview_window("overlay") {
+        {
+            let window = desktop.window.lock().unwrap();
+            if window.mode.mode == Mode::Hidden || !window.surface.kind.editor() {
+                return Err(platform::CANCELLED.into());
+            }
+            let mut data = desktop.capture.inner.lock().unwrap();
+            let operation = data.running.as_mut().filter(|op| op.id == id && !op.token.is_cancelled())
+                .ok_or(platform::CANCELLED)?;
+            operation.return_to = Some(ReturnPoint {
+                mode: window.mode.mode,
+                mode_revision: window.mode.revision,
+                surface_revision: window.surface.revision,
+                overlay_visible: visible,
+            });
+        }
+        if let Some(overlay) = overlay {
             overlay.hide().map_err(|error| error.to_string())?;
         }
         super::utterance::clear(handle);
-        main_window(handle)?
-            .hide()
-            .map_err(|error| error.to_string())
+        surface::hide(&main).map_err(|error| error.to_string())
     })
     .await?;
     let image = platform::capture_once(source, candidate, token.clone()).await;
     let id = capture_id.clone();
-    on_ui(&app, move |handle| {
-        let desktop = handle.state::<Desktop>();
-        if desktop.capture.current(&id, revision, true) && !desktop.shutdown.is_cancelled() {
-            set_mode(handle, Mode::Panel, true)?;
-        }
-        Ok(())
-    })
-    .await?;
+    on_ui(&app, move |handle| restore(handle, &id, revision)).await?;
     lock.restore = false;
     if token.is_cancelled() {
         return Err(platform::CANCELLED.into());
@@ -517,12 +563,37 @@ mod tests {
     }
 
     #[test]
+    fn return_requires_original_editor_generation_and_visible_mode() {
+        let mut window = WindowState::default();
+        window.mode.mode = Mode::Observe;
+        window.mode.revision = 8;
+        window.surface.kind = surface::Kind::Compose;
+        window.surface.revision = 17;
+        let origin = ReturnPoint {
+            mode: Mode::Observe, mode_revision: 8, surface_revision: 17, overlay_visible: true,
+        };
+        assert!(origin.editor_current(&window));
+        window.surface.kind = surface::Kind::Closed;
+        assert!(!origin.editor_current(&window));
+        window.surface.kind = surface::Kind::Compose;
+        window.surface.revision += 1;
+        assert!(!origin.editor_current(&window));
+        window.surface.revision = 17;
+        window.mode.mode = Mode::Hidden;
+        assert!(!origin.editor_current(&window));
+        window.mode.mode = Mode::Observe;
+        window.mode.revision += 1;
+        assert!(!origin.editor_current(&window));
+    }
+
+    #[test]
     fn cancellation_and_mode_changes_invalidate_saved_captures() {
         let state = CaptureState::default();
         let token = CancellationToken::new();
         state.inner.lock().unwrap().running = Some(Operation {
             id: "first".into(),
             token: token.clone(),
+            return_to: None,
         });
         state.cancel("stale");
         assert!(!token.is_cancelled());

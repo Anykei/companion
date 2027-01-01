@@ -48,11 +48,17 @@ export interface AtelierSeries {
   ready: AtelierClip;
   out: AtelierClip;
 }
+export type AtelierClipRequirements = Partial<Pick<AtelierClip, 'from' | 'to' | 'direction'>>;
 export interface AtelierFrame { path: string; rect?: number[]; offset?: number[] }
 export function localPath(value: unknown): boolean;
 export function packDiagnostics(): { packageId: string; reason: string }[];
 export function loadPack(lookId: string, characterId?: string): Promise<AtelierPack | null>;
+export function findExactClip(view: AtelierView | undefined, action: string, variant: string, phase: AtelierPhase,
+  requirements?: AtelierClipRequirements): AtelierClip | null;
 export function selectClip(view: AtelierView | undefined, action: string, phase: AtelierPhase, variant?: string): AtelierClip | null;
+export function neutralLook(view: AtelierView | undefined, direction: string): AtelierClip | null;
+export function motionSeries(view: AtelierView | undefined, action: string, variant: string,
+  requirements?: AtelierClipRequirements): Omit<AtelierSeries, 'ready'> | null;
 export function completeSeries(view: AtelierView | undefined, action: string, preferredVariant?: string): AtelierSeries | null;
 export function clipDuration(clip: AtelierClip): number;
 export function frameAt(clip: AtelierClip, elapsedMs: number): AtelierFrame;

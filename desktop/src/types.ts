@@ -66,6 +66,7 @@ export interface GameSessionStatus {
   profile: GameProfile;
   count_results: boolean;
   user_paused?: boolean;
+  desktop_blocked?: boolean;
   revision: number;
   diagnostic?: GameDiagnostic | null;
   candidate?: GameCandidate | null;
@@ -188,6 +189,7 @@ export interface Profile extends AvatarSettings {
   auto: boolean;
   romance: boolean;
   show_score: boolean;
+  desktop_initiative?: boolean | null;
   walk_auto?: boolean;
   walk_pinned?: boolean;
   walk_home?: WalkHome | null;
@@ -198,23 +200,27 @@ export interface Profile extends AvatarSettings {
   walk_weights?: WalkWeights;
   overlay_touch?: boolean;
   overlay_drag?: boolean;
+  overlay_attention?: boolean;
   cooler_left?: number;
   policy?: PersonaPolicy;
 }
 
 export type ProfilePatch = Partial<Pick<Profile,
   'name' | 'address' | 'tone' | 'detail' | 'notes' | 'look' | 'framing' | 'motion' | 'auto' | 'romance' | 'show_score'
-  | 'walk_auto' | 'walk_pinned' | 'walk_home' | 'pinned_anchor' | 'idle_activities' | 'idle_sleep'
-  | 'walk_obstacles' | 'walk_weights' | 'overlay_touch' | 'overlay_drag'>>;
+  | 'desktop_initiative' | 'walk_auto' | 'walk_pinned' | 'walk_home' | 'pinned_anchor' | 'idle_activities' | 'idle_sleep'
+  | 'walk_obstacles' | 'walk_weights' | 'overlay_touch' | 'overlay_drag' | 'overlay_attention'>>;
 
 export interface ScreenPoint { x: number; y: number }
 export interface ScreenRect extends ScreenPoint { width: number; height: number }
 export interface WalkHome extends ScreenPoint { monitor: string }
 export interface WalkObstacle extends ScreenRect { monitor: string }
 export interface WalkWeights { idle: number; activity: number; walk: number }
-export type WalkAction = 'walk' | 'stop' | 'home' | 'pin' | 'auto' | 'anchor' | 'corner' | 'panel';
+export type WalkAction = 'stop' | 'suspend' | 'pin';
 export type WalkProfilePatch = Pick<ProfilePatch, 'walk_home' | 'pinned_anchor' | 'walk_pinned' | 'walk_auto'>;
 export interface WalkPreferences {
+  initiative?: PersonaPolicy['initiative'];
+  tone?: Profile['tone'];
+  attention?: boolean;
   busy: boolean;
   speech_busy?: boolean;
   reduced: boolean;
@@ -243,6 +249,8 @@ export interface OverlaySpace {
   cursor?: ScreenPoint | null;
   epoch: number;
   interactive: boolean;
+  walk_admitted_looks: string[];
+  walk_sources?: Record<string, 'manifest' | 'legacy_x11'>;
 }
 
 export type SilhouetteRect = [number, number, number, number];
@@ -274,6 +282,8 @@ export interface Settings {
 
 export type SpeechCorner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right';
 export type DesktopAction = 'victory' | 'defeat' | 'next_match' | 'quiet' | 'stop_utterance' | 'stop_answer' | 'open_reply' | 'game_auto_stopped';
+export type DesktopSurface = 'actions' | 'home' | 'compose' | 'read' | 'settings' | 'history' | 'closed' | 'confirm' | 'crop';
+export type SurfaceAction = DesktopSurface | 'stop' | 'retry' | 'hide_actions' | 'dismiss_actions';
 export type UtteranceSource = { kind: 'match' | 'preview'; eventId: string } | { kind: 'reply' | 'thought'; requestId: string };
 export interface Utterance {
   utteranceId: string;
@@ -315,6 +325,9 @@ export interface OverlayState {
   revision?: number;
   walk?: WalkPreferences;
   reply_ready?: boolean;
+  question_busy?: boolean;
+  question_retry?: boolean;
+  actions_suppressed?: boolean;
 }
 
 export interface ModeEvent { mode: Mode; interactive: boolean; detail?: string; revision?: number }
@@ -333,11 +346,14 @@ export interface OverlayDiagnostics {
 }
 
 export interface Diagnostics {
+  question_shortcut?: string;
+  question_shortcut_detail?: string;
   os: string;
   session: string;
   mode: Mode;
   click_through: boolean;
   overlay?: OverlayDiagnostics;
+  cursor_attention?: { supported: boolean; active: boolean; polls: number; looks: number };
   utterance_available?: boolean;
   capture_available: boolean;
   capture_window: boolean;
