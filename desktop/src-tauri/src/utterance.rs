@@ -14,6 +14,7 @@ use tauri::{
 pub(super) const WINDOW: &str = "utterance";
 const VIEW_EVENT: &str = "companion://utterance";
 const ACTION_EVENT: &str = "companion://desktop-action";
+const DISPOSITION_EVENT: &str = "companion://utterance-disposition";
 const WIDTH: f64 = 268.0;
 const HEIGHT: f64 = 94.0;
 const MARGIN: f64 = 8.0;
@@ -56,6 +57,13 @@ impl Source {
         match self {
             Self::Match { event_id } | Self::Preview { event_id } => event_id,
             Self::Reply { request_id } | Self::Thought { request_id } => request_id,
+        }
+    }
+
+    fn request_id(&self) -> Option<&str> {
+        match self {
+            Self::Reply { request_id } | Self::Thought { request_id } => Some(request_id),
+            _ => None,
         }
     }
 }
@@ -115,6 +123,8 @@ pub(super) struct Anchor {
     scene_epoch: u64,
     speech: Point,
     face: Option<Point>,
+    face_bounds: Option<Rect>,
+    revision: Option<u64>,
     #[serde(default)]
     carrying: bool,
 }
@@ -148,6 +158,25 @@ impl Scene {
 struct Pending {
     utterance: Utterance,
     deadline: Instant,
+    reported: bool,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Disposition {
+    Painted,
+    Rejected,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UtteranceDisposition<'a> {
+    utterance_id: &'a str,
+    profile_id: &'a str,
+    scene_epoch: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<&'a str>,
+    disposition: Disposition,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -253,6 +282,13 @@ impl BubbleState {
             _ => self.active_request.is_none(),
         }
     }
+
+    fn accepts_priority(&self, source: &Source) -> bool {
+        !(matches!(source, Source::Match { .. } | Source::Preview { .. })
+            && self.pending.as_ref().is_some_and(|pending| {
+                pending.deadline > Instant::now() && matches!(pending.utterance.source, Source::Reply { .. })
+            }))
+    }
 }
 
 fn hide_view(app: &AppHandle, erase: bool) {
@@ -267,6 +303,16 @@ fn hide_view(app: &AppHandle, erase: bool) {
 pub(super) fn clear(app: &AppHandle) {
     app.state::<Desktop>().utterance.lock().unwrap().reset(true);
     hide_view(app, true);
+}
+
+pub(super) fn geometry_changed(app: &AppHandle) {
+    let desktop = app.state::<Desktop>();
+    let mut state = desktop.utterance.lock().unwrap();
+    state.anchor = None;
+    state.layout = None;
+    let pending = state.pending.is_some();
+    drop(state);
+    if pending { hide_view(app, true); }
 }
 
 pub(super) fn scene_changed(app: &AppHandle, snapshot: &Value) {
@@ -341,6 +387,8 @@ pub(super) fn menu_action(app: &AppHandle, id: &str) -> bool {
         "speech-quiet" => "quiet",
         "speech-stop" => "stop_utterance",
         "answer-stop" => "stop_answer",
+        "open-reply" if reply_ready(app) => "open_reply",
+        "open-reply" => return true,
         _ => return false,
     };
     if matches!(action, "stop_utterance" | "stop_answer" | "quiet") {
@@ -348,6 +396,16 @@ pub(super) fn menu_action(app: &AppHandle, id: &str) -> bool {
     }
     let _ = app.emit_to("main", ACTION_EVENT, serde_json::json!({"action": action}));
     true
+}
+
+pub(super) fn reply_ready(app: &AppHandle) -> bool {
+    app.state::<Desktop>().window.lock().unwrap().overlay.as_ref()
+        .is_some_and(|view| view["reply_ready"] == true)
+}
+
+pub(super) fn created(app: &AppHandle) -> bool {
+    app.state::<Desktop>().utterance.lock().unwrap().pass_through
+        && app.get_webview_window(WINDOW).is_some()
 }
 
 pub(super) fn available(app: &AppHandle) -> bool {
@@ -373,6 +431,31 @@ fn clear_id(app: &AppHandle, id: Option<&str>) {
     state.reset(false);
     drop(state);
     hide_view(app, true);
+}
+
+fn report(app: &AppHandle, utterance: &Utterance, disposition: Disposition) {
+    let _ = app.emit_to("main", DISPOSITION_EVENT, UtteranceDisposition {
+        utterance_id: &utterance.utterance_id,
+        profile_id: &utterance.profile_id,
+        scene_epoch: utterance.scene_epoch,
+        request_id: utterance.source.request_id(),
+        disposition,
+    });
+}
+
+fn reject_pending(app: &AppHandle, id: Option<&str>) {
+    let desktop = app.state::<Desktop>();
+    let mut state = desktop.utterance.lock().unwrap();
+    if id.is_some_and(|id| state.pending.as_ref().is_none_or(|pending| pending.utterance.utterance_id != id)) {
+        return;
+    }
+    let pending = state.pending.take();
+    state.layout = None;
+    drop(state);
+    hide_view(app, true);
+    if let Some(pending) = pending.filter(|pending| !pending.reported) {
+        report(app, &pending.utterance, Disposition::Rejected);
+    }
 }
 
 #[tauri::command]
@@ -421,6 +504,7 @@ pub(super) fn publish_utterance(
         return Ok(false);
     };
     if !state.accepts_request(&utterance.source)
+        || !state.accepts_priority(&utterance.source)
         || (reduced && utterance.kind == Kind::Thought)
         || (busy && matches!(utterance.source, Source::Match { .. }))
         || state.anchor.as_ref().is_some_and(|anchor| anchor.carrying)
@@ -434,6 +518,7 @@ pub(super) fn publish_utterance(
     state.pending = Some(Pending {
         utterance,
         deadline: Instant::now() + ttl,
+        reported: false,
     });
     drop(state);
     hide_view(app, false);
@@ -442,7 +527,7 @@ pub(super) fn publish_utterance(
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(ttl).await;
         let _ = on_ui(&app, move |app| {
-            clear_id(app, Some(&id));
+            reject_pending(app, Some(&id));
             Ok(())
         })
         .await;
@@ -460,11 +545,10 @@ pub(super) fn present_utterance_anchor(
     }
     let app = window.app_handle();
     let desktop = app.state::<Desktop>();
-    if !matches!(
-        desktop.window.lock().unwrap().mode.mode,
-        Mode::Observe | Mode::Desktop
-    ) {
-        return Ok(());
+    let mode = desktop.window.lock().unwrap().mode;
+    if !matches!(mode.mode, Mode::Observe | Mode::Desktop)
+        || anchor.revision.is_some_and(|revision| revision != mode.revision) {
+        return Err("Геометрия окна героини изменилась.".into());
     }
     let Ok(size) = window.inner_size() else {
         return Ok(());
@@ -478,8 +562,9 @@ pub(super) fn present_utterance_anchor(
         || anchor
             .face
             .is_some_and(|point| !point.bounded(width, height))
+        || anchor.face_bounds.is_some_and(|bounds| !bounds.bounded(width, height))
     {
-        return Ok(());
+        return Err("Опора реплики за пределами окна.".into());
     }
     let mut state = desktop.utterance.lock().unwrap();
     if state
@@ -487,20 +572,17 @@ pub(super) fn present_utterance_anchor(
         .as_ref()
         .is_none_or(|scene| !scene.owns(&anchor.profile_id, anchor.scene_epoch))
     {
-        return Ok(());
+        return Err("Сцена героини изменилась.".into());
     }
     if state.anchor.as_ref() == Some(&anchor) {
         return Ok(());
     }
     let carry = anchor.carrying;
     state.anchor = Some(anchor);
-    if carry {
-        state.reset(false);
-    }
     let pending = state.pending.is_some();
     drop(state);
     if carry {
-        hide_view(app, true);
+        reject_pending(app, None);
     } else if pending {
         refresh(app);
     }
@@ -534,13 +616,12 @@ pub(super) fn utterance_painted(
     let app = window.app_handle();
     let desktop = app.state::<Desktop>();
     let state = desktop.utterance.lock().unwrap();
-    if state
+    let Some(pending) = state
         .pending
         .as_ref()
-        .is_none_or(|pending| pending.deadline <= Instant::now())
-    {
+        .filter(|pending| pending.deadline > Instant::now()) else {
         return Ok(());
-    }
+    };
     if state
         .layout
         .as_ref()
@@ -548,15 +629,27 @@ pub(super) fn utterance_painted(
     {
         return Ok(());
     }
+    let id = pending.utterance.utterance_id.clone();
     drop(state);
-    if fits {
-        window.show().map_err(|error| error.to_string())
-    } else {
-        window.hide().map_err(|error| error.to_string())
+    if !fits {
+        reject_pending(app, Some(&id));
+        return Ok(());
     }
+    if let Err(error) = window.show() {
+        reject_pending(app, Some(&id));
+        return Err(error.to_string());
+    }
+    let mut state = desktop.utterance.lock().unwrap();
+    if let Some(pending) = state.pending.as_mut().filter(|pending| pending.utterance.utterance_id == id && !pending.reported) {
+        pending.reported = true;
+        let utterance = pending.utterance.clone();
+        drop(state);
+        report(app, &utterance, Disposition::Painted);
+    }
+    Ok(())
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Deserialize)]
 struct Rect {
     x: f64,
     y: f64,
@@ -565,11 +658,29 @@ struct Rect {
 }
 
 impl Rect {
+    fn bounded(self, width: f64, height: f64) -> bool {
+        Point { x: self.x, y: self.y }.bounded(width, height)
+            && self.width > 0.0 && self.height > 0.0
+            && Point { x: self.x + self.width, y: self.y + self.height }.bounded(width, height)
+    }
+
+    fn offset(self, x: f64, y: f64) -> Self {
+        Self { x: self.x + x, y: self.y + y, ..self }
+    }
+
     fn overlaps(self, other: Self) -> bool {
         self.x < other.x + other.width
             && self.x + self.width > other.x
             && self.y < other.y + other.height
             && self.y + self.height > other.y
+    }
+
+    fn union(self, other: Self) -> Self {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        let right = (self.x + self.width).max(other.x + other.width);
+        let bottom = (self.y + self.height).max(other.y + other.height);
+        Self { x, y, width: right - x, height: bottom - y }
     }
 
     fn bubble(origin: Point) -> Self {
@@ -593,24 +704,22 @@ fn place(
     width: f64,
     height: f64,
     speech: Point,
-    face: Point,
+    protected_area: Rect,
     obstacles: &[Rect],
     previous: Option<Tail>,
     corner: Option<Corner>,
 ) -> Option<(Point, Tail)> {
-    let face_area = Rect {
-        x: face.x - FACE_MARGIN,
-        y: face.y - FACE_MARGIN,
-        width: FACE_MARGIN * 2.0,
-        height: FACE_MARGIN * 2.0,
-    };
+    // The entire transparent window bounds the visible background and its
+    // rotated tail. Keep a pixel of margin for the final native rounding.
+    let protected_area = Rect { x: protected_area.x - 1.0, y: protected_area.y - 1.0,
+        width: protected_area.width + 2.0, height: protected_area.height + 2.0 };
     let fits = |(point, _): &(Point, Tail)| {
         let area = Rect::bubble(*point);
         area.x >= MARGIN
             && area.y >= MARGIN
             && area.x + area.width <= width - MARGIN
             && area.y + area.height <= height - MARGIN
-            && !area.overlaps(face_area)
+            && !area.overlaps(protected_area)
             && obstacles.iter().all(|obstacle| !area.overlaps(*obstacle))
     };
     if let Some(corner) = corner {
@@ -642,14 +751,14 @@ fn place(
     let candidates = [
         (
             Point {
-                x: speech.x.max(face.x + FACE_MARGIN) + GAP,
+                x: speech.x.max(protected_area.x + protected_area.width) + GAP,
                 y: speech.y - HEIGHT / 2.0,
             },
             Tail::Left,
         ),
         (
             Point {
-                x: speech.x.min(face.x - FACE_MARGIN) - WIDTH - GAP,
+                x: speech.x.min(protected_area.x) - WIDTH - GAP,
                 y: speech.y - HEIGHT / 2.0,
             },
             Tail::Right,
@@ -657,14 +766,14 @@ fn place(
         (
             Point {
                 x: speech.x - WIDTH / 2.0,
-                y: speech.y.min(face.y - FACE_MARGIN) - HEIGHT - GAP,
+                y: speech.y.min(protected_area.y) - HEIGHT - GAP,
             },
             Tail::Bottom,
         ),
         (
             Point {
                 x: speech.x - WIDTH / 2.0,
-                y: speech.y.max(face.y + FACE_MARGIN) + GAP,
+                y: speech.y.max(protected_area.y + protected_area.height) + GAP,
             },
             Tail::Top,
         ),
@@ -677,6 +786,11 @@ fn place(
                 .find(|candidate| candidate.1 == tail && fits(candidate))
         })
         .or_else(|| candidates.into_iter().find(fits))
+}
+
+fn fallback_face(face: Point) -> Rect {
+    Rect { x: face.x - FACE_MARGIN, y: face.y - FACE_MARGIN,
+        width: 2.0 * FACE_MARGIN, height: 2.0 * FACE_MARGIN }
 }
 
 pub(super) fn refresh(app: &AppHandle) {
@@ -700,11 +814,23 @@ pub(super) fn refresh(app: &AppHandle) {
         )
     };
     let Some(window) = app.get_webview_window(WINDOW) else {
+        reject_pending(app, Some(&utterance.utterance_id));
         return;
     };
     let Ok(overlay) = overlay_window(app) else {
+        reject_pending(app, Some(&utterance.utterance_id));
         return;
     };
+    let mut protected_area = anchor.face_bounds.unwrap_or_else(|| fallback_face(anchor.face.unwrap_or(anchor.speech)));
+    {
+        let window_state = desktop.window.lock().unwrap();
+        if window_state.mode.mode == Mode::Desktop {
+            // The caption passes input through. Keep its tail and body clear of
+            // the avatar's interactive region so the application below gets it.
+            let Some([x, y, width, height]) = window_state.walk.input_bounds() else { return };
+            protected_area = protected_area.union(Rect { x, y, width, height });
+        }
+    }
     let geometry = overlay
         .current_monitor()
         .ok()
@@ -744,7 +870,7 @@ pub(super) fn refresh(app: &AppHandle) {
                 f64::from(work.size.width) / scale,
                 f64::from(work.size.height) / scale,
                 anchor.speech.offset(x, y),
-                anchor.face.unwrap_or(anchor.speech).offset(x, y),
+                protected_area.offset(x, y),
                 &forbidden,
                 previous,
                 utterance.corner,
@@ -764,11 +890,13 @@ pub(super) fn refresh(app: &AppHandle) {
             Some((position, size, tail))
         });
     let Some((position, size, tail)) = geometry else {
-        desktop.utterance.lock().unwrap().layout = None;
-        hide_view(app, false);
+        reject_pending(app, Some(&utterance.utterance_id));
         return;
     };
     let mut state = desktop.utterance.lock().unwrap();
+    if state.pending.as_ref().is_none_or(|pending| pending.utterance.utterance_id != utterance.utterance_id) {
+        return;
+    }
     let publish = state
         .layout
         .as_ref()
@@ -804,14 +932,12 @@ pub(super) fn refresh(app: &AppHandle) {
     drop(state);
     if moved && window.set_position(position).is_err() || publish && window.set_size(size).is_err()
     {
-        desktop.utterance.lock().unwrap().layout = None;
-        hide_view(app, false);
+        reject_pending(app, Some(&utterance.utterance_id));
         return;
     }
     if let Some(render) = render {
         if app.emit_to(WINDOW, VIEW_EVENT, Some(render)).is_err() {
-            desktop.utterance.lock().unwrap().layout = None;
-            hide_view(app, false);
+            reject_pending(app, Some(&utterance.utterance_id));
         }
     }
 }
@@ -879,7 +1005,8 @@ mod tests {
     #[test]
     fn placement_avoids_face_edges_and_restricted_corner() {
         let speech = Point { x: 900.0, y: 170.0 };
-        let (point, tail) = place(1000.0, 700.0, speech, speech, &[], None, None).unwrap();
+        let face = fallback_face(speech);
+        let (point, tail) = place(1000.0, 700.0, speech, face, &[], None, None).unwrap();
         assert_eq!(tail, Tail::Right);
         assert!(point.x + WIDTH < speech.x - FACE_MARGIN);
         let obstacle = Rect {
@@ -893,13 +1020,48 @@ mod tests {
                 1000.0,
                 700.0,
                 speech,
-                speech,
+                face,
                 &[obstacle],
                 None,
                 Some(Corner::TopLeft)
             )
             .is_none()
         );
-        assert!(place(200.0, 180.0, speech, speech, &[], None, None).is_none());
+        assert!(place(200.0, 180.0, speech, face, &[], None, None).is_none());
+    }
+
+    #[test]
+    fn enlarged_face_bounds_protect_cheek_and_tail() {
+        let speech = Point { x: 615.0, y: 490.0 };
+        let face = Rect { x: 495.0, y: 350.0, width: 220.0, height: 190.0 };
+        let (point, tail) = place(1300.0, 820.0, speech, face, &[], None, None).unwrap();
+        assert_eq!(tail, Tail::Left);
+        assert!(point.x > face.x + face.width);
+        assert!(!Rect::bubble(point).overlaps(face));
+    }
+
+    #[test]
+    fn desktop_caption_tail_is_outside_the_live_input_bounds() {
+        let speech = Point { x: 620.0, y: 430.0 };
+        let face = Rect { x: 560.0, y: 342.0, width: 125.0, height: 110.0 };
+        let silhouette = Rect { x: 496.0, y: 315.0, width: 241.0, height: 370.0 };
+        let (passive, _) = place(1280.0, 900.0, speech, face, &[], None, None).unwrap();
+        assert!(Rect::bubble(passive).overlaps(silhouette));
+        let (desktop, tail) = place(1280.0, 900.0, speech, face.union(silhouette), &[], None, None).unwrap();
+        assert_eq!(tail, Tail::Left);
+        assert!(!Rect::bubble(desktop).overlaps(silhouette));
+    }
+
+    #[test]
+    fn initiative_cannot_replace_a_live_reply() {
+        let mut reply: Utterance = serde_json::from_value(utterance_value()).unwrap();
+        reply.source = Source::Reply { request_id: "r-1".into() };
+        let mut state = BubbleState { pending: Some(Pending {
+            utterance: reply, deadline: Instant::now() + Duration::from_secs(3), reported: true,
+        }), ..Default::default() };
+        let initiative = Source::Match { event_id: "e-1".into() };
+        assert!(!state.accepts_priority(&initiative));
+        state.pending.as_mut().unwrap().deadline = Instant::now();
+        assert!(state.accepts_priority(&initiative));
     }
 }

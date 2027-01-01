@@ -1,5 +1,5 @@
-import type { AtelierClip, AtelierFrame, Point } from '../../web/atelier/packages.js';
-import type { ScreenPoint, SilhouetteRect } from './types';
+import type { AtelierClip, AtelierFrame, AtelierGeometry, Point } from '../../web/atelier/packages.js';
+import type { ScreenPoint, ScreenRect, SilhouetteRect } from './types';
 
 export interface CanvasLayout {
   x: number;
@@ -19,8 +19,10 @@ export interface FrameDrawing {
 export interface Silhouette {
   layout: CanvasLayout;
   base: Point;
+  placementBase?: Point;
   speech: ScreenPoint;
   face?: ScreenPoint;
+  faceBounds?: ScreenRect;
   mask: SilhouetteRect[];
   frame: FrameDrawing;
   still: boolean;
@@ -37,6 +39,43 @@ export function silhouetteTop(mask: readonly SilhouetteRect[]): ScreenPoint | un
   const left = Math.min(...firstRows.map((rect) => rect[0]));
   const right = Math.max(...firstRows.map((rect) => rect[0] + rect[2]));
   return { x: (left + right) / 2, y: top };
+}
+
+const faceZones = new Set(['face', 'head', 'forehead', 'cheek', 'ear', 'ear_l', 'ear_r']);
+
+export function protectedFace(layout: CanvasLayout, geometry: AtelierGeometry,
+  mask: readonly SilhouetteRect[]): ScreenRect | undefined {
+  const points = geometry.zones.filter(({ id }) => faceZones.has(id)).flatMap(({ polygon }) => polygon);
+  const { face, speech } = geometry.anchors;
+  if (points.length && face) points.push(face);
+  if (points.length && speech) points.push(speech);
+  let bounds: ScreenRect;
+  if (points.length) {
+    const xs = points.map(([x]) => x);
+    const ys = points.map(([, y]) => y);
+    const x = Math.min(...xs) - 3;
+    const y = Math.min(...ys) - 3;
+    bounds = { x, y, width: Math.max(...xs) - x + 3, height: Math.max(...ys) - y + 3 };
+  } else if (face) {
+    const halfWidth = layout.width * 0.19;
+    const halfHeight = Math.max(layout.width * 0.16, Math.abs((speech?.[1] ?? face[1]) - face[1]) + 3);
+    bounds = { x: face[0] - halfWidth, y: face[1] - halfHeight, width: 2 * halfWidth, height: 2 * halfHeight };
+  } else if (mask.length) {
+    const top = Math.min(...mask.map((rect) => rect[1]));
+    const bottom = Math.max(...mask.map((rect) => rect[1] + rect[3]));
+    const headBottom = top + Math.min((bottom - top) / 2, layout.width * layout.scale * 0.45);
+    const rows = mask.filter((rect) => rect[1] < headBottom);
+    const left = Math.min(...rows.map((rect) => rect[0]));
+    const right = Math.max(...rows.map((rect) => rect[0] + rect[2]));
+    return { x: left, y: top, width: right - left, height: headBottom - top };
+  } else return;
+  const left = Math.max(0, bounds.x);
+  const top = Math.max(0, bounds.y);
+  const right = Math.min(layout.width, bounds.x + bounds.width);
+  const bottom = Math.min(layout.height, bounds.y + bounds.height);
+  if (right <= left || bottom <= top) return;
+  const { x, y } = windowPoint(layout, [left, top]);
+  return { x, y, width: (right - left) * layout.scale, height: (bottom - top) * layout.scale };
 }
 
 export function canvasLayout(rect: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>,

@@ -29,13 +29,15 @@ type Grip = {
 };
 type Activity = { clips: AtelierClip[]; start: number };
 type FramePacket = { frame: OverlayFrame; visible: Silhouette['mask']; accepted?: () => void };
-export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<Mode>, visible: Ref<boolean>) {
+export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<Mode>, visible: Ref<boolean>,
+  revision?: Ref<number | undefined>) {
   const localAnimation = shallowRef<AnimationFrame>();
   const currentView = shallowRef<AtelierView>();
   const reaction = createDirector();
   const reactionEpoch = reaction.reset();
   let room: OverlaySpace | undefined;
   let roomQuery: Promise<OverlaySpace | undefined> | undefined;
+  let roomGeneration = 0;
   let silhouette: Silhouette | undefined;
   let route: WalkLease | undefined;
   let grip: Grip | undefined;
@@ -51,6 +53,10 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   let generation = 0;
   let starting = false;
   const homed = new Set<string>();
+  let restoredPin: string | undefined;
+  let restoring: string | undefined;
+  let failedRestore: { key: string; attempts: number } | undefined;
+  let restoreRetry: ReturnType<typeof setTimeout> | undefined;
   const firstAnchor = new Map<string, ScreenPoint>();
   let menuOpen = false;
   let lastOrigin: ScreenPoint | undefined;
@@ -61,6 +67,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   let viewport = { width: window.innerWidth, height: window.innerHeight, ratio: window.devicePixelRatio };
 
   const sceneEpoch = () => state.value?.animation?.epoch ?? 0;
+  const inOverlay = () => visible.value && (mode.value === 'desktop' || mode.value === 'observe');
   const inDesktop = () => mode.value === 'desktop' && visible.value;
   const canAct = () => inDesktop() && !menuOpen && state.value?.walk && !state.value.walk.busy && !state.value.walk.reduced;
   const canWalk = () => canAct() && !state.value?.walk?.walk_pinned && !state.value?.walk?.quiet
@@ -134,14 +141,19 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     }, delay);
   }
 
-  function sceneChanged() {
+  function resetTransport() {
     stop();
+    roomGeneration++;
     room = undefined;
+    roomQuery = undefined;
+    clearTimeout(restoreRetry);
+    restoreRetry = undefined;
+    restoring = failedRestore = undefined;
     silhouette = undefined;
     lastSentMask = undefined;
     lastSentEpoch = undefined;
     lastSentBase = undefined;
-    if (inDesktop()) void getRoom();
+    if (inOverlay()) void getRoom();
     idle();
   }
 
@@ -149,11 +161,12 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     const next = { width: window.innerWidth, height: window.innerHeight, ratio: window.devicePixelRatio };
     if (viewport.width === next.width && viewport.height === next.height && viewport.ratio === next.ratio) return;
     viewport = next;
-    sceneChanged();
+    resetTransport();
   }
 
-  watch([mode, visible, sceneEpoch, () => state.value?.avatar.id,
-    () => state.value?.avatar.look, () => state.value?.avatar.framing, () => state.value?.scale], sceneChanged);
+  const sceneGeometry = [mode, visible, sceneEpoch, () => state.value?.avatar.id,
+    () => state.value?.avatar.look, () => state.value?.avatar.framing, () => state.value?.scale];
+  watch(revision ? [...sceneGeometry, revision] : sceneGeometry, resetTransport);
   watch([() => state.value?.walk?.busy, () => state.value?.walk?.reduced, () => state.value?.walk?.quiet,
     () => state.value?.walk?.walk_pinned, () => state.value?.walk?.walk_auto, () => state.value?.walk?.overlay_drag,
     () => state.value?.walk?.idle_activities, () => state.value?.walk?.idle_sleep],
@@ -174,19 +187,23 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   }, { immediate: true });
 
   async function getRoom() {
-    if (!inDesktop()) return;
+    if (!inOverlay()) return;
     if (!roomQuery) {
-      roomQuery = ipc.overlaySpace().then((context) => {
-        if (!inDesktop()) return;
+      const current = roomGeneration;
+      const query = ipc.overlaySpace().then((context) => {
+        if (!inOverlay() || roomGeneration !== current) return;
         const changed = room?.epoch !== context.epoch;
         room = context;
         if (changed && silhouette && !route && !grip) present(silhouette);
         return context;
       }).catch((error) => {
-        room = undefined;
-        showError(error);
+        if (roomGeneration === current) {
+          room = undefined;
+          showError(error);
+        }
         return undefined;
-      }).finally(() => { roomQuery = undefined; });
+      }).finally(() => { if (roomQuery === query) roomQuery = undefined; });
+      roomQuery = query;
     }
     return roomQuery;
   }
@@ -212,6 +229,11 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     }, 140);
   }, { immediate: true });
 
+  watch([() => state.value?.walk?.pinned_anchor, () => state.value?.walk?.walk_pinned], () => {
+    if (!state.value?.walk?.walk_pinned) restoredPin = undefined;
+    if (room && silhouette && inOverlay()) void restoreHome(room, silhouette);
+  });
+
   function place(point: ScreenPoint, context: OverlaySpace): ScreenPoint {
     const { work, size } = context;
     return {
@@ -220,21 +242,48 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     };
   }
 
+  function matchesViewport({ size }: OverlaySpace) {
+    return Math.abs(size.width - window.innerWidth) <= 1.5 && Math.abs(size.height - window.innerHeight) <= 1.5;
+  }
+
   async function restoreHome(context: OverlaySpace, shown: Silhouette) {
     const source = state.value;
     const id = source?.avatar.id;
-    if (!id || grip || route || starting) return;
-    const key = `${id}/${context.monitor}`;
-    const baseOffset = windowPoint(shown.layout, shown.base);
-    if (!firstAnchor.has(key)) firstAnchor.set(key, { x: context.origin.x + baseOffset.x, y: context.origin.y + baseOffset.y });
-    const home = source.walk?.walk_pinned ? source.walk.pinned_anchor ?? source.walk.walk_home : source.walk?.walk_home;
-    if (!home || home.monitor !== context.monitor || homed.has(key)) return;
-    homed.add(key);
+    if (!id || !matchesViewport(context) || grip || route || starting || restoring || restoreRetry !== undefined) return;
+    const slot = `${id}/${context.monitor}`;
+    const baseOffset = windowPoint(shown.layout, shown.placementBase ?? shown.base);
+    if (!firstAnchor.has(slot)) firstAnchor.set(slot, { x: context.origin.x + baseOffset.x, y: context.origin.y + baseOffset.y });
+    const pinned = source.walk?.walk_pinned;
+    const home = pinned ? source.walk?.pinned_anchor ?? source.walk?.walk_home : source.walk?.walk_home;
+    if (!home || (!pinned && (!inDesktop() || homed.has(slot)))
+        || (home.monitor !== context.monitor && (!pinned || !context.monitors || context.monitors.includes(home.monitor)))) return;
+    const key = JSON.stringify([slot, pinned, home, source.avatar.look, source.avatar.framing,
+      context.scale, context.work, context.work_origin, context.size, baseOffset]);
+    if (pinned && restoredPin === key || failedRestore?.key === key && failedRestore.attempts >= 2) return;
+    const current = roomGeneration;
+    restoring = key;
     try {
       await ipc.restoreOverlayHome(context.epoch, sceneEpoch(),
         { x: home.x - baseOffset.x, y: home.y - baseOffset.y }, baseOffset);
+      if (current !== roomGeneration || restoring !== key) return;
+      if (pinned) restoredPin = key;
+      else homed.add(slot);
+      failedRestore = undefined;
       await getRoom();
-    } catch (error) { showError(error); }
+    } catch (error) {
+      if (current !== roomGeneration || restoring !== key) return;
+      const attempts = failedRestore?.key === key ? failedRestore.attempts + 1 : 1;
+      failedRestore = { key, attempts };
+      if (attempts === 1) {
+        restoreRetry = setTimeout(async () => {
+          restoreRetry = undefined;
+          const next = await getRoom();
+          if (current === roomGeneration && next && silhouette) void restoreHome(next, silhouette);
+        }, 160);
+      } else showError(error);
+    } finally {
+      if (current === roomGeneration && restoring === key) restoring = undefined;
+    }
   }
 
   async function walk(home = false, automatic = false) {
@@ -349,7 +398,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
       y: motion.origin.y + pressed.pointer.y - pressed.start.y }, motion.space);
     queued = {
       frame: { epoch: motion.epoch, sceneEpoch: sceneEpoch(), frame: ++number, routeId: motion.routeId, origin,
-        baseOffset: windowPoint(shown.layout, shown.base) },
+        baseOffset: windowPoint(shown.layout, shown.placementBase ?? shown.base) },
       visible: shown.mask,
     };
     drain();
@@ -361,8 +410,10 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     const packet = queued;
     queued = undefined;
     const { frame, visible } = packet;
+    const current = roomGeneration;
     if (lastSentMask !== visible || lastSentEpoch !== frame.epoch) frame.mask = visible;
     void ipc.presentOverlayFrame(frame).then(() => {
+      if (current !== roomGeneration || frame.epoch !== room?.epoch) return;
       if (frame.mask !== undefined) {
         lastSentMask = visible;
         lastSentEpoch = frame.epoch;
@@ -371,6 +422,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
       if (frame.origin && grip?.motion?.routeId === frame.routeId) lastOrigin = frame.origin;
       packet.accepted?.();
     }).catch(() => {
+      if (current !== roomGeneration) return;
       lastSentMask = undefined;
       lastSentBase = undefined;
       if (frame.routeId && route?.route.routeId === frame.routeId) stopLease();
@@ -381,12 +433,14 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
   }
 
   function present(shown: Silhouette) {
-    if (!inDesktop()) return;
+    if (!inOverlay()) return;
     silhouette = shown;
     const context = room;
-    if (!context?.interactive) return;
+    if (!context || !matchesViewport(context)) return;
+    if (!shown.frame.motion) void restoreHome(context, shown);
+    if (!inDesktop() || !context.interactive) return;
     const moves = shown.frame.motion;
-    const baseOffset = windowPoint(shown.layout, shown.base);
+    const baseOffset = windowPoint(shown.layout, shown.placementBase ?? shown.base);
     if (!moves && shown.mask === lastSentMask && context.epoch === lastSentEpoch
         && lastSentBase?.x === baseOffset.x && lastSentBase.y === baseOffset.y) return;
     const packet: FramePacket = {
@@ -406,7 +460,6 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     };
     queued = packet;
     drain();
-    void restoreHome(context, shown);
   }
 
   async function startDrag(pressed: Grip) {
@@ -479,11 +532,13 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     if (pressed.moved) {
       const context = await getRoom();
       if (!cancelled && character && character === state.value?.avatar.id && context && shown && pressed.motion && lastOrigin) {
-        const { layout, base } = shown;
-        const home = { monitor: context.monitor, x: context.origin.x + layout.x + base[0] * layout.scale,
-          y: context.origin.y + layout.y + base[1] * layout.scale };
-        homed.add(`${character}/${context.monitor}`);
-        firstAnchor.set(`${character}/${context.monitor}`, home);
+        const base = windowPoint(shown.layout, shown.placementBase ?? shown.base);
+        const home = { monitor: context.monitor, x: context.origin.x + base.x, y: context.origin.y + base.y };
+        if (!state.value.walk?.walk_pinned) {
+          const slot = `${character}/${context.monitor}`;
+          homed.add(slot);
+          firstAnchor.set(slot, home);
+        }
         try { await ipc.walkProfile(character, { walk_home: home }); } catch (error) { showError(error); }
       }
       if (!cancelled && canAct() && shown?.frame.clip?.to === pressed.carry?.hold.to && pressed.carry) {
@@ -533,6 +588,7 @@ export function useOverlayWalk(state: Ref<OverlayState | undefined>, mode: Ref<M
     window.removeEventListener('resize', viewportChanged);
     clearInterval(polling);
     clearTimeout(idleTimer);
+    clearTimeout(restoreRetry);
   });
   window.addEventListener('resize', viewportChanged);
   return { action, sample, present, press, move, release, menu, localAnimation,

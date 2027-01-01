@@ -6,7 +6,7 @@ import type {
   Character, CharacterId, ChatEvent, ChatMode, ChatRequest, CompanionPreferences, CompanionPreview,
   CompanionPreviewOptions, CompanionState, DesktopAction, Diagnostics, Feedback, MatchOutcome, MemoryAction, Mode,
   ModeEvent, OverlayFrame, OverlaySpace, OverlayState, PersonaPreview, PersonaRecord, Profile, ProfilePatch, ScreenPoint, Settings, Vision,
-  Utterance, UtteranceAnchor, WalkAction, WalkProfilePatch,
+  Utterance, UtteranceAnchor, UtteranceDisposition, WalkAction, WalkProfilePatch,
 } from './types';
 
 export type CaptureKind = 'window' | 'display';
@@ -104,6 +104,8 @@ export const ipc = {
   onService: (callback: () => void) => listen('companion://service', callback, { target: 'main' }),
   onDesktopAction: (callback: (action: DesktopAction) => void) =>
     listen<{ action: DesktopAction }>('companion://desktop-action', ({ payload }) => callback(payload.action), { target: 'main' }),
+  onUtteranceDisposition: (callback: (disposition: UtteranceDisposition) => void) =>
+    listen<UtteranceDisposition>('companion://utterance-disposition', ({ payload }) => callback(payload), { target: 'main' }),
 };
 
 export function errorText(error: unknown): string {

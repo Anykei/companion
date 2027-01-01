@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { invoke } from '@tauri-apps/api/core';
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Avatar from './Avatar.vue';
 import { ipc } from './ipc';
 import type { Mode, OverlayState } from './types';
@@ -10,38 +10,53 @@ import { useOverlayWalk } from './useOverlayWalk';
 const state = ref<OverlayState>();
 const mode = ref<Mode>('panel');
 const visible = ref(document.visibilityState === 'visible');
+const revision = ref<number>();
 const avatar = ref<InstanceType<typeof Avatar>>();
-const walk = useOverlayWalk(state, mode, visible);
+const walk = useOverlayWalk(state, mode, visible, revision);
 let disposed = false;
 let receivedState = false;
 let receivedMode = false;
 const listeners: Array<() => void> = [];
 let lastShown: Silhouette | undefined;
 let anchorKey = '';
+let anchorInFlight = '';
+
+function nativeRevision(next?: number) {
+  if (next !== undefined && (revision.value === undefined || next > revision.value)) revision.value = next;
+}
 
 function render(next: OverlayState) {
   state.value = next;
+  nativeRevision(next.revision);
   if (!receivedMode && next.mode) mode.value = next.mode;
 }
 
 function published(next: OverlayState) { receivedState = true; render(next); }
 function visibility() { visible.value = document.visibilityState === 'visible'; }
 
-watch([mode, visible, () => state.value?.avatar.id, () => state.value?.animation?.epoch], () => {
+watch([mode, visible, () => state.value?.avatar.id, () => state.value?.avatar.look,
+  () => state.value?.avatar.framing, () => state.value?.scale, () => state.value?.animation?.epoch, revision], () => {
   anchorKey = '';
+  anchorInFlight = '';
   lastShown = undefined;
+  void nextTick(() => avatar.value?.replayStill());
 });
 
 function sendAnchor() {
   const scene = state.value;
   if (!scene || !lastShown || !visible.value || (mode.value !== 'desktop' && mode.value !== 'observe')) return;
-  const { speech, face } = lastShown;
-  const anchor = { profileId: scene.avatar.id, sceneEpoch: scene.animation?.epoch ?? 0, speech, face,
+  const { speech, face, faceBounds } = lastShown;
+  const anchor = { profileId: scene.avatar.id, sceneEpoch: scene.animation?.epoch ?? 0, speech, face, faceBounds,
+    revision: revision.value,
     carrying: mode.value === 'desktop' && walk.isCarrying() };
   const key = JSON.stringify(anchor);
-  if (key === anchorKey) return;
-  anchorKey = key;
-  void ipc.presentUtteranceAnchor(anchor).catch(() => undefined);
+  if (key === anchorKey || key === anchorInFlight) return;
+  anchorInFlight = key;
+  void ipc.presentUtteranceAnchor(anchor).then(() => {
+    if (anchorInFlight === key) anchorKey = key;
+  }).catch(() => undefined).finally(() => {
+    if (anchorInFlight === key) anchorInFlight = '';
+  });
 }
 
 function presented(shown: Silhouette) {
@@ -76,6 +91,7 @@ onMounted(async () => {
     ipc.onMode('overlay', (event) => {
       receivedMode = true;
       mode.value = event.mode;
+      nativeRevision(event.revision);
     }),
   ]);
   for (const result of subscriptions) {

@@ -68,14 +68,15 @@ export interface CompanionState {
   mood: CompanionMood;
   policy: PersonaPolicy;
   affinity_mode?: 'off' | 'shadow' | 'active';
-  match?: CurrentMatch;
+  match?: CurrentMatch | null;
+  match_resolution_required?: boolean;
   match_event?: MatchEvent;
 }
 
 export interface CurrentMatch { id: string; outcome: MatchOutcome | null; event_id: string | null }
 export interface MatchEvent {
-  status: 'recorded' | 'duplicate' | 'conflict' | 'stale';
-  match_id: string;
+  status: 'recorded' | 'duplicate' | 'conflict' | 'stale' | 'unresolved';
+  match_id: string | null;
   outcome: MatchOutcome | null;
   event_id: string | null;
 }
@@ -187,8 +188,10 @@ export interface WalkPreferences {
 
 export interface OverlaySpace {
   monitor: string;
+  monitors?: string[];
   scale: number;
   work: ScreenRect;
+  work_origin?: ScreenPoint;
   origin: ScreenPoint;
   size: { width: number; height: number };
   cursor?: ScreenPoint | null;
@@ -221,7 +224,7 @@ export interface Settings {
 }
 
 export type SpeechCorner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right';
-export type DesktopAction = 'victory' | 'defeat' | 'next_match' | 'quiet' | 'stop_utterance' | 'stop_answer';
+export type DesktopAction = 'victory' | 'defeat' | 'next_match' | 'quiet' | 'stop_utterance' | 'stop_answer' | 'open_reply';
 export type UtteranceSource = { kind: 'match' | 'preview'; eventId: string } | { kind: 'reply' | 'thought'; requestId: string };
 export interface Utterance {
   utteranceId: string;
@@ -234,11 +237,20 @@ export interface Utterance {
   voice: false;
   corner?: SpeechCorner;
 }
+export interface UtteranceDisposition {
+  utteranceId: string;
+  profileId: CharacterId;
+  sceneEpoch: number;
+  requestId?: string;
+  disposition: 'painted' | 'rejected';
+}
 export interface UtteranceAnchor {
   profileId: CharacterId;
   sceneEpoch: number;
   speech: ScreenPoint;
   face?: ScreenPoint;
+  faceBounds?: ScreenRect;
+  revision?: number;
   carrying?: boolean;
 }
 
@@ -251,10 +263,12 @@ export interface OverlayState {
   scale: number;
   interactive?: boolean;
   mode?: Mode;
+  revision?: number;
   walk?: WalkPreferences;
+  reply_ready?: boolean;
 }
 
-export interface ModeEvent { mode: Mode; interactive: boolean; detail?: string }
+export interface ModeEvent { mode: Mode; interactive: boolean; detail?: string; revision?: number }
 
 export type OverlaySupport = 'unverified' | 'unavailable' | 'supported' | 'configured';
 
@@ -275,6 +289,7 @@ export interface Diagnostics {
   mode: Mode;
   click_through: boolean;
   overlay?: OverlayDiagnostics;
+  utterance_available?: boolean;
   capture_available: boolean;
   capture_window: boolean;
   capture_display: boolean;
@@ -318,7 +333,8 @@ export interface ChatEvent {
   cooler_left?: number;
   can_reply_to_advice?: boolean;
   advice_task_id?: string;
-  match?: CurrentMatch;
+  match?: CurrentMatch | null;
+  match_resolution_required?: boolean;
   match_event?: MatchEvent;
   accepted?: boolean;
 }

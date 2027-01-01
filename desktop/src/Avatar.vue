@@ -8,7 +8,7 @@ import { classifyTouch, samePlayback, sceneNow, touchZone } from './director';
 import type { AnimationFrame, Clip, Gesture, GesturePoint, PlaybackTicket } from './director';
 import { gestureZone, hasGestureZones } from './gesture-zones';
 import type { AvatarSettings, Framing, Mood, View } from './types';
-import { artworkPoint, canvasLayout, silhouetteMask, silhouetteTop, windowPoint } from './silhouette';
+import { artworkPoint, canvasLayout, protectedFace, silhouetteMask, silhouetteTop, windowPoint } from './silhouette';
 import type { FrameDrawing, Silhouette } from './silhouette';
 
 const props = withDefaults(defineProps<{
@@ -110,18 +110,20 @@ let run = 0;
 let alpha: { ticket: Playback; pixels: Uint8ClampedArray } | undefined;
 let trace: { ticket: Playback; points: GesturePoint[]; element: HTMLElement } | undefined;
 let canvasTicket: Playback | undefined;
-let painted: { view: AtelierView; clip?: AtelierClip; offsetMs: number } | undefined;
+let painted: Pick<FrameDrawing, 'frame' | 'clip' | 'offsetMs'> & { view: AtelierView } | undefined;
 let frameLoop = 0;
 
 function emitSilhouette(element: HTMLElement, current: AtelierView, drawing: FrameDrawing,
   mask: Silhouette['mask'], layout = canvasLayout(element.getBoundingClientRect(), ...current.size)) {
   if (!layout) return;
-  const { base, speech: speak, fx, face: head } = geometryAt(current, drawing.clip, drawing.offsetMs).anchors;
+  const geometry = geometryAt(current, drawing.clip, drawing.offsetMs);
+  const { base, speech: speak, fx, face: head } = geometry.anchors;
   if (!base) return;
   const speech = speak ? windowPoint(layout, speak) : fx ? windowPoint(layout, fx) : silhouetteTop(mask);
   if (!speech) return;
-  nativeFrame = { frame: drawing, base, mask, layout, speech,
-    face: head ? windowPoint(layout, head) : undefined, still: element instanceof HTMLImageElement };
+  nativeFrame = { frame: drawing, base, placementBase: current.anchors.base, mask, layout, speech,
+    face: head ? windowPoint(layout, head) : undefined, faceBounds: protectedFace(layout, geometry, mask),
+    still: element instanceof HTMLImageElement };
   emit('present', nativeFrame);
 }
 
@@ -129,8 +131,9 @@ function emitStill() {
   const current = view.value;
   if (!geometryEnabled.value || !current || !stillSource) return;
   const { image, pixels } = stillSource;
+  if (!image.isConnected || !imageSrc.value || image.src !== new URL(imageSrc.value, document.baseURI).href) return;
   const layout = canvasLayout(image.getBoundingClientRect(), ...current.size);
-  if (layout && image.isConnected) emitSilhouette(image, current, { frame: { path: current.still }, offsetMs: 0 },
+  if (layout) emitSilhouette(image, current, { frame: { path: current.still }, offsetMs: 0 },
     silhouetteMask(pixels, layout, window.innerWidth, window.innerHeight), layout);
 }
 
@@ -144,7 +147,7 @@ function silhouetteHit(x: number, y: number) {
   return { zone: zoneAt(geometryAt(current, clip, offsetMs).zones, ...point), canvas: nativeFrame };
 }
 
-defineExpose({ silhouetteHit });
+defineExpose({ silhouetteHit, replayStill: emitStill });
 
 function cancelGesture() {
   const previous = trace;
@@ -169,7 +172,7 @@ watch([imageSrc, look, framing, canvasPhase, geometryEnabled, () => props.native
   cancelGesture();
   alpha = undefined;
   const src = imageSrc.value;
-  if (stillSource && stillSource.image.src !== src) stillSource = undefined;
+  if (stillSource && (!src || stillSource.image.src !== new URL(src, document.baseURI).href)) stillSource = undefined;
   playback.value = src ? {
     src, run: ++run, epoch: props.animation?.epoch ?? 0,
     requestId: props.animation?.requestId ?? null, serial: props.animation?.serial ?? 0,
@@ -217,33 +220,40 @@ watch([canvas, view, canvasPhase, geometryEnabled, () => props.nativeSilhouette]
     const now = sceneNow();
     const next = (native && props.frameOverride?.(now)) || timeline.draw(props.animation, now);
     const { frame, clip, offsetMs } = next;
-    const action = clip?.action ?? 'still';
-    const phase = clip?.phase ?? '';
-    if (element!.dataset.action !== action) element!.dataset.action = action;
-    if (element!.dataset.phase !== phase) element!.dataset.phase = phase;
+    const leavingSpeech = painted?.clip?.action === 'talk' && clip?.action !== 'talk';
     const source = imageFor(frame.path);
     const image = source?.complete && source.naturalWidth ? source : undefined;
     const imageKey = `${frame.path}/${frame.rect?.join(',') ?? ''}/${frame.offset?.join(',') ?? ''}`;
-    if (image && imageKey !== lastImage) {
-      blank();
-      if (frame.rect) {
-        const [x, y, width, height] = frame.rect;
-        const [dx, dy] = frame.offset ?? [0, 0];
-        ctx!.drawImage(image, x, y, width, height, dx, dy, width, height);
-      } else ctx!.drawImage(image, 0, 0);
-      lastImage = imageKey;
-      painted = { view: current!, clip, offsetMs };
-    } else if (image && painted) {
-      painted.offsetMs = offsetMs;
-    } else if (!lastImage || failed.has(frame.path)) {
-      const still = imageFor(current!.still);
-      if (still?.complete && still.naturalWidth && lastImage !== current!.still) {
+    if (image) {
+      if (imageKey !== lastImage) {
         blank();
-        ctx!.drawImage(still, 0, 0);
-        lastImage = current!.still;
-        painted = { view: current!, offsetMs: 0 };
+        if (frame.rect) {
+          const [x, y, width, height] = frame.rect;
+          const [dx, dy] = frame.offset ?? [0, 0];
+          ctx!.drawImage(image, x, y, width, height, dx, dy, width, height);
+        } else ctx!.drawImage(image, 0, 0);
+        lastImage = imageKey;
+      }
+      painted = { view: current!, frame, clip, offsetMs };
+    } else if (!lastImage || failed.has(frame.path) || leavingSpeech) {
+      const path = current!.still;
+      const still = imageFor(path);
+      const stillKey = `${path}//`;
+      if (still?.complete && still.naturalWidth) {
+        if (lastImage !== stillKey) { blank(); ctx!.drawImage(still, 0, 0); }
+        lastImage = stillKey;
+        painted = { view: current!, frame: { path }, offsetMs: 0 };
+      } else if (leavingSpeech) {
+        // While the neutral image decodes, withdraw the old pixels and their input mask.
+        blank();
+        lastImage = '';
+        painted = { view: current!, frame: { path }, offsetMs: 0 };
       }
     }
+    const action = painted?.clip?.action ?? 'still';
+    const phase = painted?.clip?.phase ?? '';
+    if (element!.dataset.action !== action) element!.dataset.action = action;
+    if (element!.dataset.phase !== phase) element!.dataset.phase = phase;
     if (clip) {
       const ahead = frameAt(clip, Math.min(clipDuration(clip) - 0.001, offsetMs + 160));
       if (ahead?.path !== frame.path && ahead) imageFor(ahead.path);
@@ -265,7 +275,7 @@ watch([canvas, view, canvasPhase, geometryEnabled, () => props.nativeSilhouette]
           maskKey = key;
         }
         const drawn: FrameDrawing = image && lastImage === imageKey
-          ? next : { frame: { path: current!.still }, clip: painted.clip, offsetMs: painted.offsetMs };
+          ? next : { frame: painted.frame, clip: painted.clip, offsetMs: painted.offsetMs };
         const moving = drawn.motion ? `${drawn.motion.routeId}/${drawn.motion.origin.x}/${drawn.motion.origin.y}/${drawn.motion.done}` : '';
         const poseChanged = nativeFrame?.frame.clip !== drawn.clip || nativeFrame?.frame.offsetMs !== drawn.offsetMs;
         if (imageChanged || moving !== lastMotion || poseChanged) {

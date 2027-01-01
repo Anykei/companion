@@ -1,5 +1,5 @@
 import type {
-  AvatarSettings, CharacterId, ChatMode, CompanionMoodName, CurrentMatch, EpisodeEmotion, MatchOutcome, Message, Profile, Scenario,
+  AvatarSettings, CharacterId, ChatMode, CompanionMoodName, EpisodeEmotion, Message, Profile, Scenario,
 } from './types.ts';
 
 export interface Attachment {
@@ -30,9 +30,6 @@ export interface Conversation {
   attachments: Attachment[];
   notice: string;
   scenario?: Scenario;
-  match?: CurrentMatch;
-  matchOperation?: { id: string; outcome: MatchOutcome };
-  nextMatchOperation?: string;
   relatedAnswerId?: string;
   discussChoice?: boolean;
   missingAdvice?: boolean;

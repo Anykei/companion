@@ -12,7 +12,7 @@ import { createUtterancePolicy, replyCaption } from './utterance';
 import type {
   Character, CharacterId, ChatMode, CompanionState, DesktopAction, Diagnostics, Feedback, Framing, MatchEvent, MatchOutcome,
   Mode, ModeEvent, Mood, OverlaySpace, OverlayState, PersonaPolicy, Profile, ProfilePatch, Scenario, Settings, Utterance,
-  UtteranceSource, Vision, WalkAction,
+  UtteranceDisposition, UtteranceSource, Vision, WalkAction,
 } from './types';
 
 type Choice = 'accept' | 'cancel' | 'alternative';
@@ -27,6 +27,9 @@ interface ImageSource {
 }
 interface CaptureTask { id: string; character: CharacterId; kind: CaptureKind; picking: boolean }
 interface Run { id: string; character: CharacterId; stopping: boolean; finished: boolean; started: number; publicTurn: PublicTurn; kind: 'compare' | 'reflect' }
+interface MatchOperation { id: string; matchId?: string }
+interface AnswerTicket { profileId: CharacterId; threadId: string; requestId: string; sceneEpoch: number }
+interface Presentation { line: Utterance; deadline: number; native: boolean; painted: boolean; answer?: AnswerTicket }
 
 const defaultSettings = (): Settings => ({ character: 'nika', model: '', overlay_scale: 1, shortcut: '' });
 const intervalSeconds = (milliseconds: number) => `${(milliseconds / 1000).toFixed(2).replace('.', ',')} с`;
@@ -44,6 +47,8 @@ export function useDesktop() {
   const policyRuns = new Map<CharacterId, number>();
   const companionStates = reactive<Partial<Record<CharacterId, CompanionState>>>({});
   const companionRuns = new Map<CharacterId, number>();
+  const matchOperations = new Map<CharacterId, Partial<Record<MatchOutcome, MatchOperation>>>();
+  const nextMatchOperations = new Map<CharacterId, string>();
   const conversations = reactive<Record<CharacterId, Conversation>>({
     nika: newConversation(),
     rin: newConversation(),
@@ -56,6 +61,8 @@ export function useDesktop() {
   const character = computed(() => cast.value.find((candidate) => candidate.id === settings.value.character));
   const profile = computed(() => profiles[settings.value.character]);
   const companion = computed(() => companionStates[settings.value.character]);
+  const match = computed(() => companion.value?.match);
+  const matchResolutionRequired = computed(() => companion.value?.match_resolution_required === true);
   const chat = computed(() => conversations[settings.value.character]);
   const diagnostics = ref<Diagnostics>();
   const models = ref<string[]>([]);
@@ -83,7 +90,11 @@ export function useDesktop() {
   const overlaySpace = shallowRef<OverlaySpace>();
   const walkMenuOpen = ref(false);
   const utterance = shallowRef<Utterance>();
+  const pendingReply = shallowRef<AnswerTicket>();
+  const answerReady = shallowRef<AnswerTicket>();
+  const revealConversation = ref(0);
   const utterancePolicy = createUtterancePolicy();
+  let presentation: Presentation | undefined;
   let utteranceTimer: ReturnType<typeof setTimeout> | undefined;
   let thoughtTimer: ReturnType<typeof setTimeout> | undefined;
   let lastOverlayMode: 'observe' | 'desktop' = 'observe';
@@ -106,6 +117,7 @@ export function useDesktop() {
   let serviceListener: (() => void) | undefined;
   let walkProfileListener: (() => void) | undefined;
   let desktopActionListener: (() => void) | undefined;
+  let utteranceDispositionListener: (() => void) | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let greetingTimer: ReturnType<typeof setTimeout> | undefined;
   let animationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -128,40 +140,90 @@ export function useDesktop() {
   const cooler = computed(() => (profile.value?.cooler_left ?? Number(Boolean(chat.value.coolerSource))) > 0);
   const restrainedMood = computed(() => companion.value?.mood.state === 'focus' || companion.value?.mood.state === 'low');
   const policy = computed(() => personaPolicies[settings.value.character] ?? profile.value?.policy ?? strictPolicy);
+  const touchPolicy = computed(() => cooler.value || chat.value.mode === 'defeat' ? 'off' : policy.value.touch);
   const waiting = computed<PersonaPolicy['waiting']>(() => {
     if (chat.value.mode === 'defeat') return 'still';
     const preference = policy.value.waiting;
     return (cooler.value || restrainedMood.value || mode.value === 'observe') && preference !== 'still' ? 'calm' : preference;
   });
   const gesturesAvailable = computed(() => mode.value === 'panel' && panelVisible.value && !reducedMotion.value
-    && sceneMotion.value && sceneAnimated.value && policy.value.touch !== 'off'
-    && !cooler.value && chat.value.mode !== 'defeat');
+    && sceneMotion.value && sceneAnimated.value && touchPolicy.value !== 'off');
   const playingGame = () => chat.value.mode === 'game' || chat.value.mode === 'defeat';
+  const readingReply = computed(() => Boolean(pendingReply.value || utterance.value?.source.kind === 'reply'));
+  const replyHint = computed(() => {
+    if (settings.value.speech_mode !== 'speech') return 'Реплики выключены. Ответ будет в диалоге.';
+    if (playingGame() && !settings.value.speech_game) return 'Комментарии в игре выключены. Ответ будет в диалоге.';
+    if (diagnostics.value?.utterance_available === false) return 'Облачко в этом сеансе недоступно. Ответ будет в диалоге.';
+    return '';
+  });
 
-  function stopUtterance(only?: string) {
-    const displayed = utterance.value;
-    if (only && displayed?.utteranceId !== only) return;
-    clearTimeout(utteranceTimer);
-    utterance.value = undefined;
-    director.stopSpeech();
-    if (displayed) void ipc.clearUtterance(displayed.utteranceId).catch(() => undefined);
+  function answerBelongs(ticket: AnswerTicket) {
+    return !disposed && ticket.profileId === settings.value.character && ticket.threadId === chat.value.id
+      && chat.value.exchanges.some(({ id, state }) => id === ticket.requestId && state === 'complete');
   }
 
-  function caption(source: UtteranceSource, text: string, ttlMs: number, kind: Utterance['kind'] = 'speech') {
-    if (mode.value === 'hidden' || (mode.value === 'panel' && !panelVisible.value)) return;
+  function markAnswerReady(ticket?: AnswerTicket) {
+    if (ticket && answerBelongs(ticket)) answerReady.value = ticket;
+  }
+
+  function openAnswer() {
+    if (!answerReady.value || !answerBelongs(answerReady.value)) return;
+    answerReady.value = undefined;
+    revealConversation.value++;
+    if (mode.value !== 'panel') void setMode('panel');
+  }
+
+  function stopUtterance(only?: string, offerUnread = false) {
+    const displayed = presentation;
+    if (only && displayed?.line.utteranceId !== only) return;
+    clearTimeout(utteranceTimer);
+    presentation = undefined;
+    utterance.value = undefined;
+    if (director.stopSpeech()) sampleAnimation();
+    if (displayed?.native) void ipc.clearUtterance(displayed.line.utteranceId).catch(() => undefined);
+    if (offerUnread && !displayed?.painted) markAnswerReady(displayed?.answer);
+  }
+
+  function receiveDisposition(result: UtteranceDisposition) {
+    const displayed = presentation;
+    const line = displayed?.line;
+    if (!line || !displayed.native || displayed.painted || line.utteranceId !== result.utteranceId
+        || line.profileId !== result.profileId || line.sceneEpoch !== result.sceneEpoch
+        || epoch !== result.sceneEpoch || settings.value.character !== result.profileId
+        || ('requestId' in line.source ? line.source.requestId : undefined) !== result.requestId) return;
+    if (result.disposition === 'painted' && sceneNow() < displayed.deadline) displayed.painted = true;
+    else if (result.disposition === 'rejected') stopUtterance(line.utteranceId, true);
+  }
+
+  function caption(source: UtteranceSource, text: string, ttlMs: number, kind: Utterance['kind'] = 'speech', answer?: AnswerTicket) {
+    const native = mode.value === 'observe' || mode.value === 'desktop';
+    if (mode.value === 'hidden' || (!native && !panelVisible.value) || (answer && !native)) {
+      markAnswerReady(answer);
+      return;
+    }
+    if (source.kind !== 'reply' && readingReply.value) return;
     stopUtterance();
     const line: Utterance = { utteranceId: newId(), profileId: settings.value.character, sceneEpoch: epoch,
       source, caption: text, kind, ttlMs, voice: false };
     if (playingGame()) line.corner = settings.value.speech_corner ?? 'top_left';
     const deadline = sceneNow() + ttlMs;
+    const displayed: Presentation = { line, deadline, native, painted: !native, answer };
+    presentation = displayed;
     utterance.value = line;
-    utteranceTimer = setTimeout(() => stopUtterance(line.utteranceId), ttlMs);
-    if ((mode.value === 'observe' || mode.value === 'desktop') && overlayState.value) {
-      void publishOverlay(overlayState.value).then(() => {
+    utteranceTimer = setTimeout(() => stopUtterance(line.utteranceId, true), ttlMs);
+    if (native) {
+      const state = overlayState.value;
+      if (!state || diagnostics.value?.utterance_available === false) {
+        stopUtterance(line.utteranceId, true);
+        return;
+      }
+      void publishOverlay(state).then(async () => {
         const remaining = Math.floor(deadline - sceneNow());
-        if (utterance.value !== line || remaining < 3000) return;
-        return ipc.publishUtterance({ ...line, ttlMs: remaining });
-      }).catch(() => undefined);
+        if (presentation !== displayed || epoch !== line.sceneEpoch) return;
+        if (remaining < 3000 || !await ipc.publishUtterance({ ...line, ttlMs: remaining })) {
+          stopUtterance(line.utteranceId, true);
+        }
+      }).catch(() => stopUtterance(line.utteranceId, true));
     }
   }
 
@@ -170,8 +232,10 @@ export function useDesktop() {
     const selected = utterancePolicy.match({ id: event.event_id, receivedAt: at, outcome: event.outcome }, sceneNow(), {
       initiative: policy.value.initiative, speech: settings.value.speech_mode === 'speech', game: playingGame(),
       allowGame: settings.value.speech_game === true, quiet: settings.value.speech_quiet === true,
-      restrained: cooler.value || restrainedMood.value,
-      busy: Boolean(active.value || captureBusy.value || pendingCrop.value || prompt.value || chat.value.draft.trim()
+      restrained: cooler.value || restrainedMood.value || profile.value?.tone === 'calm' || chat.value.mode === 'defeat',
+      bright: companion.value?.mood.state === 'joy' || profile.value?.tone === 'playful',
+      busy: Boolean(active.value || readingReply.value || preparing.value || captureBusy.value || pendingCrop.value
+        || prompt.value || chat.value.draft.trim()
         || mode.value === 'hidden' || mode.value === 'panel' && !panelVisible.value),
     });
     if (!selected) return;
@@ -180,7 +244,7 @@ export function useDesktop() {
   }
 
   function previewUtterance() {
-    if (!profile.value || active.value || captureBusy.value || pendingCrop.value || settings.value.speech_quiet) return;
+    if (!profile.value || active.value || readingReply.value || captureBusy.value || pendingCrop.value || settings.value.speech_quiet) return;
     animate('wave');
     if (settings.value.speech_mode === 'speech') {
       caption({ kind: 'preview', eventId: newId() }, 'Какой ход ты бы повторил?', 4500);
@@ -249,7 +313,10 @@ export function useDesktop() {
   }
 
   function resetAnimationScene() {
-    stopUtterance();
+    clearTimeout(thoughtTimer);
+    markAnswerReady(pendingReply.value);
+    pendingReply.value = undefined;
+    stopUtterance(undefined, true);
     epoch = director.reset();
     const run = active.value;
     if (run?.character === settings.value.character && !run.stopping && !run.finished) {
@@ -260,12 +327,13 @@ export function useDesktop() {
   }
 
   function animate(action: Gesture) {
+    if (readingReply.value) return;
     if (director.touch(epoch, sceneNow(), action, actionDuration(moodForClip[action]))) sampleAnimation();
   }
 
   function gesture(action: Gesture) {
     if (!gesturesEnabled.value || !gesturesAvailable.value) return;
-    const reaction = touchReaction(action, policy.value.touch, restrainedMood.value);
+    const reaction = touchReaction(action, touchPolicy.value, restrainedMood.value);
     if (reaction) animate(reaction);
   }
 
@@ -566,13 +634,7 @@ export function useDesktop() {
   function setChatMode(next: ChatMode) {
     if (active.value || preparing.value || clearing.value || sceneBusy.value) return;
     chat.value.mode = next;
-    if (playingGame() && !chat.value.match) {
-      const current = chat.value;
-      const id = settings.value.character;
-      void ipc.companionMatch(id, current.id, 'current').then((state) => {
-        if (current === chat.value && !current.match && !sceneBusy.value) current.match = state.match;
-      }).catch(() => undefined);
-    }
+    if (playingGame()) void refreshCompanion();
   }
 
   async function setScenario(scenario?: Scenario) {
@@ -582,19 +644,32 @@ export function useDesktop() {
   async function reportOutcome(outcome: MatchOutcome) {
     const conversation = chat.value;
     const characterId = settings.value.character;
-    if (!profile.value || sceneBusy.value || clearing.value || preparing.value) return;
-    const operation = conversation.matchOperation?.outcome === outcome ? conversation.matchOperation : { id: newId(), outcome };
-    conversation.matchOperation = operation;
+    if (!profile.value || sceneBusy.value) return;
     const at = sceneNow();
     sceneBusy.value = true;
     try {
-      const result = await ipc.reportScene(characterId, conversation.id, operation.id, outcome, conversation.match?.id);
+      const operations = matchOperations.get(characterId) ?? {};
+      matchOperations.set(characterId, operations);
+      let operation = operations[outcome];
+      if (!operation) {
+        const current = companionStates[characterId];
+        const state = current?.match || current?.match_resolution_required ? current
+          : await ipc.companionMatch(characterId, conversation.id, 'current');
+        if (state !== current) applyCompanion(characterId, state);
+        if (state.match_resolution_required) {
+          if (settings.value.character === characterId) announce('Выбери «Следующий матч», чтобы отметить новый исход.');
+          return;
+        }
+        operation = { id: newId(), matchId: state.match?.id };
+        operations[outcome] = operation;
+      }
+      const result = await ipc.reportScene(characterId, conversation.id, operation.id, outcome, operation.matchId);
       applyCompanion(characterId, result);
-      conversation.match = result.match;
-      conversation.matchOperation = undefined;
-      if (conversation !== chat.value) return;
+      delete operations[outcome];
+      if (settings.value.character !== characterId) return;
       if (result.match_event?.status === 'conflict') announce('У этого матча уже другой итог. Чтобы отметить новый исход, выбери «Следующий матч».');
       if (result.match_event?.status === 'stale') announce('Матч уже сменился. Проверь текущий матч перед отметкой.');
+      if (result.match_event?.status === 'unresolved') announce('Выбери «Следующий матч», чтобы отметить новый исход.');
       matchReaction(result.match_event, at);
     } catch (error) {
       announce(errorText(error));
@@ -604,16 +679,16 @@ export function useDesktop() {
   async function nextMatch() {
     const conversation = chat.value;
     const characterId = settings.value.character;
-    if (!profile.value || active.value || sceneBusy.value || clearing.value || preparing.value) return;
+    if (!profile.value || sceneBusy.value) return;
     sceneBusy.value = true;
-    const operationId = conversation.nextMatchOperation ??= newId();
+    const operationId = nextMatchOperations.get(characterId) ?? newId();
+    nextMatchOperations.set(characterId, operationId);
     try {
       const state = await ipc.companionMatch(characterId, conversation.id, 'next', operationId);
-      if (conversation !== chat.value) return;
       applyCompanion(characterId, state);
-      conversation.match = state.match;
-      conversation.matchOperation = conversation.nextMatchOperation = undefined;
-      stopUtterance();
+      matchOperations.delete(characterId);
+      nextMatchOperations.delete(characterId);
+      if (settings.value.character === characterId && utterance.value?.source.kind === 'match') stopUtterance();
     } catch (error) { announce(errorText(error)); }
     finally { sceneBusy.value = false; }
   }
@@ -622,13 +697,14 @@ export function useDesktop() {
     if (action === 'victory' || action === 'defeat') void reportOutcome(action === 'victory' ? 'win' : 'loss');
     else if (action === 'next_match') void nextMatch();
     else if (action === 'quiet') {
-      stopUtterance();
+      if (utterance.value?.source.kind !== 'reply') stopUtterance();
       void updateSettings({ speech_quiet: !settings.value.speech_quiet });
     } else if (action === 'stop_utterance') {
       clearTimeout(thoughtTimer);
       stopUtterance();
     }
     else if (action === 'stop_answer') void stop();
+    else if (action === 'open_reply') openAnswer();
   }
 
   function startCompare() {
@@ -703,7 +779,11 @@ export function useDesktop() {
     let returned: Promise<Mode | undefined> | undefined;
     let receivedTerminal: (() => void) | undefined;
     const terminalEvent = new Promise<void>((resolve) => { receivedTerminal = resolve; });
-    if (characterId === settings.value.character) { clearGreeting(); stopUtterance(); }
+    if (characterId === settings.value.character) {
+      clearGreeting();
+      answerReady.value = pendingReply.value = undefined;
+      stopUtterance();
+    }
     active.value = { id, character: characterId, stopping: false, finished: false, started: start, kind,
       publicTurn: { first: null, last: null, pointed: false } };
     if (characterId === settings.value.character && director.begin(epoch, id, start, undefined, kind)) sampleAnimation(start);
@@ -720,7 +800,7 @@ export function useDesktop() {
         images: attachments.map(({ url }) => url), thread_id: conversation.id, mode: conversation.mode,
         scenario: conversation.scenario,
         related_answer_id: conversation.relatedAnswerId,
-        match_id: conversation.match?.id,
+        match_id: companionStates[characterId]?.match?.id,
         discuss_choice: conversation.discussChoice,
         return_to_overlay: returnToOverlay || undefined,
         send_as_is: sendAsIs,
@@ -756,7 +836,6 @@ export function useDesktop() {
           }
         }
         if (event.can_reply_to_advice) item.canReplyToAdvice = true;
-        if (event.match) conversation.match = event.match;
         if (event.match_event) sceneResult = event.match_event;
         if (event.cancelled || event.error || event.done) {
           terminal = true;
@@ -807,6 +886,9 @@ export function useDesktop() {
       if (conversation.relatedAnswerId && /совет.{0,90}(?:разговор|новый вопрос)/iu.test(failure)) conversation.missingAdvice = true;
       if (withImages) conversation.attachments = attachments;
     }
+    const ticket = returnToOverlay && done && !local && item.state === 'complete'
+      ? { requestId: id, profileId: characterId, threadId: conversation.id, sceneEpoch: epoch } : undefined;
+    if (ticket && answerBelongs(ticket)) pendingReply.value = ticket;
     if (active.value?.id === id) active.value = undefined;
     if (returnToOverlay && returned) {
       const destination = await returned;
@@ -816,11 +898,14 @@ export function useDesktop() {
       }
     }
     if (conversation === chat.value && !active.value && done) {
-      const line = !local && returnToOverlay && settings.value.speech_mode === 'speech' && (!playingGame() || settings.value.speech_game)
-        ? replyCaption(item.answer) : null;
-      if (line) caption({ kind: 'reply', requestId: id }, line, 5700);
-      else matchReaction(sceneResult, start);
+      if (ticket && pendingReply.value === ticket) {
+        pendingReply.value = undefined;
+        const line = !replyHint.value && epoch === ticket.sceneEpoch ? replyCaption(item.answer) : null;
+        if (line) caption({ kind: 'reply', requestId: id }, line, 5700, 'speech', ticket);
+        else markAnswerReady(ticket);
+      } else if (!ticket) matchReaction(sceneResult, start);
       if (sceneResult?.status === 'conflict') announce('У этого матча уже другой итог. Для нового исхода выбери «Следующий матч».');
+      if (sceneResult?.status === 'unresolved') announce('Выбери «Следующий матч», чтобы отметить новый исход.');
     }
     void refreshCompanion(characterId);
     if (failure) void healthCheck();
@@ -998,16 +1083,16 @@ export function useDesktop() {
     const current = profile.value;
     if (!current) return;
     const avatar = avatarSettings(current);
-    const speechBusy = Boolean(active.value || preparing.value || captureBusy.value || pendingCrop.value
+    const speechBusy = Boolean(active.value || readingReply.value || preparing.value || captureBusy.value || pendingCrop.value
       || prompt.value || chat.value.draft.trim());
     return { avatar, name: current.name, view: '2d', mood: mood.value, animation: animation.value,
-      scale: settings.value.overlay_scale,
+      scale: settings.value.overlay_scale, reply_ready: Boolean(answerReady.value),
       walk: {
         busy: speechBusy || walkMenuOpen.value || chat.value.mode === 'game',
         speech_busy: speechBusy,
         reduced: reducedMotion.value || !current.motion,
         quiet: cooler.value || restrainedMood.value || chat.value.mode === 'defeat',
-        touch: current.overlay_touch ? policy.value.touch : 'off',
+        touch: current.overlay_touch ? touchPolicy.value : 'off',
         mood: companion.value?.mood.state ?? 'steady',
         walk_auto: current.walk_auto === true,
         walk_pinned: current.walk_pinned === true,
@@ -1031,7 +1116,14 @@ export function useDesktop() {
 
   function handleMode(event: ModeEvent) {
     modeEventVersion++;
-    if (event.mode !== mode.value) stopUtterance();
+    if (event.mode !== mode.value) {
+      if (event.mode === 'hidden') {
+        clearTimeout(thoughtTimer);
+        markAnswerReady(pendingReply.value);
+        pendingReply.value = undefined;
+      }
+      stopUtterance(undefined, true);
+    }
     mode.value = event.mode;
     if (event.mode === 'observe' || event.mode === 'desktop') lastOverlayMode = event.mode;
     if (event.detail) announce(event.detail);
@@ -1090,6 +1182,7 @@ export function useDesktop() {
     }
   });
   watch([() => chat.value.id, mode], invalidateImages, { flush: 'sync' });
+  watch([() => chat.value.id, () => settings.value.character], () => { answerReady.value = undefined; }, { flush: 'sync' });
   watch([sceneLook, () => settings.value.character], async ([look, owner], _, onCleanup) => {
     let current = true;
     onCleanup(() => { current = false; });
@@ -1106,7 +1199,11 @@ export function useDesktop() {
   watch([() => settings.value.speech_quiet, () => settings.value.speech_mode, captureBusy, panelVisible,
     playingGame, () => settings.value.speech_game],
     ([quiet, display, capturing, panelShown, game, allowGame]) => {
-      if (quiet || display !== 'speech' || capturing || mode.value === 'panel' && !panelShown || game && !allowGame) stopUtterance();
+      if (quiet && utterance.value?.source.kind !== 'reply') stopUtterance();
+      if (capturing) clearTimeout(thoughtTimer);
+      if (display !== 'speech' || capturing || mode.value === 'panel' && !panelShown || game && !allowGame) {
+        stopUtterance(undefined, true);
+      }
     }, { flush: 'sync' });
 
   function updateVisibility() { panelVisible.value = !document.hidden; }
@@ -1127,6 +1224,10 @@ export function useDesktop() {
     void ipc.onDesktopAction(desktopAction).then((listener) => {
       if (disposed) listener();
       else desktopActionListener = listener;
+    }).catch(() => undefined);
+    void ipc.onUtteranceDisposition(receiveDisposition).then((listener) => {
+      if (disposed) listener();
+      else utteranceDispositionListener = listener;
     }).catch(() => undefined);
     void ipc.onWalkProfile((characterId, changes) => {
       if (disposed || characterId !== settings.value.character || !profiles[characterId]) return;
@@ -1152,6 +1253,7 @@ export function useDesktop() {
     modeListener?.();
     serviceListener?.();
     desktopActionListener?.();
+    utteranceDispositionListener?.();
     walkProfileListener?.();
     document.removeEventListener('visibilitychange', updateVisibility);
     motionPreference.removeEventListener('change', updateMotionPreference);
@@ -1164,10 +1266,10 @@ export function useDesktop() {
   });
 
   return {
-    cast, profiles, profile, companion, character, chat, settings, diagnostics, mode, models, model, modelError, serviceError, actionError, vision,
+    cast, profiles, profile, companion, match, matchResolutionRequired, character, chat, settings, diagnostics, mode, models, model, modelError, serviceError, actionError, vision,
     active, loading, modelBusy, captureBusy, profileBusy, sceneBusy, preparing, inputBusy, clearing, greetingText, mood, animation, pendingCrop, prompt,
     cooler, gesturesAvailable, gesturesEnabled, setGesturesEnabled, gesture, setPreviewLook, streamStatus, utterance,
-    previewUtterance, stopUtterance, nextMatch, discussChoice, retryAsNew,
+    previewUtterance, stopUtterance, nextMatch, discussChoice, retryAsNew, answerReady, revealConversation, openAnswer, replyHint,
     scenePack, packageView, sceneAnimated, availableFramings, effectiveFraming, preferredFraming, setFraming,
     answerPrompt, ask, announce, initialize, getDiagnostics, loadModels, choose, greet, point, submit, stop, clearChat, saveProfile,
     setChatMode, setScenario, reportOutcome, startCompare, replyTo, giveFeedback, resetRelationship, personaUpdated,

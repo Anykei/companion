@@ -172,6 +172,11 @@ watch(() => [state.character?.id, target.value?.id, target.value?.answer, target
 });
 watch([() => draft.value?.look ?? draft.value?.id, () => draft.value?.motion],
   ([look, motion]) => state.setPreviewLook(look, motion));
+watch(() => state.revealConversation, async () => {
+  closePage();
+  await nextTick();
+  if (thread.value) thread.value.scrollTop = thread.value.scrollHeight;
+});
 onMounted(() => { document.addEventListener('keydown', shortcut); document.addEventListener('paste', paste); });
 onBeforeUnmount(() => { document.removeEventListener('keydown', shortcut); document.removeEventListener('paste', paste); });
 watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'sync' });
@@ -182,6 +187,7 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
     <header class="topbar">
       <a class="brand" href="#dialogue" @click.prevent="closePage()"><span class="brand-mark" aria-hidden="true">✦</span>Companion Lab</a>
       <div class="topbar-actions">
+        <button v-if="state.answerReady" type="button" class="quiet ready-answer" @click="state.openAnswer">Ответ готов</button>
         <button class="quiet" type="button" title="Открыть доступный для взаимодействия оверлей"
           :disabled="!state.profile" @click="closePage(); state.setMode('desktop')">Рабочий стол</button>
         <button class="quiet" type="button" title="Показать героиню поверх окон" :disabled="!state.profile" @click="state.setMode('observe')">Наблюдение</button>
@@ -289,11 +295,12 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
         </section>
         <section class="settings-group" aria-labelledby="match-settings">
           <h3 id="match-settings">Матч</h3>
-          <p v-if="state.chat.match?.outcome" role="status">{{ state.chat.match.outcome === 'win' ? 'Победа отмечена' : 'Поражение отмечено' }}</p>
+          <p v-if="state.match?.outcome" role="status">{{ state.match.outcome === 'win' ? 'Победа отмечена' : 'Поражение отмечено' }}</p>
+          <p v-if="state.matchResolutionRequired" role="status">Выбери «Следующий матч», чтобы отметить новый исход.</p>
           <div class="inline-controls">
-            <button type="button" class="quiet" :disabled="!state.profile || state.sceneBusy" @click="state.reportOutcome('win')">Победа</button>
-            <button type="button" class="quiet" :disabled="!state.profile || state.sceneBusy" @click="state.reportOutcome('loss')">Поражение</button>
-            <button type="button" class="quiet" :disabled="!state.profile || state.sceneBusy || Boolean(state.active)" @click="state.nextMatch">Следующий матч</button>
+            <button type="button" class="quiet" :disabled="!state.profile || state.sceneBusy || state.matchResolutionRequired" @click="state.reportOutcome('win')">Победа</button>
+            <button type="button" class="quiet" :disabled="!state.profile || state.sceneBusy || state.matchResolutionRequired" @click="state.reportOutcome('loss')">Поражение</button>
+            <button type="button" class="quiet" :disabled="!state.profile || state.sceneBusy" @click="state.nextMatch">Следующий матч</button>
           </div>
         </section>
         <WalkSettings v-if="state.profile" :profile="state.profile" :diagnostics="state.diagnostics" :space="state.overlaySpace"
@@ -331,17 +338,19 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
           <button v-if="state.cooler && feedbackItem" type="button" class="quiet" :disabled="state.profileBusy || Boolean(state.active)"
             @click="state.giveFeedback(feedbackItem, 'resume_tone')">Вернуть обычный тон</button>
         </div>
-        <div v-if="gameScene && state.companion" class="chat-context match-context" role="group" aria-label="Исход матча">
-          <template v-if="state.chat.match?.outcome">
-            <p role="status">{{ state.chat.match.outcome === 'win' ? 'Победа отмечена' : 'Поражение отмечено' }}</p>
-            <button type="button" class="quiet" :disabled="attachmentBusy || Boolean(state.active)" @click="state.nextMatch">Следующий матч</button>
+        <div v-if="(gameScene || state.match?.outcome || state.matchResolutionRequired) && state.companion"
+          class="chat-context match-context" role="group" aria-label="Исход матча">
+          <template v-if="state.match?.outcome || state.matchResolutionRequired">
+            <p v-if="state.matchResolutionRequired" role="status">Выбери «Следующий матч», чтобы отметить новый исход.</p>
+            <p v-else role="status">{{ state.match?.outcome === 'win' ? 'Победа отмечена' : 'Поражение отмечено' }}</p>
+            <button type="button" class="quiet" :disabled="state.sceneBusy" @click="state.nextMatch">Следующий матч</button>
           </template>
           <template v-else>
             <span>Исход матча</span>
             <button type="button" class="quiet"
-              :disabled="attachmentBusy || Boolean(state.active)" @click="state.reportOutcome('win')">Победа</button>
+              :disabled="state.sceneBusy" @click="state.reportOutcome('win')">Победа</button>
             <button type="button" class="quiet"
-              :disabled="attachmentBusy || Boolean(state.active)" @click="state.reportOutcome('loss')">Поражение</button>
+              :disabled="state.sceneBusy" @click="state.reportOutcome('loss')">Поражение</button>
           </template>
         </div>
 
@@ -425,11 +434,13 @@ watch(page, (shown) => { state.walkMenuOpen = shown !== 'chat'; }, { flush: 'syn
               @click="state.submit(true)">Отправить как есть</button>
             <button v-if="!state.active && state.chat.attachments.length" class="quiet" type="button"
               :disabled="!state.chat.draft.trim() || attachmentBusy || state.profileBusy || Boolean(state.serviceError)"
+              :aria-describedby="state.replyHint ? 'reply-hint' : undefined"
               @click="state.submit(false, true)">Спросить и вернуться к героине</button>
             <button v-if="!state.active" class="primary" type="submit" :disabled="!state.profile || !state.chat.draft.trim() || attachmentBusy || state.profileBusy || Boolean(state.serviceError)">
               {{ target && (target.state === 'error' || target.state === 'cancelled') && target.question === state.chat.draft.trim() ? 'Повторить' : 'Отправить' }} <span aria-hidden="true">↑</span>
             </button>
           </div>
+          <p v-if="!state.active && state.chat.attachments.length && state.replyHint" id="reply-hint" class="subtle">{{ state.replyHint }}</p>
         </form>
         <footer class="chat-footer">Локальная модель · Диалоги хранятся до выхода</footer>
       </section>

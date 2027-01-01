@@ -125,6 +125,8 @@ pub struct ChatEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     match_event: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    match_resolution_required: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     accepted: Option<bool>,
 }
 
@@ -145,6 +147,7 @@ impl ChatEvent {
             advice_task_id: None,
             r#match: None,
             match_event: None,
+            match_resolution_required: None,
             accepted: None,
         }
     }
@@ -179,7 +182,8 @@ impl ChatEvent {
             && self.advice_task_id.as_ref().is_none_or(|id| uuid(id).is_ok())
             && (self.done == Some(true) || (self.local.is_none() && self.notice.is_none()
                 && self.cooler_left.is_none() && self.policy.is_none() && self.can_reply_to_advice.is_none()
-                && self.advice_task_id.is_none() && self.r#match.is_none() && self.match_event.is_none()))
+                && self.advice_task_id.is_none() && self.r#match.is_none() && self.match_event.is_none()
+                && self.match_resolution_required.is_none()))
     }
 }
 

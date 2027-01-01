@@ -49,6 +49,7 @@ pub enum Mode {
 struct WindowMode {
     mode: Mode,
     interactive: bool,
+    revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<&'static str>,
 }
@@ -80,6 +81,7 @@ struct ShortcutStatus {
 #[derive(Default)]
 struct Desktop {
     window: Mutex<WindowState>,
+    reply_menu: Mutex<Option<MenuItem<tauri::Wry>>>,
     utterance: Mutex<utterance::BubbleState>,
     shortcut: Mutex<ShortcutStatus>,
     shortcut_update: tokio::sync::Mutex<()>,
@@ -99,6 +101,7 @@ pub struct Diagnostics {
     session: String,
     mode: Mode,
     click_through: bool,
+    utterance_available: bool,
     overlay: OverlayDiagnostics,
     capture_available: bool,
     capture_may_save_file: bool,
@@ -206,7 +209,6 @@ fn resize_overlay(window: &WebviewWindow, requested: f64) -> Result<(), String> 
     let size = PhysicalSize::new((OVERLAY_WIDTH * fitted * dpi).round() as u32,
         (OVERLAY_HEIGHT * fitted * dpi).round() as u32);
     let previous = window.inner_size().map_err(|error| error.to_string())?;
-    if previous == size { return Ok(()) }
     let position = window.outer_position().map_err(|error| error.to_string())?;
     let left = i64::from(work.position.x);
     let top = i64::from(work.position.y);
@@ -216,8 +218,13 @@ fn resize_overlay(window: &WebviewWindow, requested: f64) -> Result<(), String> 
         x.clamp(left, left + i64::from(work.size.width.saturating_sub(size.width))) as i32,
         y.clamp(top, top + i64::from(work.size.height.saturating_sub(size.height))) as i32,
     );
-    window.set_size(size).map_err(|error| error.to_string())?;
-    window.set_position(origin).map_err(|error| error.to_string())
+    if previous != size {
+        window.set_size(size).map_err(|error| error.to_string())?;
+    }
+    if window.outer_position().ok() != Some(origin) {
+        window.set_position(origin).map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 fn keep_on_monitor(window: &WebviewWindow, preferred: Option<PhysicalPosition<i32>>) {
@@ -296,6 +303,11 @@ mod observation_tests {
         }
         assert_eq!(fit_overlay_scale(2.0, 450.0, 800.0), 1.5);
         assert_eq!(fit_overlay_scale(2.0, 900.0, 450.0), 1.25);
+        let sizes = [1080.0, 680.0, 1080.0].map(|height| {
+            let scale = fit_overlay_scale(2.0, 1920.0, height);
+            ((OVERLAY_WIDTH * scale).round(), (OVERLAY_HEIGHT * scale).round())
+        });
+        assert_eq!(sizes, [(600.0, 720.0), (567.0, 680.0), (600.0, 720.0)]);
     }
 
     #[test]
@@ -372,7 +384,18 @@ fn show_observation(app: &AppHandle, main: &WebviewWindow) -> Result<(), &'stati
         .map_err(|_| "Не удалось отключить фокус окна героини.")?;
     platform::enable_overlay_passthrough(&overlay)
         .map_err(|_| "Не удалось включить сквозной ввод для окна героини.")?;
-    let scale = requested_overlay_scale(desktop.window.lock().unwrap().overlay.as_ref());
+    let (scale, pinned_monitor) = {
+        let state = desktop.window.lock().unwrap();
+        let pinned = state.overlay.as_ref().and_then(|view| {
+            let walk = &view["walk"];
+            (walk["walk_pinned"] == true).then(|| walk["pinned_anchor"]["monitor"].as_str()
+                .or_else(|| walk["walk_home"]["monitor"].as_str())).flatten().map(str::to_owned)
+        });
+        (requested_overlay_scale(state.overlay.as_ref()), pinned)
+    };
+    if let Some(monitor) = pinned_monitor.as_deref() {
+        walk::choose_pin_monitor(&overlay, monitor);
+    }
     resize_overlay(&overlay, scale).map_err(|_| "Не удалось подобрать размер окна героини.")?;
     overlay
         .set_always_on_top(true)
@@ -388,17 +411,35 @@ fn show_observation(app: &AppHandle, main: &WebviewWindow) -> Result<(), &'stati
 
 fn set_mode(app: &AppHandle, mode: Mode, restore: bool) -> Result<WindowMode, String> {
     let state = app.state::<Desktop>();
+    if !restore && !state.capture.is_running() && matches!(mode, Mode::Observe | Mode::Desktop) {
+        let current = {
+            let window = state.window.lock().unwrap();
+            (window.mode.mode == mode && window.overlay_ready && !window.overlay_creation_failed
+                && (mode == Mode::Observe || window.walk.mask_ready())).then_some(window.mode)
+        };
+        if let Some(current) = current {
+            if overlay_window(app).is_ok_and(|overlay| overlay.is_visible().unwrap_or(false))
+                && platform::overlay_support(app).can_observe()
+                && (mode == Mode::Observe || platform::selective_overlay_input(app))
+            {
+                return Ok(current);
+            }
+        }
+    }
     utterance::clear(app);
     if !restore {
         state.capture.invalidate();
     }
     let main = main_window(app)?;
-    {
-        state.window.lock().unwrap().walk.scene_changed();
-    }
+    let revision = {
+        let mut window = state.window.lock().unwrap();
+        window.walk.scene_changed();
+        window.mode.revision.wrapping_add(1)
+    };
     let mut next = WindowMode {
         mode,
         interactive: false,
+        revision,
         detail: None,
     };
     let result = match mode {
@@ -414,19 +455,17 @@ fn set_mode(app: &AppHandle, mode: Mode, restore: bool) -> Result<WindowMode, St
         Mode::Desktop => match show_observation(app, &main) {
             Ok(()) => {
                 if platform::selective_overlay_input(app) {
-                    let (first, preferred) = {
+                    let (place_at_corner, preferred) = {
                         let mut window = state.window.lock().unwrap();
                         let first = !window.desktop_placed;
                         window.desktop_placed = true;
-                        let preferred = window.overlay.as_ref().and_then(|view| {
+                        let (pinned, preferred) = window.overlay.as_ref().map(|view| {
                             let walk = &view["walk"];
-                            let pin = (walk["walk_pinned"] == true)
-                                .then(|| walk["pinned_anchor"]["monitor"].as_str()).flatten();
-                            pin.or_else(|| walk["walk_home"]["monitor"].as_str()).map(str::to_owned)
-                        });
-                        (first, preferred)
+                            (walk["walk_pinned"] == true, walk["walk_home"]["monitor"].as_str().map(str::to_owned))
+                        }).unwrap_or_default();
+                        (first && !pinned, preferred)
                     };
-                    if first {
+                    if place_at_corner {
                         if let Ok(window) = overlay_window(app) {
                             let _ = walk::lower_corner(&window, preferred.as_deref());
                         }
@@ -476,6 +515,7 @@ fn snapshot(state: &WindowState) -> Option<Value> {
     let mut view = state.overlay.clone()?;
     view["interactive"] = json!(state.mode.interactive);
     view["mode"] = json!(state.mode.mode);
+    view["revision"] = json!(state.mode.revision);
     Some(view)
 }
 
@@ -497,11 +537,14 @@ fn publish_overlay(app: AppHandle, window: WebviewWindow, mut state: Value) -> R
             matches!(
                 key.as_str(),
                 "avatar" | "name" | "scale" | "mood" | "animation" | "walk"
-            )
+            ) || key == "reply_ready"
         });
+        if payload.get("reply_ready").is_some_and(|value| !value.is_boolean()) {
+            payload.remove("reply_ready");
+        }
     }
     let desktop = app.state::<Desktop>();
-    let (view, clear_input, resize) = {
+    let (view, clear_input, geometry_changed, resize, reply_changed) = {
         let mut window = desktop.window.lock().unwrap();
         let WindowState {
             overlay,
@@ -509,16 +552,29 @@ fn publish_overlay(app: AppHandle, window: WebviewWindow, mut state: Value) -> R
             mode,
             ..
         } = &mut *window;
-        let clear_input =
-            walk::accept_snapshot(walk, overlay.as_ref(), &state) && mode.mode == Mode::Desktop;
+        let geometry_changed = walk::accept_snapshot(walk, overlay.as_ref(), &state);
+        let clear_input = geometry_changed && mode.mode == Mode::Desktop;
+        if geometry_changed {
+            mode.revision = mode.revision.wrapping_add(1);
+        }
         let scale = requested_overlay_scale(Some(&state));
         let resize = (matches!(mode.mode, Mode::Observe | Mode::Desktop)
             && requested_overlay_scale(overlay.as_ref()) != scale).then_some(scale);
+        let reply_ready = state["reply_ready"] == true;
+        let reply_changed = (overlay.as_ref().is_some_and(|view| view["reply_ready"] == true) != reply_ready)
+            .then_some(reply_ready);
         window.overlay = Some(state);
-        (snapshot(&window), clear_input, resize)
+        (snapshot(&window), clear_input, geometry_changed, resize, reply_changed)
     };
+    if let Some(enabled) = reply_changed {
+        let item = desktop.reply_menu.lock().unwrap().clone();
+        if let Some(item) = item { let _ = item.set_enabled(enabled); }
+    }
     if let Some(view) = &view {
         utterance::scene_changed(&app, view);
+    }
+    if geometry_changed {
+        utterance::geometry_changed(&app);
     }
     if let Some(window) = app.get_webview_window("overlay") {
         if clear_input {
@@ -531,6 +587,40 @@ fn publish_overlay(app: AppHandle, window: WebviewWindow, mut state: Value) -> R
             .map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+fn refresh_overlay_revision(app: &AppHandle) {
+    let desktop = app.state::<Desktop>();
+    let mode = {
+        let mut state = desktop.window.lock().unwrap();
+        state.mode.revision = state.mode.revision.wrapping_add(1);
+        state.mode
+    };
+    if mode.mode == Mode::Desktop {
+        if let Ok(overlay) = overlay_window(app) {
+            let _ = platform::set_overlay_input(&overlay, &[]);
+        }
+    }
+    utterance::geometry_changed(app);
+    let _ = app.emit_to("overlay", MODE_EVENT, mode);
+}
+
+fn maintain_overlay(app: &AppHandle) {
+    let desktop = app.state::<Desktop>();
+    if desktop.capture.is_running() { return; }
+    let requested = {
+        let window = desktop.window.lock().unwrap();
+        if !matches!(window.mode.mode, Mode::Observe | Mode::Desktop) {
+            return;
+        }
+        requested_overlay_scale(window.overlay.as_ref())
+    };
+    if let Ok(overlay) = overlay_window(app) {
+        let _ = resize_overlay(&overlay, requested);
+    }
+    if walk::refresh_display(app) {
+        refresh_overlay_revision(app);
+    }
 }
 
 #[derive(Deserialize)]
@@ -564,6 +654,7 @@ fn move_overlay(app: AppHandle, direction: Direction, step: i32) -> Result<(), S
         Direction::Down => PhysicalPosition::new(current.x, current.y.saturating_add(step)),
     };
     keep_on_monitor(&window, Some(next));
+    refresh_overlay_revision(&app);
     Ok(())
 }
 
@@ -596,6 +687,7 @@ async fn desktop_diagnostics(app: AppHandle) -> Diagnostics {
     let info = platform::capture_info().await;
     let service_error = app.state::<Service>().connection().await.err();
     let mut support = platform::overlay_support_async(&app).await;
+    let utterance_available = support.can_observe() && utterance::created(&app);
     let scale_limit = overlay_window(&app).ok()
         .and_then(|window| overlay_metrics(&window, 2.0).map(|(_, scale)| scale));
     let detail = mode
@@ -617,6 +709,7 @@ async fn desktop_diagnostics(app: AppHandle) -> Diagnostics {
         mode: mode.mode,
         click_through: support.click_through == OverlayCapability::Configured
             || (mode.mode == Mode::Panel && detail.is_none()),
+        utterance_available,
         overlay: OverlayDiagnostics {
             support,
             readiness,
@@ -792,10 +885,12 @@ fn install_menu(app: &AppHandle) -> tauri::Result<()> {
         .into_iter()
         .map(|(id, title)| command(id, title))
         .collect::<Result<Vec<_>, _>>()?;
+    let reply = MenuItem::with_id(app, "open-reply", "Ответ готов", false, None::<&str>)?;
     let tray_menu = Menu::with_items(app, &[&panel, &desktop, &observe, &hide])?;
     for item in &speech_commands {
         tray_menu.append(item)?;
     }
+    tray_menu.append(&reply)?;
     tray_menu.append(&quit)?;
     #[cfg(target_os = "macos")]
     {
@@ -809,6 +904,7 @@ fn install_menu(app: &AppHandle) -> tauri::Result<()> {
         for item in &speech_commands {
             application.append(item)?;
         }
+        application.append(&reply)?;
         application.append(&quit)?;
         let undo = PredefinedMenuItem::undo(app, None)?;
         let redo = PredefinedMenuItem::redo(app, None)?;
@@ -826,6 +922,7 @@ fn install_menu(app: &AppHandle) -> tauri::Result<()> {
     }
     #[cfg(not(target_os = "macos"))]
     app.set_menu(tray_menu.clone())?;
+    *app.state::<Desktop>().reply_menu.lock().unwrap() = Some(reply);
     app.on_menu_event(|app, event| menu_action(app, event.id().as_ref()));
     if let Some(icon) = app.default_window_icon().cloned() {
         let _ = TrayIconBuilder::with_id("companion")
@@ -1052,7 +1149,7 @@ pub fn run() {
                         _ = shutdown.cancelled() => break,
                         _ = timer.tick() => {
                             let _ = on_ui(&handle, |app| {
-                                walk::ensure_visible(app);
+                                maintain_overlay(app);
                                 Ok(())
                             }).await;
                         }
@@ -1066,12 +1163,6 @@ pub fn run() {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = set_mode(window.app_handle(), Mode::Panel, false);
-                }
-                if matches!(
-                    event,
-                    WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
-                ) {
-                    walk::ensure_visible(window.app_handle());
                 }
                 if matches!(event, WindowEvent::Moved(_)) {
                     let app = window.app_handle().clone();

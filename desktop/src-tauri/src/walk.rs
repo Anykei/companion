@@ -1,4 +1,4 @@
-use super::{Desktop, Mode, WindowState, keep_on_monitor, overlay_window, set_mode};
+use super::{Desktop, Mode, WindowState, overlay_window, refresh_overlay_revision, set_mode, utterance};
 use crate::platform;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -103,8 +103,10 @@ impl Display {
 pub(super) struct Space {
     epoch: u64,
     monitor: String,
+    monitors: Vec<String>,
     scale: f64,
     work: Rect,
+    work_origin: Point,
     origin: Point,
     size: Size,
     cursor: Option<Point>,
@@ -183,6 +185,16 @@ pub(super) fn lower_corner(window: &WebviewWindow, preferred: Option<&str>) -> R
         .map_err(|error| error.to_string())
 }
 
+pub(super) fn choose_pin_monitor(window: &WebviewWindow, preferred: &str) {
+    let active = window.current_monitor().ok().flatten();
+    if active.is_some_and(|monitor| monitor_id(&monitor) == preferred) {
+        return;
+    }
+    if window.available_monitors().is_ok_and(|monitors| monitors.iter().any(|monitor| monitor_id(monitor) == preferred)) {
+        let _ = lower_corner(window, Some(preferred));
+    }
+}
+
 fn cursor(window: &WebviewWindow, monitor: &Display) -> Option<Point> {
     window
         .cursor_position()
@@ -221,6 +233,7 @@ pub(super) struct WalkState {
     epoch: u64,
     active: Option<Motion>,
     display: Option<Display>,
+    display_changed: bool,
     cursor_mask: Option<Vec<[i32; 4]>>,
     last_mask_frame: Option<u64>,
     last_drag: Option<(String, Display, Point, Instant)>,
@@ -240,6 +253,7 @@ impl WalkState {
     pub(super) fn scene_changed(&mut self) {
         self.invalidate();
         self.display = None;
+        self.display_changed = false;
         self.restored = false;
     }
 
@@ -247,6 +261,12 @@ impl WalkState {
         self.cursor_mask
             .as_ref()
             .is_some_and(|mask| !mask.is_empty())
+    }
+
+    pub(super) fn input_bounds(&self) -> Option<[f64; 4]> {
+        let mask = self.cursor_mask.as_deref().filter(|mask| !mask.is_empty())?;
+        let rect = visible_bounds(mask, self.display.as_ref()?.size);
+        Some([rect.x, rect.y, rect.width, rect.height])
     }
 
     pub(super) fn can_pin(&self) -> bool {
@@ -259,8 +279,13 @@ impl WalkState {
             if self.last_pose.as_ref().is_some_and(|(_, measured, _)| measured != display) {
                 self.last_pose = None;
             }
+            self.display_changed |= self.display.is_some();
             self.display = Some(display.clone());
         }
+    }
+
+    fn take_display_change(&mut self) -> bool {
+        std::mem::take(&mut self.display_changed)
     }
 }
 
@@ -446,16 +471,21 @@ fn restore_current_input(window: &WebviewWindow, desktop: &Desktop) {
 pub(super) fn get_overlay_space(app: AppHandle) -> Result<Space, String> {
     let overlay = overlay_window(&app)?;
     let (display, origin) = display(&overlay)?;
+    let monitors = overlay.available_monitors().unwrap_or_default().iter().map(monitor_id).collect();
+    let cursor = cursor(&overlay, &display);
+    let input = platform::selective_overlay_input(&app);
     let desktop = app.state::<Desktop>();
     let mut state = desktop.window.lock().unwrap();
     state.walk.refresh(&display);
     Ok(Space {
         epoch: state.walk.epoch,
-        interactive: state.mode.mode == Mode::Desktop && platform::selective_overlay_input(&app),
-        cursor: cursor(&overlay, &display),
+        interactive: state.mode.mode == Mode::Desktop && input,
+        cursor,
         monitor: display.monitor,
+        monitors,
         scale: display.scale,
         work: display.work,
+        work_origin: Point { x: f64::from(display.x), y: f64::from(display.y) },
         origin,
         size: display.size,
     })
@@ -722,6 +752,7 @@ pub(super) fn present_overlay_frame(
         }
         return Err(STALE.into());
     }
+    let geometry_changed = new_mask.is_some() || new_position.is_some();
     if let Some(mask) = new_mask {
         state.walk.cursor_mask = Some(mask);
     }
@@ -736,6 +767,10 @@ pub(super) fn present_overlay_frame(
         }
     } else {
         state.walk.last_mask_frame = Some(frame);
+    }
+    drop(state);
+    if geometry_changed {
+        utterance::refresh(window.app_handle());
     }
     Ok(())
 }
@@ -810,6 +845,8 @@ pub(super) fn dispatch(app: &AppHandle, action: Action) -> Result<(), String> {
             return Err(UNSUPPORTED.into());
         }
         lower_corner(&window, None)?;
+        app.state::<Desktop>().window.lock().unwrap().walk.invalidate();
+        refresh_overlay_revision(app);
     }
     app.emit_to(
         "overlay",
@@ -843,6 +880,11 @@ pub(super) fn walk_overlay_menu(window: WebviewWindow) -> Result<(), String> {
         let item = MenuItem::with_id(app, id, title, true, None::<&str>)
             .map_err(|error| error.to_string())?;
         menu.append(&item).map_err(|error| error.to_string())?;
+    }
+    if super::utterance::reply_ready(app) {
+        let reply = MenuItem::with_id(app, "open-reply", "Ответ готов", true, None::<&str>)
+            .map_err(|error| error.to_string())?;
+        menu.append(&reply).map_err(|error| error.to_string())?;
     }
     window.popup_menu(&menu).map_err(|error| error.to_string())
 }
@@ -943,7 +985,8 @@ pub(super) fn walk_overlay_profile(
     }
     let mut patch = serde_json::to_value(&changes).map_err(|error| error.to_string())?;
     if pinned && changes.walk_home.is_some() {
-        patch["pinned_anchor"] = patch["walk_home"].clone();
+        let home = patch.as_object_mut().and_then(|object| object.remove("walk_home"));
+        if let Some(home) = home { patch["pinned_anchor"] = home; }
     }
     drop(state);
     emit_profile(window.app_handle(), &character_id, patch)
@@ -957,29 +1000,34 @@ pub(super) fn restore_overlay_home(
     origin: Point,
     base_offset: Point,
 ) -> Result<(), String> {
-    desktop_window(&window)?;
-    let (display, _) = display(&window)?;
+    if window.label() != "overlay" || !platform::overlay_support(window.app_handle()).can_observe() {
+        return Err(UNSUPPORTED.into());
+    }
+    let (display, position) = display(&window)?;
+    let monitors = window.available_monitors().unwrap_or_default();
     let desktop = window.state::<Desktop>();
     let mut state = desktop.window.lock().unwrap();
     state.walk.refresh(&display);
     let snapshot = state.overlay.as_ref().ok_or(STALE)?;
-    if state.mode.mode != Mode::Desktop
+    let mode = state.mode.mode;
+    let walk = &snapshot["walk"];
+    let pinned = walk["walk_pinned"] == true;
+    if !matches!(mode, Mode::Desktop | Mode::Observe)
         || state.walk.epoch != epoch
-        || state.walk.restored
+        || (!pinned && (state.walk.restored || mode != Mode::Desktop))
         || state.walk.active.is_some()
         || snapshot["animation"]["epoch"].as_u64() != Some(scene_epoch)
     {
         return Err(STALE.into());
     }
-    let walk = &snapshot["walk"];
-    let anchor = if walk["walk_pinned"] == true && walk["pinned_anchor"].is_object() {
+    let anchor = if pinned && walk["pinned_anchor"].is_object() {
         &walk["pinned_anchor"]
     } else {
         &walk["walk_home"]
     };
     let home = serde_json::from_value::<Home>(anchor.clone())
         .map_err(|_| "Домашняя точка не сохранена.")?;
-    if home.monitor != display.monitor
+    if (home.monitor != display.monitor && (!pinned || monitors.iter().any(|monitor| monitor_id(monitor) == home.monitor)))
         || !origin.x.is_finite()
         || !origin.y.is_finite()
         || !offset_fits(base_offset, display.size)
@@ -997,38 +1045,30 @@ pub(super) fn restore_overlay_home(
             .clamp(0.0, (display.work.height - display.size.height).max(0.0)),
     };
     drop(state);
-    window
-        .set_position(display.position(origin))
-        .map_err(|error| error.to_string())?;
+    if display.position(position) != display.position(origin) {
+        window.set_position(display.position(origin)).map_err(|error| error.to_string())?;
+    }
     let mut state = desktop.window.lock().unwrap();
-    if !presentation_current(&state, epoch, scene_epoch, None, u64::MAX) {
+    if state.mode.mode != mode || state.walk.epoch != epoch || state.walk.active.is_some()
+        || state.overlay.as_ref().is_none_or(|snapshot| snapshot["animation"]["epoch"].as_u64() != Some(scene_epoch))
+    {
         return Err(STALE.into());
     }
-    state.walk.restored = true;
+    if !pinned { state.walk.restored = true; }
+    drop(state);
+    if display.position(position) != display.position(origin) {
+        utterance::refresh(window.app_handle());
+    }
     Ok(())
 }
 
-pub(super) fn ensure_visible(app: &AppHandle) {
-    let Ok(window) = overlay_window(app) else {
-        return;
-    };
+pub(super) fn refresh_display(app: &AppHandle) -> bool {
+    let Ok(window) = overlay_window(app) else { return false };
+    let Ok((display, _)) = display(&window) else { return false };
     let desktop = app.state::<Desktop>();
-    let mut state = desktop.window.lock().unwrap();
-    if state.mode.mode != Mode::Desktop {
-        return;
-    }
-    let Ok((display, origin)) = display(&window) else {
-        state.walk.scene_changed();
-        drop(state);
-        keep_on_monitor(&window, None);
-        return;
-    };
-    state.walk.refresh(&display);
-    if !display.work.contains(display.window_at(origin)) {
-        state.walk.invalidate();
-        drop(state);
-        keep_on_monitor(&window, None);
-    }
+    let mut window = desktop.window.lock().unwrap();
+    window.walk.refresh(&display);
+    window.walk.take_display_change()
 }
 
 #[cfg(test)]
